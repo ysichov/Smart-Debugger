@@ -9008,8 +9008,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-07-24T17:15:36.938Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-07-24T17:15:36.938Z`.
+* abapmerge 0.16.7 - 2026-08-18T17:42:47.361Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-08-18T17:42:47.361Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
