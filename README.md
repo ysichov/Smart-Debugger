@@ -1,5 +1,7 @@
 # Smart Debugger
 
+> **Smart Debugger has moved to [VERTEX](https://github.com/ysichov/VERTEX)** — it now lives on as VERTEX Smart Debugger for VS Code and Eclipse ADT: debugging in SAP through ADT, the ABAP transpiler and code flow analysis. This repository is kept as it is and is no longer developed.
+
 **Project ARIADNA** — *Advanced Reverse Engineering ABAP Debugger with New Analytics*
 Version: beta 0.9.600 · SAP GUI debugger script · no modification of the inspected code
 
