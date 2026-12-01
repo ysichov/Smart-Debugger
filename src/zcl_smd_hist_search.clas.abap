@@ -128,8 +128,9 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
   METHOD handle_toolbar.
 
-    e_object->mt_toolbar[] = VALUE #( butn_type = 0
-     ( function = 'DO_SEARCH' icon = icon_search text = 'Search' quickinfo = 'Search the variables history' )
+    e_object->mt_toolbar[] = VALUE #(
+     ( function  = 'DO_SEARCH' butn_type = 0 icon = icon_search text = 'Search'
+       quickinfo = 'Search the variables history' )
      ( butn_type = 3 ) ).
 
   ENDMETHOD.

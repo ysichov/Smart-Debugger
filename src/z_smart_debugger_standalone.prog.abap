@@ -6051,8 +6051,9 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
   ENDMETHOD.
   METHOD handle_toolbar.
 
-    e_object->mt_toolbar[] = VALUE #( butn_type = 0
-     ( function = 'DO_SEARCH' icon = icon_search text = 'Search' quickinfo = 'Search the variables history' )
+    e_object->mt_toolbar[] = VALUE #(
+     ( function  = 'DO_SEARCH' butn_type = 0 icon = icon_search text = 'Search'
+       quickinfo = 'Search the variables history' )
      ( butn_type = 3 ) ).
 
   ENDMETHOD.
@@ -9551,8 +9552,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-01T19:02:42.648Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-01T19:02:42.648Z`.
+* abapmerge 0.16.7 - 2026-12-01T19:07:33.699Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-01T19:07:33.699Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
