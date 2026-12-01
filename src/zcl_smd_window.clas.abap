@@ -387,6 +387,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( butn_type = 3  )
      ( function = 'STEPS' icon = CONV #( icon_next_step ) quickinfo = 'Steps table' text = 'Steps' )
      ( function = 'HISTORY' icon = CONV #( icon_history ) quickinfo = 'History table' text = 'History' )
+     ( function = 'HISTSRCH' icon = CONV #( icon_search ) quickinfo = 'Search variables history: when was a value / field / table cell written' text = 'Search' )
+     ( function = 'HISTHELP' icon = CONV #( icon_information ) quickinfo = 'How to search the variables history' text = '' )
      ( butn_type = 3  )
      ( function = 'ENGINE' icon = CONV #( icon_graduate ) quickinfo = 'Faster version but can skip some changes' text = 'Alpha' )
      ( function = 'DEBUG' icon = CONV #( icon_tools ) quickinfo = 'Debug' text = 'Debug' )
@@ -1142,6 +1144,104 @@ CLASS zcl_smd_window IMPLEMENTATION.
       WHEN 'STEPS'.
 
         zcl_smd_appl=>open_int_table( i_name = 'Steps' it_tab = mo_debugger->mt_steps io_window = mo_debugger->mo_window ).
+
+      WHEN 'HISTHELP'.
+        "built-in help page for the variables history search
+        DATA(help_html) =
+          `<html><head><meta charset="utf-8"><style>` &&
+          `body{font-family:Arial,sans-serif;font-size:13px;margin:16px;color:#222}` &&
+          `h1{font-size:18px}h2{font-size:15px;margin-top:18px;border-bottom:1px solid #ccc}` &&
+          `table{border-collapse:collapse;margin:6px 0}td,th{border:1px solid #bbb;padding:4px 8px;text-align:left;vertical-align:top}` &&
+          `th{background:#eef}code{background:#f3f3f3;padding:1px 4px}.note{background:#fff8dc;padding:6px 10px;border-left:3px solid #e0b000}` &&
+          `</style></head><body>` &&
+          `<h1>Variables history search</h1>` &&
+          `<p>The <b>Search</b> button finds the debugger steps at which a variable, a structure field, ` &&
+          `a table row or a single table cell received a value. It searches the recorded variables history, ` &&
+          `so <b>Vars History</b> must be switched on while debugging.</p>` &&
+          `<h2>Dialog fields</h2><table>` &&
+          `<tr><th>Field</th><th>Meaning</th><th>Examples</th></tr>` &&
+          `<tr><td>Variable</td><td>Variable name (case-insensitive). Wildcards: <code>*</code> any text, <code>+</code> one character.</td>` &&
+          `<td><code>LT_ITEMS</code>, <code>LS_HEAD</code>, <code>GV_*</code>, <code>*</code></td></tr>` &&
+          `<tr><td>Field / row</td><td>What to look at inside the variable. Empty = all fields and rows.</td>` &&
+          `<td><code>NETWR</code> - structure field or this column in every table row<br>` &&
+          `<code>[5]</code> - whole 5th row<br><code>[5]-NETWR</code> - one cell<br>` &&
+          `<code>ITEMS*-QTY</code> - field of a nested table<br><code>*AMOUNT*</code> - pattern</td></tr>` &&
+          `<tr><td>Condition</td><td><code>CHG</code> - every change (default)<br>` &&
+          `<code>EQ NE LT LE GT GE</code> or <code>= &lt;&gt; &lt; &lt;= &gt; &gt;=</code><br>` &&
+          `<code>CP NP</code> - matches / does not match a pattern</td><td><code>LT</code>, <code>&gt;=</code>, <code>CP</code></td></tr>` &&
+          `<tr><td>Value</td><td>Value to compare with. Numeric fields are compared as numbers, other fields as text.</td>` &&
+          `<td><code>0</code>, <code>100.50</code>, <code>A*</code></td></tr></table>` &&
+          `<h2>Typical searches</h2><table>` &&
+          `<tr><th>Question</th><th>Variable</th><th>Field / row</th><th>Condition</th><th>Value</th></tr>` &&
+          `<tr><td>When did a negative NETWR appear in a table?</td><td>LT_ITEMS</td><td>NETWR</td><td>LT</td><td>0</td></tr>` &&
+          `<tr><td>Every change of a simple variable</td><td>LV_TOTAL</td><td></td><td>CHG</td><td></td></tr>` &&
+          `<tr><td>When did a structure field become X?</td><td>LS_HEAD</td><td>STATUS</td><td>EQ</td><td>X</td></tr>` &&
+          `<tr><td>All changes of row 3</td><td>LT_ITEMS</td><td>[3]</td><td>CHG</td><td></td></tr>` &&
+          `<tr><td>One table cell exceeds a limit</td><td>LT_ITEMS</td><td>[2]-QTY</td><td>GT</td><td>1000</td></tr>` &&
+          `<tr><td>Any field with a text pattern</td><td>*</td><td></td><td>CP</td><td>*ERROR*</td></tr></table>` &&
+          `<h2>Result</h2><p>A table with: step, source line, program, include, event, variable, ` &&
+          `field path (for example <code>[3]-NETWR</code>), old value and new value. ` &&
+          `Standard ALV sort, filter and find work on it. Use the step number with History / Backward navigation ` &&
+          `to inspect the full state at that moment.</p>` &&
+          `<p>With a condition, a step is reported when the value starts to match or changes to another matching value ` &&
+          `(-5 then -7 gives two hits). With CHG every change is reported, including the first appearance. ` &&
+          `The result is limited to 2000 hits. The criteria are remembered until the next search.</p>` &&
+          `<h2>Limitations</h2><div class="note"><ul>` &&
+          `<li>Table rows are identified by their index: deleting a row in the middle shifts the following rows, they are reported as changed.</li>` &&
+          `<li>References and objects inside a value are not expanded - search them by their own history name.</li>` &&
+          `<li>Only steps recorded while Vars History was on can be found.</li>` &&
+          `</ul></div></body></html>`.
+        cl_abap_browser=>show_html( html_string = help_html
+                                    title       = 'Variables history search'
+                                    size        = cl_abap_browser=>large ).
+
+      WHEN 'HISTSRCH'.
+        "search criteria are kept between calls of the dialog
+        STATICS: s_srch_var   TYPE string,
+                 s_srch_field TYPE string,
+                 s_srch_op    TYPE string,
+                 s_srch_value TYPE string.
+        DATA: srch_fields TYPE STANDARD TABLE OF sval,
+              srch_rc     TYPE c LENGTH 1.
+        IF mo_debugger->mt_vars_hist IS INITIAL.
+          MESSAGE 'Variables history is empty - switch on Vars History and debug first' TYPE 'S' DISPLAY LIKE 'W'.
+          RETURN.
+        ENDIF.
+        IF s_srch_op IS INITIAL.
+          s_srch_op = 'CHG'.
+        ENDIF.
+        srch_fields = VALUE #(
+          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Variable (* + allowed)' value = s_srch_var field_obl = abap_true )
+          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Field / row: NETWR, [5], [5]-NETWR' value = s_srch_field )
+          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Condition: CHG EQ NE LT LE GT GE CP NP' value = s_srch_op )
+          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Value' value = s_srch_value ) ).
+        CALL FUNCTION 'POPUP_GET_VALUES'
+          EXPORTING
+            popup_title     = 'Search variables history'
+          IMPORTING
+            returncode      = srch_rc
+          TABLES
+            fields          = srch_fields
+          EXCEPTIONS
+            error_in_fields = 1
+            OTHERS          = 2.
+        IF sy-subrc <> 0 OR srch_rc = 'A'.
+          RETURN.
+        ENDIF.
+        s_srch_var   = condense( CONV string( srch_fields[ 1 ]-value ) ).
+        s_srch_field = condense( CONV string( srch_fields[ 2 ]-value ) ).
+        s_srch_op    = condense( CONV string( srch_fields[ 3 ]-value ) ).
+        s_srch_value = condense( CONV string( srch_fields[ 4 ]-value ) ).
+        DATA(srch_hits) = mo_debugger->search_hist( i_variable = s_srch_var
+                                                    i_field    = s_srch_field
+                                                    i_operator = s_srch_op
+                                                    i_value    = s_srch_value ).
+        IF srch_hits IS INITIAL.
+          MESSAGE 'Nothing found in variables history' TYPE 'S' DISPLAY LIKE 'W'.
+          RETURN.
+        ENDIF.
+        zcl_smd_appl=>open_int_table( i_name = |History search { s_srch_var } { s_srch_field } { s_srch_op } { s_srch_value } ({ lines( srch_hits ) })|
+                                      it_tab = srch_hits io_window = mo_debugger->mo_window ).
 
       WHEN 'HISTORY'.
         DATA: vars_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.

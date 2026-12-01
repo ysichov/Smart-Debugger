@@ -10,7 +10,30 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
              name   TYPE string,
              is_sel TYPE xfeld,
              refval TYPE REF TO data,
-           END OF t_sel_var.
+           END OF t_sel_var,
+
+           "one search hit in the variables history: the step at which the
+           "value of a variable / structure field / table cell was written
+           BEGIN OF t_hist_hit,
+             step      TYPE i,
+             line      TYPE tpda_sc_line,
+             program   TYPE tpda_program,
+             include   TYPE tpda_include,
+             event     TYPE string,
+             variable  TYPE string,
+             field     TYPE string,
+             old_value TYPE string,
+             value     TYPE string,
+           END OF t_hist_hit,
+           tt_hist_hits TYPE STANDARD TABLE OF t_hist_hit WITH EMPTY KEY,
+
+           BEGIN OF t_hist_leaf,
+             path   TYPE string, "e.g. NETWR, [5]-NETWR, ITEMS[2]-QTY, [3]
+             value  TYPE string,
+             num    TYPE decfloat34,
+             is_num TYPE xfeld,
+           END OF t_hist_leaf,
+           tt_hist_leaves TYPE STANDARD TABLE OF t_hist_leaf WITH EMPTY KEY.
 
     DATA: mt_obj            TYPE TABLE OF t_obj,
           mt_compo          TYPE TABLE OF scompo,
@@ -97,9 +120,33 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       checkpoint_1000 IMPORTING i_ops TYPE i RETURNING VALUE(r_stop) TYPE xfeld,
       "Live-debug auto-run: single-step (dive into Z, step out of standard),
       "refresh the calls graph on each stack change, stop at breakpoints/end.
-      live_run.
+      live_run,
+      "Search the variables history oldest-first. i_variable: name/path,
+      "wildcards * + allowed. i_field: structure field, table row or cell
+      "(NETWR, [5], [5]-NETWR, ITEMS*-QTY); empty = whole value.
+      "i_operator: CHG (every change), EQ NE LT LE GT GE CP NP (or = <> < <= > >=).
+      "For conditions a hit is reported each time a matching value is written.
+      search_hist IMPORTING i_variable     TYPE string
+                            i_field        TYPE string OPTIONAL
+                            i_operator     TYPE string DEFAULT 'CHG'
+                            i_value        TYPE string OPTIONAL
+                  RETURNING VALUE(rt_hits) TYPE tt_hist_hits.
 
   PRIVATE SECTION.
+
+    METHODS: collect_hist_leaves IMPORTING ir_data   TYPE REF TO data
+                                           i_path    TYPE string
+                                 CHANGING  ct_leaves TYPE tt_hist_leaves,
+
+      hist_leaf_matches IMPORTING is_leaf        TYPE t_hist_leaf
+                                  i_operator     TYPE string
+                                  i_value        TYPE string
+                        RETURNING VALUE(r_match) TYPE xfeld,
+
+      hist_text_matches IMPORTING i_text         TYPE string
+                                  i_pattern      TYPE string
+                                  i_is_field     TYPE xfeld OPTIONAL
+                        RETURNING VALUE(r_match) TYPE xfeld.
 
     CONSTANTS: BEGIN OF c_kind,
                  struct LIKE cl_abap_typedescr=>kind_struct VALUE cl_abap_typedescr=>kind_struct,
@@ -2515,6 +2562,268 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       CATCH cx_root.
         CLEAR rr_tab.
     ENDTRY.
+
+  ENDMETHOD.
+
+  METHOD search_hist.
+
+    CONSTANTS c_max_hits TYPE i VALUE 2000.
+
+    TYPES: BEGIN OF t_track,
+             key   TYPE string,
+             value TYPE string,
+             match TYPE xfeld,
+           END OF t_track.
+
+    DATA: lt_track  TYPE HASHED TABLE OF t_track WITH UNIQUE KEY key,
+          lt_leaves TYPE tt_hist_leaves,
+          lr_full   TYPE REF TO data,
+          lv_varkey TYPE string,
+          lv_match  TYPE xfeld,
+          lv_hit    TYPE xfeld,
+          lv_known  TYPE xfeld,
+          lv_old    TYPE string,
+          lv_oldm   TYPE xfeld,
+          ls_step   TYPE zcl_smd_appl=>t_step_counter.
+
+    DATA(lv_var)   = to_upper( condense( i_variable ) ).
+    DATA(lv_field) = to_upper( condense( i_field ) ).
+    DATA(lv_value) = condense( i_value ).
+    DATA(lv_op)    = to_upper( condense( i_operator ) ).
+    CASE lv_op.
+      WHEN ``.          lv_op = `CHG`.
+      WHEN `=` OR `==`. lv_op = `EQ`.
+      WHEN `<>` OR `!=`. lv_op = `NE`.
+      WHEN `<`.         lv_op = `LT`.
+      WHEN `<=`.        lv_op = `LE`.
+      WHEN `>`.         lv_op = `GT`.
+      WHEN `>=`.        lv_op = `GE`.
+    ENDCASE.
+    IF lv_var IS INITIAL.
+      lv_var = `*`.
+    ENDIF.
+
+    "mt_vars_hist is newest first - replay from the oldest entry
+    DATA(lv_idx) = lines( mt_vars_hist ).
+    WHILE lv_idx >= 1.
+      READ TABLE mt_vars_hist INDEX lv_idx INTO DATA(ls_hist).
+      lv_idx = lv_idx - 1.
+      IF ls_hist-del IS NOT INITIAL OR ls_hist-ref IS NOT BOUND.
+        CONTINUE.
+      ENDIF.
+      IF hist_text_matches( i_text = CONV string( ls_hist-name ) i_pattern = lv_var ) IS INITIAL
+     AND hist_text_matches( i_text = ls_hist-path i_pattern = lv_var ) IS INITIAL
+     AND hist_text_matches( i_text = ls_hist-short i_pattern = lv_var ) IS INITIAL.
+        CONTINUE.
+      ENDIF.
+
+      IF ls_hist-is_delta IS NOT INITIAL.
+        lr_full = restore_tab_hist( ls_hist ).
+      ELSE.
+        lr_full = ls_hist-ref.
+      ENDIF.
+      IF lr_full IS NOT BOUND.
+        CONTINUE.
+      ENDIF.
+
+      CLEAR lt_leaves.
+      TRY.
+          collect_hist_leaves( EXPORTING ir_data = lr_full i_path = ``
+                               CHANGING  ct_leaves = lt_leaves ).
+        CATCH cx_root.
+          CONTINUE.
+      ENDTRY.
+
+      "identity of the variable - mirrors hist_same_var
+      IF ls_hist-leaf = 'GLOBAL' OR ls_hist-leaf = 'CLASS' OR ls_hist-name(3) = '{O:'.
+        lv_varkey = |{ ls_hist-name }/{ ls_hist-program }|.
+      ELSE.
+        lv_varkey = |{ ls_hist-name }/{ ls_hist-program }/{ ls_hist-stack }/{ ls_hist-eventtype }/{ ls_hist-eventname }|.
+      ENDIF.
+
+      LOOP AT lt_leaves INTO DATA(ls_leaf).
+        IF lv_field IS NOT INITIAL
+       AND hist_text_matches( i_text = ls_leaf-path i_pattern = lv_field i_is_field = abap_true ) IS INITIAL.
+          CONTINUE.
+        ENDIF.
+
+        DATA(lv_key) = lv_varkey && '/' && ls_leaf-path.
+        READ TABLE lt_track WITH TABLE KEY key = lv_key ASSIGNING FIELD-SYMBOL(<track>).
+        IF sy-subrc = 0.
+          lv_known = abap_true.
+        ELSE.
+          lv_known = abap_false.
+          INSERT VALUE t_track( key = lv_key ) INTO TABLE lt_track ASSIGNING <track>.
+        ENDIF.
+        lv_old  = <track>-value.
+        lv_oldm = <track>-match.
+
+        IF lv_op = `CHG`.
+          lv_match = abap_true.
+          lv_hit = boolc( lv_known = abap_false OR lv_old <> ls_leaf-value ).
+        ELSE.
+          lv_match = hist_leaf_matches( is_leaf = ls_leaf i_operator = lv_op i_value = lv_value ).
+          "report every write of a matching value: first match or changed value
+          lv_hit = boolc( lv_match = abap_true
+                      AND ( lv_known = abap_false OR lv_oldm = abap_false OR lv_old <> ls_leaf-value ) ).
+        ENDIF.
+        <track>-value = ls_leaf-value.
+        <track>-match = lv_match.
+
+        IF lv_hit = abap_true.
+          CLEAR ls_step.
+          READ TABLE mt_steps INTO ls_step WITH KEY step = ls_hist-step.
+          APPEND VALUE #( step      = ls_hist-step
+                          line      = ls_step-line
+                          program   = COND #( WHEN ls_step-program IS NOT INITIAL THEN ls_step-program
+                                              ELSE CONV tpda_program( ls_hist-program ) )
+                          include   = ls_step-include
+                          event     = condense( |{ ls_hist-eventtype } { ls_hist-eventname }| )
+                          variable  = condense( ls_hist-name )
+                          field     = ls_leaf-path
+                          old_value = COND #( WHEN lv_known = abap_true THEN lv_old )
+                          value     = ls_leaf-value ) TO rt_hits.
+          IF lines( rt_hits ) >= c_max_hits.
+            RETURN.
+          ENDIF.
+        ENDIF.
+      ENDLOOP.
+    ENDWHILE.
+
+  ENDMETHOD.
+
+  METHOD collect_hist_leaves.
+
+    FIELD-SYMBOLS: <data> TYPE any,
+                   <tab>  TYPE ANY TABLE,
+                   <sub>  TYPE any.
+    DATA: lr_sub TYPE REF TO data,
+          lv_row TYPE i.
+
+    IF ir_data IS NOT BOUND.
+      RETURN.
+    ENDIF.
+    ASSIGN ir_data->* TO <data>.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    DATA(o_descr) = cl_abap_typedescr=>describe_by_data( <data> ).
+    CASE o_descr->kind.
+      WHEN cl_abap_typedescr=>kind_elem.
+        APPEND INITIAL LINE TO ct_leaves ASSIGNING FIELD-SYMBOL(<leaf>).
+        <leaf>-path = i_path.
+        TRY.
+            <leaf>-value = |{ <data> }|.
+          CATCH cx_root.
+        ENDTRY.
+        CASE o_descr->type_kind.
+          WHEN cl_abap_typedescr=>typekind_int OR cl_abap_typedescr=>typekind_int1
+            OR cl_abap_typedescr=>typekind_int2 OR cl_abap_typedescr=>typekind_int8
+            OR cl_abap_typedescr=>typekind_packed OR cl_abap_typedescr=>typekind_float
+            OR cl_abap_typedescr=>typekind_decfloat16 OR cl_abap_typedescr=>typekind_decfloat34
+            OR cl_abap_typedescr=>typekind_num.
+            TRY.
+                <leaf>-num = <data>.
+                <leaf>-is_num = abap_true.
+              CATCH cx_root.
+                CLEAR <leaf>-is_num.
+            ENDTRY.
+        ENDCASE.
+
+      WHEN cl_abap_typedescr=>kind_struct.
+        DATA(o_struct) = CAST cl_abap_structdescr( o_descr ).
+        LOOP AT o_struct->components INTO DATA(ls_comp).
+          ASSIGN COMPONENT ls_comp-name OF STRUCTURE <data> TO <sub>.
+          IF sy-subrc <> 0.
+            CONTINUE.
+          ENDIF.
+          GET REFERENCE OF <sub> INTO lr_sub.
+          collect_hist_leaves( EXPORTING ir_data = lr_sub
+                                         i_path  = COND #( WHEN i_path IS INITIAL THEN CONV string( ls_comp-name )
+                                                           ELSE |{ i_path }-{ ls_comp-name }| )
+                               CHANGING  ct_leaves = ct_leaves ).
+        ENDLOOP.
+
+      WHEN cl_abap_typedescr=>kind_table.
+        ASSIGN <data> TO <tab>.
+        LOOP AT <tab> ASSIGNING <sub>.
+          lv_row = lv_row + 1.
+          GET REFERENCE OF <sub> INTO lr_sub.
+          collect_hist_leaves( EXPORTING ir_data = lr_sub
+                                         i_path  = |{ i_path }[{ lv_row }]|
+                               CHANGING  ct_leaves = ct_leaves ).
+        ENDLOOP.
+
+      WHEN OTHERS. "references/objects are tracked as separate history entries
+    ENDCASE.
+
+  ENDMETHOD.
+
+  METHOD hist_leaf_matches.
+
+    DATA lv_num TYPE decfloat34.
+
+    CASE i_operator.
+      WHEN `CP`.
+        r_match = boolc( is_leaf-value CP i_value ).
+        RETURN.
+      WHEN `NP`.
+        r_match = boolc( is_leaf-value NP i_value ).
+        RETURN.
+    ENDCASE.
+
+    IF is_leaf-is_num = abap_true.
+      TRY.
+          lv_num = i_value.
+        CATCH cx_root.
+          RETURN. "value is not a number - no numeric match
+      ENDTRY.
+      CASE i_operator.
+        WHEN `EQ`. r_match = boolc( is_leaf-num = lv_num ).
+        WHEN `NE`. r_match = boolc( is_leaf-num <> lv_num ).
+        WHEN `LT`. r_match = boolc( is_leaf-num < lv_num ).
+        WHEN `LE`. r_match = boolc( is_leaf-num <= lv_num ).
+        WHEN `GT`. r_match = boolc( is_leaf-num > lv_num ).
+        WHEN `GE`. r_match = boolc( is_leaf-num >= lv_num ).
+      ENDCASE.
+    ELSE.
+      DATA(lv_text) = condense( is_leaf-value ).
+      CASE i_operator.
+        WHEN `EQ`. r_match = boolc( lv_text = i_value ).
+        WHEN `NE`. r_match = boolc( lv_text <> i_value ).
+        WHEN `LT`. r_match = boolc( lv_text < i_value ).
+        WHEN `LE`. r_match = boolc( lv_text <= i_value ).
+        WHEN `GT`. r_match = boolc( lv_text > i_value ).
+        WHEN `GE`. r_match = boolc( lv_text >= i_value ).
+      ENDCASE.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD hist_text_matches.
+
+    "i_pattern is upper case; with * or + it is a CP pattern, otherwise an
+    "exact name. For fields an exact name also matches a path segment:
+    "NETWR -> [5]-NETWR, ITEMS[2]-NETWR; [5] -> [5]-NETWR
+    DATA(lv_text) = to_upper( condense( i_text ) ).
+    IF lv_text IS INITIAL.
+      RETURN.
+    ENDIF.
+    IF i_pattern CA '*+'.
+      r_match = boolc( lv_text CP i_pattern ).
+      RETURN.
+    ENDIF.
+    IF lv_text = i_pattern.
+      r_match = abap_true.
+      RETURN.
+    ENDIF.
+    IF i_is_field = abap_true.
+      r_match = boolc( lv_text CP |*-{ i_pattern }|
+                    OR lv_text CP |{ i_pattern }-*|
+                    OR lv_text CP |*-{ i_pattern }-*|
+                    OR lv_text CP |*]-{ i_pattern }| ).
+    ENDIF.
 
   ENDMETHOD.
 
