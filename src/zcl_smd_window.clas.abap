@@ -152,6 +152,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mo_ai_log_viewer       TYPE REF TO zcl_smd_html_viewer,
           mo_hist_search         TYPE REF TO zcl_smd_hist_search,
           mo_search_container    TYPE REF TO cl_gui_container,
+          mo_hits_container      TYPE REF TO cl_gui_container,
+          mo_settings            TYPE REF TO zcl_smd_settings,
           m_search_open          TYPE xfeld,
           mt_ai_pending_actions  TYPE zif_smd_ai_agent_types=>tt_action,
           mo_code_viewer         TYPE REF TO cl_gui_abapedit,
@@ -201,10 +203,17 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
   PRIVATE SECTION.
 
     "row heights of the main splitter: the code row gives way to the
-    "history-search strip while that one is open
+    "history-search strip while that one is open. The strip needs room for
+    "its toolbar, the title, the column headers and the one input row.
     CONSTANTS: c_code_height   TYPE i VALUE 70,
-               c_code_small    TYPE i VALUE 58,
-               c_search_height TYPE i VALUE 12.
+               c_code_small    TYPE i VALUE 50,
+               c_search_height TYPE i VALUE 23.
+
+    "column widths of the code splitter: the source gives way to the hit
+    "list while the search is open
+    CONSTANTS: c_code_width  TYPE i VALUE 60,
+               c_code_narrow TYPE i VALUE 46,
+               c_hits_width  TYPE i VALUE 16.
 
 ENDCLASS.
 
@@ -282,11 +291,13 @@ CLASS zcl_smd_window IMPLEMENTATION.
                                type  = 0
                                value = 0 ).
 
+    "column 1 AI panel, column 2 the search hits, both collapsed until
+    "their button is pressed; column 3 the source, column 4 the variables
     CREATE OBJECT mo_splitter_code
       EXPORTING
         parent  = mo_code_container
         rows    = 1
-        columns = 3
+        columns = 4
       EXCEPTIONS
         OTHERS  = 1.
 
@@ -302,17 +313,25 @@ CLASS zcl_smd_window IMPLEMENTATION.
         row       = 1
         column    = 2
       RECEIVING
-        container = mo_editor_container ).
+        container = mo_hits_container ).
 
     mo_splitter_code->get_container(
       EXPORTING
         row       = 1
         column    = 3
       RECEIVING
+        container = mo_editor_container ).
+
+    mo_splitter_code->get_container(
+      EXPORTING
+        row       = 1
+        column    = 4
+      RECEIVING
         container = mo_variables_container ).
 
     mo_splitter_code->set_column_width( EXPORTING id = 1 width = '0' ).
-    mo_splitter_code->set_column_width( EXPORTING id = 2 width = '60' ).
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = '0' ).
+    mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
 
     CREATE OBJECT mo_splitter_var
       EXPORTING
@@ -379,10 +398,10 @@ CLASS zcl_smd_window IMPLEMENTATION.
           events TYPE cntl_simple_events,
           event  LIKE LINE OF events.
 
+    "the switches - visualization, both histories, Z/standard, engine and
+    "the script breakpoints - live in the settings popup, not here
     button  = VALUE #(
-     ( function = 'VIS'  icon = CONV #( icon_flight ) quickinfo = 'Visualization switch' text = 'Visualization OFF' )
-     ( function = 'HIST' icon = CONV #( icon_graduate ) quickinfo = 'Stack History switch' text = 'History On' )
-     ( function = 'VARHIST' icon = CONV #( icon_graduate ) quickinfo = 'Variables History switch' text = 'Vars History On' )
+     ( function = 'SETTINGS' icon = CONV #( icon_tools ) quickinfo = 'Recording and engine settings' text = 'Settings' )
      ( function = 'AI' icon = CONV #( icon_wizard ) quickinfo = 'AI debugger agent' text = 'AI' )
      ( function = 'AI_LOG' icon = CONV #( icon_list ) quickinfo = 'AI call/action log' text = 'AI Log' )
      ( butn_type = 3  )
@@ -393,7 +412,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'DIRECTION' icon = CONV #( icon_column_right ) quickinfo = 'Forward' text = 'Forward' )
      ( butn_type = 3  )
      ( function = 'DEPTH' icon = CONV #( icon_next_hierarchy_level ) quickinfo = 'History depth level' text = |Depth { m_hist_depth }| )
-     ( function = 'CODE' icon = CONV #( icon_customer_warehouse ) quickinfo = 'Only Z' text = 'Only Z' )
      ( function = 'CLEARVAR' icon = CONV #( icon_select_detail ) quickinfo = 'Clear all selected variables' text = 'Clear vars' )
      ( butn_type = 3  )
      ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
@@ -408,8 +426,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'HISTSRCH' icon = CONV #( icon_search ) quickinfo = 'Search variables history: when was a value / field / table cell written' text = 'Search' )
      ( function = 'HISTHELP' icon = CONV #( icon_information ) quickinfo = 'How to search the variables history' text = '' )
      ( butn_type = 3  )
-     ( function = 'ENGINE' icon = CONV #( icon_graduate ) quickinfo = 'Faster version but can skip some changes' text = 'Alpha' )
-     ( function = 'DEBUG' icon = CONV #( icon_tools ) quickinfo = 'Debug' text = 'Debug' )
      ( function = 'INFO' icon = CONV #( icon_bw_gis ) quickinfo = 'Documentation' text = '' )
                     ).
     IF mv_ai_provider IS INITIAL
@@ -1045,7 +1061,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
           create_ai_panel( ).
           m_ai_open = abap_true.
           mo_splitter_code->set_column_width( EXPORTING id = 1 width = '28' ).
-          mo_splitter_code->set_column_width( EXPORTING id = 2 width = '45' ).
+          mo_splitter_code->set_column_width( EXPORTING id = 3 width = '45' ).
           mo_toolbar->set_button_info( EXPORTING fcode = 'AI' text = 'AI Run' quickinfo = 'Run AI debugger agent' ).
         ELSE.
           run_ai_agent( ).
@@ -1056,20 +1072,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
         show_ai_log( ).
         RETURN.
 
-      WHEN 'ENGINE'.
-        m_version = m_version BIT-XOR c_mask.
-        IF m_version IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'ENGINE'  text = 'Alpha' quickinfo = 'Faster version' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'ENGINE'  text = 'Beta' quickinfo = 'Slower version' ).
+      WHEN 'SETTINGS'.
+        IF mo_settings IS NOT BOUND.
+          mo_settings = NEW zcl_smd_settings( me ).
         ENDIF.
-      WHEN 'VIS'.
-        m_visualization = m_visualization BIT-XOR c_mask.
-        IF m_visualization IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'VIS' icon = CONV #( icon_flight ) text = 'Visualization OFF' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'VIS' icon = CONV #( icon_car ) text = 'Visualization ON' ).
-        ENDIF.
+        RETURN.
 
       WHEN 'DIRECTION'.
         m_direction = m_direction BIT-XOR c_mask.
@@ -1096,22 +1103,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
         ENDIF.
         mo_toolbar->set_button_info( EXPORTING fcode = 'DEPTH' text = |Depth { m_hist_depth }| ).
 
-      WHEN 'HIST'.
-        m_history = m_history BIT-XOR c_mask.
-        IF m_history IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'HIST' icon = CONV #( icon_red_xcircle ) text = 'History OFF' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'HIST' icon = CONV #( icon_graduate ) text = 'History ON' ).
-        ENDIF.
-
-      WHEN 'VARHIST'.
-        m_varhist = m_varhist BIT-XOR c_mask.
-        IF m_varhist IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'VARHIST' icon = CONV #( icon_red_xcircle ) text = 'Vars History OFF' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'VARHIST' icon = CONV #( icon_graduate ) text = 'Vars History ON' ).
-        ENDIF.
-
       WHEN 'DIAGRAM'.
         DATA(o_mermaid) = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type =  'DIAG' ).
 
@@ -1130,14 +1121,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
         show_coverage( ).
         mo_debugger->show_step( ).
 
-      WHEN 'CODE'.
-        m_zcode = m_zcode BIT-XOR c_mask.
-        IF m_zcode IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode = 'CODE' text = 'Z & Standard' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode = 'CODE' text = 'Only Z code' ).
-        ENDIF.
-
       WHEN 'CLEARVAR'.
         CLEAR: mo_debugger->mt_selected_var.
 
@@ -1148,9 +1131,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
         mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
         mo_debugger->mo_tree_local->display( ).
         RETURN.
-      WHEN 'DEBUG'."activate break_points
-        mo_debugger->m_debug = mo_debugger->m_debug BIT-XOR c_mask.
-
       WHEN 'INFO'.
         DATA(url) = 'https://ysychov.wordpress.com/2020/07/27/abap-simple-debugger-data-explorer/'.
         CALL FUNCTION 'CALL_BROWSER' EXPORTING url = url.
@@ -1219,16 +1199,22 @@ CLASS zcl_smd_window IMPLEMENTATION.
         "own - so the criteria live in a strip right under the toolbar,
         "built once and then only shown/hidden
         IF m_search_open IS INITIAL.
+          "criteria strip on top, hit list left of the source
           mo_splitter->set_row_height( id = 2 height = c_search_height ).
           mo_splitter->set_row_height( id = 3 height = c_code_small ).
+          mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_hits_width ).
+          mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_narrow ).
           IF mo_hist_search IS NOT BOUND.
-            mo_hist_search = NEW zcl_smd_hist_search( io_debugger  = mo_debugger
-                                                      io_container = mo_search_container ).
+            mo_hist_search = NEW zcl_smd_hist_search( io_debugger       = mo_debugger
+                                                      io_container      = mo_search_container
+                                                      io_hits_container = mo_hits_container ).
           ENDIF.
           m_search_open = abap_true.
         ELSE.
           mo_splitter->set_row_height( id = 2 height = 0 ).
           mo_splitter->set_row_height( id = 3 height = c_code_height ).
+          mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
+          mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
           CLEAR m_search_open.
         ENDIF.
         RETURN.

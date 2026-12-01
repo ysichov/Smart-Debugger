@@ -1,18 +1,19 @@
-"! Variables-history search strip, embedded in the debugger window right
-"! under the toolbar (row 2 of the main splitter, hidden until the Search
-"! button is pressed).
+"! Variables-history search: a criteria strip under the toolbar (row 2 of
+"! the main splitter) and the hit list as a narrow grid left of the source
+"! (column 2 of the code splitter). Both are collapsed until the Search
+"! button of the debugger toolbar is pressed.
 "!
-"! It is a control, not a dynpro, on purpose: the toolbar of the debugger
-"! window raises its events as SYSTEM events (appl_event = space) and the
-"! script owns no dynpro of its own, so POPUP_GET_VALUES and friends cannot
-"! be opened from there - the call does nothing at all. For the same reason
+"! Controls, not dynpros, on purpose: the toolbar of the debugger window
+"! raises its events as SYSTEM events (appl_event = space) and the script
+"! owns no dynpro of its own, so POPUP_GET_VALUES and friends cannot be
+"! opened from there - the call does nothing at all. For the same reason
 "! nothing is reported with MESSAGE, a status message would never be
-"! displayed: the grid title carries the result instead.
+"! displayed: the grid title of the strip carries the result instead.
 "!
-"! Search runs the query, opens the hit list as a table and jumps to the
-"! first hit; the arrows walk the hits. Every jump goes through
-"! ZCL_SMD_DEBUGGER_BASE=>GOTO_HIST_STEP, so the code view and all three
-"! variable trees show the state of that step, not only the value found.
+"! Picking a hit - by double-click in the list or with the arrows - goes
+"! through ZCL_SMD_DEBUGGER_BASE=>GOTO_HIST_STEP, so the source view and
+"! all three variable trees show the state of that step, not only the
+"! value that was found.
 CLASS zcl_smd_hist_search DEFINITION
   PUBLIC
   FINAL
@@ -22,8 +23,9 @@ CLASS zcl_smd_hist_search DEFINITION
 
     METHODS constructor
       IMPORTING
-        io_debugger  TYPE REF TO zcl_smd_debugger_base
-        io_container TYPE REF TO cl_gui_container .
+        io_debugger       TYPE REF TO zcl_smd_debugger_base
+        io_container      TYPE REF TO cl_gui_container
+        io_hits_container TYPE REF TO cl_gui_container .
     METHODS handle_toolbar
       FOR EVENT toolbar OF cl_gui_alv_grid
       IMPORTING
@@ -32,6 +34,10 @@ CLASS zcl_smd_hist_search DEFINITION
       FOR EVENT user_command OF cl_gui_alv_grid
       IMPORTING
         e_ucomm .
+    METHODS handle_hit_click
+      FOR EVENT double_click OF cl_gui_alv_grid
+      IMPORTING
+        e_row .
 
   PROTECTED SECTION.
   PRIVATE SECTION.
@@ -48,9 +54,11 @@ CLASS zcl_smd_hist_search DEFINITION
 
     DATA mo_debugger TYPE REF TO zcl_smd_debugger_base .
     DATA mo_alv TYPE REF TO cl_gui_alv_grid .
+    DATA mo_hits_alv TYPE REF TO cl_gui_alv_grid .
     DATA mt_crit TYPE STANDARD TABLE OF t_crit WITH EMPTY KEY .
     DATA ms_layout TYPE lvc_s_layo .
     DATA mt_hits TYPE zcl_smd_debugger_base=>tt_hist_hits .
+    DATA m_hits_title TYPE string .
     "position in mt_hits the window currently stands on
     DATA m_hit TYPE i .
 
@@ -72,6 +80,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     mo_debugger = io_debugger.
 
+    "---------------------------------------------------------------- criteria
     mo_alv = NEW #( i_parent = io_container ).
 
     IF ss_crit-op IS INITIAL.
@@ -89,6 +98,9 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       ( fieldname = 'VALUE'    coltext = 'Value' edit = abap_true
         lowercase = abap_true outputlen = 30 ) ).
 
+    "small title: the strip is only a few lines high, the default large
+    "font would eat the row the criteria are typed into
+    ms_layout-smalltitle = abap_true.
     ms_layout-grid_title = 'Fill in the criteria and press Search'.
 
     SET HANDLER handle_toolbar
@@ -102,6 +114,30 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
         it_fieldcatalog = lt_fcat.
 
     mo_alv->set_toolbar_interactive( ).
+
+    "-------------------------------------------------------------- hit list
+    mo_hits_alv = NEW #( i_parent = io_hits_container ).
+
+    DATA(lt_hits_fcat) = VALUE lvc_t_fcat(
+      ( fieldname = 'STEP'  coltext = 'Step'  outputlen = 6 )
+      ( fieldname = 'VALUE' coltext = 'Value' outputlen = 20 ) ).
+
+    "narrow column - the standard ALV toolbar would only be in the way,
+    "the full hit table with all columns is one button away
+    DATA(ls_hits_layout) = VALUE lvc_s_layo( no_toolbar = abap_true
+                                             cwidth_opt = abap_true
+                                             smalltitle = abap_true
+                                             grid_title = 'Hits' ).
+
+    SET HANDLER handle_hit_click FOR mo_hits_alv.
+
+    CALL METHOD mo_hits_alv->set_table_for_first_display
+      EXPORTING
+        is_layout       = ls_hits_layout
+      CHANGING
+        it_outtab       = mt_hits
+        it_fieldcatalog = lt_hits_fcat.
+
     cl_gui_cfw=>flush( ).
 
   ENDMETHOD.
@@ -116,7 +152,10 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
      ( function  = 'PREV_HIT' butn_type = 0 icon = icon_arrow_left
        quickinfo = 'Previous hit' )
      ( function  = 'NEXT_HIT' butn_type = 0 icon = icon_arrow_right
-       quickinfo = 'Next hit' ) ).
+       quickinfo = 'Next hit' )
+     ( butn_type = 3 )
+     ( function  = 'HIT_LIST' butn_type = 0 icon = icon_list
+       quickinfo = 'All hits as a table' ) ).
 
   ENDMETHOD.
 
@@ -130,7 +169,20 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
         show_hit( m_hit - 1 ).
       WHEN 'NEXT_HIT'.
         show_hit( m_hit + 1 ).
+      WHEN 'HIT_LIST'.
+        IF mt_hits IS NOT INITIAL.
+          zcl_smd_appl=>open_int_table( i_name    = CONV #( m_hits_title )
+                                        it_tab    = mt_hits
+                                        io_window = mo_debugger->mo_window ).
+        ENDIF.
     ENDCASE.
+
+  ENDMETHOD.
+
+
+  METHOD handle_hit_click.
+
+    show_hit( e_row-index ).
 
   ENDMETHOD.
 
@@ -146,9 +198,10 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     ENDIF.
     ss_crit = ls_crit.
 
-    CLEAR: mt_hits, m_hit.
+    CLEAR: mt_hits, m_hit, m_hits_title.
 
     IF mo_debugger->mt_vars_hist IS INITIAL.
+      zcl_smd_common=>refresh( mo_hits_alv ).
       set_status( 'Variables history is empty - switch Vars History on and debug first' ).
       RETURN.
     ENDIF.
@@ -162,16 +215,15 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
                                         i_field    = lv_field
                                         i_operator = lv_op
                                         i_value    = lv_value ).
+
+    zcl_smd_common=>refresh( mo_hits_alv ).
+
     IF mt_hits IS INITIAL.
       set_status( 'Nothing found in the variables history' ).
       RETURN.
     ENDIF.
 
-    "the hit list as a table - double-click on its STEP column jumps too
-    zcl_smd_appl=>open_int_table(
-      i_name    = |History search { lv_var } { lv_field } { lv_op } { lv_value } ({ lines( mt_hits ) })|
-      it_tab    = mt_hits
-      io_window = mo_debugger->mo_window ).
+    m_hits_title = |History search { lv_var } { lv_field } { lv_op } { lv_value } ({ lines( mt_hits ) })|.
 
     show_hit( 1 ).
 
@@ -189,6 +241,10 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     "source line and the full variable state of that step
     mo_debugger->goto_hist_step( ls_hit-step ).
+
+    IF mo_hits_alv IS BOUND.
+      mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
+    ENDIF.
 
     set_status( CONV #( |Hit { m_hit } of { lines( mt_hits ) } - step { ls_hit-step }, | &&
                         |{ ls_hit-variable }{ COND #( WHEN ls_hit-field IS NOT INITIAL
