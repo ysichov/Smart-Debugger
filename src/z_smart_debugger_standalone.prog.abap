@@ -438,6 +438,13 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
       create_code_viewer,
       show_stack.
 
+  PRIVATE SECTION.
+    "variables history search criteria, kept between calls of the dialog
+    CLASS-DATA: s_srch_var   TYPE string,
+                s_srch_field TYPE string,
+                s_srch_op    TYPE string,
+                s_srch_value TYPE string.
+
 ENDCLASS.
 CLASS zcl_smd_code_scheme DEFINITION
   FINAL
@@ -2091,11 +2098,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
                                     size        = cl_abap_browser=>large ).
 
       WHEN 'HISTSRCH'.
-        "search criteria are kept between calls of the dialog
-        STATICS: s_srch_var   TYPE string,
-                 s_srch_field TYPE string,
-                 s_srch_op    TYPE string,
-                 s_srch_value TYPE string.
+        "search criteria are kept between calls of the dialog (class attributes s_srch_*)
         DATA: srch_fields TYPE STANDARD TABLE OF sval,
               srch_rc     TYPE c LENGTH 1.
         IF mo_debugger->mt_vars_hist IS INITIAL.
