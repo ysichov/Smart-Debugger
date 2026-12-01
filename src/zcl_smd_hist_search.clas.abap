@@ -171,7 +171,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
         show_hit( m_hit + 1 ).
       WHEN 'HIT_LIST'.
         IF mt_hits IS NOT INITIAL.
-          zcl_smd_appl=>open_int_table( i_name    = CONV #( m_hits_title )
+          zcl_smd_appl=>open_int_table( i_name    = m_hits_title
                                         it_tab    = mt_hits
                                         io_window = mo_debugger->mo_window ).
         ENDIF.
@@ -182,7 +182,9 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
   METHOD handle_hit_click.
 
-    show_hit( e_row-index ).
+    "e_row-index is lvc_index, i_index is i - an IMPORTING parameter is
+    "passed by reference, so it has to be converted, not just assigned
+    show_hit( CONV i( e_row-index ) ).
 
   ENDMETHOD.
 
@@ -246,9 +248,13 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
     ENDIF.
 
-    set_status( CONV #( |Hit { m_hit } of { lines( mt_hits ) } - step { ls_hit-step }, | &&
-                        |{ ls_hit-variable }{ COND #( WHEN ls_hit-field IS NOT INITIAL
-                                                      THEN |-{ ls_hit-field }| ) } = { ls_hit-value }| ) ).
+    DATA(lv_what) = ls_hit-variable.
+    IF ls_hit-field IS NOT INITIAL.
+      lv_what = |{ lv_what }-{ ls_hit-field }|.
+    ENDIF.
+
+    set_status( CONV lvc_title( |Hit { m_hit } of { lines( mt_hits ) } - | &&
+                                |step { ls_hit-step }, { lv_what } = { ls_hit-value }| ) ).
 
   ENDMETHOD.
 

@@ -1384,7 +1384,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDLOOP.
 
         DELETE lr_names WHERE low = 'CORRESPONDING'. "to refactor
-        IF sy-subrc = 0.
+
+        "restrict the snapshot to the variables the parser reports as
+        "calculated on that line - but only when it actually found some.
+        "This used to test the sy-subrc of the DELETE above, so the whole
+        "optimization fired only for lines containing CORRESPONDING and was
+        "silently skipped everywhere else. An empty list must never filter:
+        "it would delete every variable and record nothing at all.
+        IF lr_names IS NOT INITIAL.
           DELETE globals WHERE name NOT IN lr_names.
           DELETE locals WHERE name NOT IN lr_names.
         ENDIF.
@@ -2395,10 +2402,19 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
     TRY.
+        DATA(o_old_type) = cl_abap_typedescr=>describe_by_data_ref( ir_old ).
+        DATA(o_new_type) = cl_abap_typedescr=>describe_by_data_ref( ir_new ).
+
         "different actual types = different variable incarnation = changed;
-        "never compare the values themselves in that case (dump!)
-        IF cl_abap_typedescr=>describe_by_data_ref( ir_old )->absolute_name
-        <> cl_abap_typedescr=>describe_by_data_ref( ir_new )->absolute_name.
+        "never compare the values themselves in that case (dump!).
+        "Internal tables are the exception: elem_clone( ) builds its own
+        "anonymous type (%_T...) for every snapshot, so two snapshots of the
+        "SAME table never share an absolute_name. Comparing the names there
+        "reported a change on every single step and filled the history with
+        "identical copies - for tables compare the contents instead.
+        IF o_old_type->kind <> o_new_type->kind
+          OR ( o_old_type->kind <> cl_abap_typedescr=>kind_table
+               AND o_old_type->absolute_name <> o_new_type->absolute_name ).
           r_changed = abap_true.
           RETURN.
         ENDIF.
