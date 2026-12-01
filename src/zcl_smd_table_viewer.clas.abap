@@ -471,12 +471,14 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
           ENDTRY.
         ENDIF.
       WHEN 'STEP'.
-        CHECK mo_window IS BOUND.
-        MOVE-CORRESPONDING <row> TO mo_window->m_prg.
-        MOVE-CORRESPONDING <row> TO mo_window->mo_debugger->ms_stack.
-
-        mo_window->show_coverage( ).
-        mo_window->mo_debugger->show_step( ).
+        "jump to the recorded step - source line AND the complete variable
+        "state of that step. Works for Steps, History and the search hits,
+        "they all carry a STEP column.
+        CHECK mo_window IS BOUND AND mo_window->mo_debugger IS BOUND.
+        CHECK <val> IS ASSIGNED.
+        DATA lv_hist_step TYPE i.
+        lv_hist_step = <val>.
+        mo_window->mo_debugger->goto_hist_step( lv_hist_step ).
       WHEN OTHERS. "check if it is an embedded table.
         TRY.
             o_table_descr ?= cl_tpda_script_data_descr=>factory( |{ m_additional_name }[ { es_row_no-row_id } ]-{ e_column-fieldname }| ).

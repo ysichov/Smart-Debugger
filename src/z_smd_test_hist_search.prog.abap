@@ -4,6 +4,12 @@
 *& Test program for the Smart Debugger variables history search.
 *& Debug it with Vars History ON, run to the end, then use Search.
 *& Expected hits are described in the comments ("SEARCH:").
+*&
+*& The item table is called LT_ITEMS here, CT_ITEMS inside RECALC and
+*& RT_ITEMS inside FILL_ITEMS, and the history keeps every change under
+*& the name the variable has on its own stack level - hence the *ITEMS*
+*& mask. A field mask must cover the whole path ([3]-ITEMS[1]-QTY), an
+*& exact field name (NETWR) also matches a single path segment.
 *&---------------------------------------------------------------------*
 REPORT z_smd_test_hist_search.
 
@@ -67,15 +73,16 @@ CLASS lcl_calc IMPLEMENTATION.
     CLEAR: cs_head-total, cs_head-count.
     LOOP AT ct_items ASSIGNING <item>.
       lv_row = sy-tabix.
-      "SEARCH: LT_ITEMS / NETWR / LT / 0 -> row 4 becomes negative here
+      "SEARCH: *ITEMS* / NETWR / LT / 0 -> row 4 becomes negative here (50.00 - 100)
       IF lv_row = 4.
         <item>-netwr = <item>-netwr - 100.
       ENDIF.
-      "SEARCH: LT_ITEMS / [2]-QTY / GT / 1000
+      "SEARCH: *ITEMS* / [2]-QTY / GT / 1000
       IF lv_row = 2.
         <item>-qty = 1500.
       ENDIF.
-      "SEARCH: LT_ITEMS / ITEMS*-QTY / CHG -> nested table changes
+      "SEARCH: *ITEMS* / *ITEMS*-QTY / CHG -> nested table changes
+      "        (the path is [3]-ITEMS[1]-QTY, so the mask needs the leading *)
       IF lv_row = 3.
         LOOP AT <item>-items ASSIGNING FIELD-SYMBOL(<sub>).
           <sub>-qty = <sub>-qty * 10.
@@ -107,7 +114,8 @@ START-OF-SELECTION.
 
   "1) simple variables in a loop
   "SEARCH: LV_COUNTER / (empty) / CHG       -> every step 1..5
-  "SEARCH: LV_TOTAL   / (empty) / LT / 0    -> becomes negative at counter 4
+  "SEARCH: LV_TOTAL   / (empty) / LT / 0    -> 4, 2, -6, -20, -40: negative
+  "                                            from counter 3 on (3 hits)
   DO 5 TIMES.
     lv_counter = sy-index.
     lv_total   = lv_total + 10 - lv_counter * 6.
@@ -135,14 +143,16 @@ START-OF-SELECTION.
   lo_calc->recalc( CHANGING ct_items = lt_items cs_head = ls_head ).
 
   "5) row-wise modification and deletion (index shift limitation)
-  "SEARCH: LT_ITEMS / STATUS / EQ / E ; * / (empty) / CP / *ERROR*
+  "SEARCH: *ITEMS* / STATUS / EQ / E ; * / (empty) / CP / *ERROR*
   LOOP AT lt_items ASSIGNING FIELD-SYMBOL(<ls_item>) WHERE status = 'C'.
     <ls_item>-netwr = <ls_item>-netwr * 2.
   ENDLOOP.
   DELETE lt_items INDEX 1.
   ls_head-count = lines( lt_items ).
 
-  "SEARCH: LS_HEAD / TOTAL / LT / 0
+  "SEARCH: LS_HEAD / TOTAL / GE / 80 -> the final 87.50
+  "The running total is 12.50, 37.50, 75.00, 25.00, 87.50 - it never turns
+  "negative, so LS_HEAD / TOTAL / LT / 0 is the example of an empty result.
   IF ls_head-total < 0.
     ls_head-status = 'E'.
   ENDIF.

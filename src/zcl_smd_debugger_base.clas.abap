@@ -130,7 +130,11 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
                             i_field        TYPE string OPTIONAL
                             i_operator     TYPE string DEFAULT 'CHG'
                             i_value        TYPE string OPTIONAL
-                  RETURNING VALUE(rt_hits) TYPE tt_hist_hits.
+                  RETURNING VALUE(rt_hits) TYPE tt_hist_hits,
+      "Jump to a recorded step: positions the source view AND replays the
+      "history up to that step, so the trees show every variable as it was
+      "there - not only the value that was searched for.
+      goto_hist_step IMPORTING i_step TYPE i.
 
   PRIVATE SECTION.
 
@@ -2564,6 +2568,36 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDTRY.
 
   ENDMETHOD.
+
+  METHOD goto_hist_step.
+
+    READ TABLE mt_steps INTO DATA(ls_step) WITH KEY step = i_step.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    "continue stepping from here when the user presses F5/F8 afterwards
+    m_hist_step = i_step.
+    MOVE-CORRESPONDING ls_step TO mo_window->m_prg.
+    MOVE-CORRESPONDING ls_step TO ms_stack.
+
+    "rebuilds the complete variable state of that step and fills the trees
+    run_script_hist( i_step ).
+
+    mo_window->set_program( ls_step-include ).
+    mo_window->set_program_line( ls_step-line ).
+
+    IF mo_window->mt_coverage IS NOT INITIAL.
+      mo_window->show_coverage( ). "keep the painted lines on the new include
+    ENDIF.
+
+    mo_tree_imp->display( ).
+    mo_tree_local->display( ).
+    mo_tree_exp->display( ).
+    mo_window->raise_navigated( ). "open table popups follow the jump
+
+  ENDMETHOD.
+
 
   METHOD search_hist.
 

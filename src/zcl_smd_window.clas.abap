@@ -151,6 +151,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mo_ai_agent            TYPE REF TO zcl_smd_ai_agent,
           mo_ai_log_viewer       TYPE REF TO zcl_smd_html_viewer,
           mo_hist_search         TYPE REF TO zcl_smd_hist_search,
+          mo_search_container    TYPE REF TO cl_gui_container,
+          m_search_open          TYPE xfeld,
           mt_ai_pending_actions  TYPE zif_smd_ai_agent_types=>tt_action,
           mo_code_viewer         TYPE REF TO cl_gui_abapedit,
           mt_stack               TYPE TABLE OF zcl_smd_appl=>t_stack,
@@ -198,6 +200,12 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
 
   PRIVATE SECTION.
 
+    "row heights of the main splitter: the code row gives way to the
+    "history-search strip while that one is open
+    CONSTANTS: c_code_height   TYPE i VALUE 70,
+               c_code_small    TYPE i VALUE 58,
+               c_search_height TYPE i VALUE 12.
+
 ENDCLASS.
 
 CLASS zcl_smd_window IMPLEMENTATION.
@@ -224,20 +232,15 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer beta v. 0.9' i_width = 1400 i_hight = 400 ).
     SET HANDLER on_box_close FOR mo_box.
+    "row 1 toolbar, row 2 the history-search strip (collapsed until the
+    "Search button is pressed), row 3 code + variables, row 4 stack
     CREATE OBJECT mo_splitter
       EXPORTING
         parent  = mo_box
-        rows    = 3
+        rows    = 4
         columns = 1
       EXCEPTIONS
         OTHERS  = 1.
-
-    mo_splitter->get_container(
-      EXPORTING
-        row       = 2
-        column    = 1
-      RECEIVING
-        container = mo_code_container ).
 
     mo_splitter->get_container(
       EXPORTING
@@ -246,26 +249,38 @@ CLASS zcl_smd_window IMPLEMENTATION.
       RECEIVING
         container = mo_toolbar_container ).
 
+    mo_splitter->get_container(
+      EXPORTING
+        row       = 2
+        column    = 1
+      RECEIVING
+        container = mo_search_container ).
+
+    mo_splitter->get_container(
+      EXPORTING
+        row       = 3
+        column    = 1
+      RECEIVING
+        container = mo_code_container ).
+
+    mo_splitter->get_container(
+      EXPORTING
+        row       = 4
+        column    = 1
+      RECEIVING
+        container = mo_tables_container ).
+
     mo_splitter->set_row_height( id = 1 height = '3' ).
-    mo_splitter->set_row_height( id = 2 height = '70' ).
+    mo_splitter->set_row_height( id = 2 height = '0' ).
+    mo_splitter->set_row_height( id = 3 height = c_code_height ).
 
     mo_splitter->set_row_sash( id    = 1
                                type  = 0
                                value = 0 ).
 
-    mo_splitter->get_container(
-      EXPORTING
-        row       = 3
-        column    = 1
-      RECEIVING
-        container = mo_tables_container ).
-
-    mo_splitter->get_container(
-      EXPORTING
-        row       = 3
-        column    = 1
-      RECEIVING
-        container = mo_tables_container ).
+    mo_splitter->set_row_sash( id    = 2
+                               type  = 0
+                               value = 0 ).
 
     CREATE OBJECT mo_splitter_code
       EXPORTING
@@ -1201,8 +1216,21 @@ CLASS zcl_smd_window IMPLEMENTATION.
       WHEN 'HISTSRCH'.
         "a dynpro (POPUP_GET_VALUES) cannot be opened from this handler - the
         "toolbar events are system events and the script has no screen of its
-        "own - so the criteria are collected in a control window
-        mo_hist_search = NEW zcl_smd_hist_search( mo_debugger ).
+        "own - so the criteria live in a strip right under the toolbar,
+        "built once and then only shown/hidden
+        IF m_search_open IS INITIAL.
+          mo_splitter->set_row_height( id = 2 height = c_search_height ).
+          mo_splitter->set_row_height( id = 3 height = c_code_small ).
+          IF mo_hist_search IS NOT BOUND.
+            mo_hist_search = NEW zcl_smd_hist_search( io_debugger  = mo_debugger
+                                                      io_container = mo_search_container ).
+          ENDIF.
+          m_search_open = abap_true.
+        ELSE.
+          mo_splitter->set_row_height( id = 2 height = 0 ).
+          mo_splitter->set_row_height( id = 3 height = c_code_height ).
+          CLEAR m_search_open.
+        ENDIF.
         RETURN.
 
       WHEN 'HISTORY'.
