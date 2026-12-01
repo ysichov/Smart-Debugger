@@ -43,6 +43,7 @@ CLASS zcl_smd_password_popup DEFINITION DEFERRED.
 CLASS zcl_smd_mermaid DEFINITION DEFERRED.
 CLASS zcl_smd_markdown_html DEFINITION DEFERRED.
 CLASS zcl_smd_html_viewer DEFINITION DEFERRED.
+CLASS zcl_smd_hist_search DEFINITION DEFERRED.
 CLASS zcl_smd_debugger_base DEFINITION DEFERRED.
 CLASS zcl_smd_ddic DEFINITION DEFERRED.
 CLASS zcl_smd_common DEFINITION DEFERRED.
@@ -393,6 +394,7 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
           mo_ai_result           TYPE REF TO cl_gui_html_viewer,
           mo_ai_agent            TYPE REF TO object, "AI agent stripped from standalone build
           mo_ai_log_viewer       TYPE REF TO zcl_smd_html_viewer,
+          mo_hist_search         TYPE REF TO zcl_smd_hist_search,
           mt_ai_pending_actions  TYPE zif_smd_ai_agent_types=>tt_action,
           mo_code_viewer         TYPE REF TO cl_gui_abapedit,
           mt_stack               TYPE TABLE OF zcl_smd_appl=>t_stack,
@@ -439,11 +441,6 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
       show_stack.
 
   PRIVATE SECTION.
-    "variables history search criteria, kept between calls of the dialog
-    CLASS-DATA: s_srch_var   TYPE string,
-                s_srch_field TYPE string,
-                s_srch_op    TYPE string,
-                s_srch_value TYPE string.
 
 ENDCLASS.
 CLASS zcl_smd_code_scheme DEFINITION
@@ -847,6 +844,48 @@ CLASS zcl_smd_markdown_html DEFINITION
         !i_text        TYPE string
       RETURNING
         VALUE(rv_html) TYPE string.
+ENDCLASS.
+CLASS zcl_smd_hist_search DEFINITION
+  INHERITING FROM zcl_smd_popup
+  FINAL
+  CREATE PUBLIC .
+
+  PUBLIC SECTION.
+
+    METHODS constructor
+      IMPORTING
+        !io_debugger TYPE REF TO zcl_smd_debugger_base .
+    METHODS handle_toolbar
+      FOR EVENT toolbar OF cl_gui_alv_grid
+      IMPORTING
+        !e_object .
+    METHODS handle_user_command
+      FOR EVENT user_command OF cl_gui_alv_grid
+      IMPORTING
+        !e_ucomm .
+
+  PROTECTED SECTION.
+  PRIVATE SECTION.
+
+    TYPES: BEGIN OF t_crit,
+             variable TYPE c LENGTH 60,
+             field    TYPE c LENGTH 60,
+             op       TYPE c LENGTH 10,
+             value    TYPE c LENGTH 60,
+           END OF t_crit.
+
+    "search criteria are kept between calls of the dialog
+    CLASS-DATA ss_crit TYPE t_crit .
+
+    DATA mo_debugger TYPE REF TO zcl_smd_debugger_base .
+    DATA mo_alv TYPE REF TO cl_gui_alv_grid .
+    DATA mt_crit TYPE STANDARD TABLE OF t_crit WITH EMPTY KEY .
+    DATA ms_layout TYPE lvc_s_layo .
+
+    METHODS do_search .
+    METHODS set_status
+      IMPORTING
+        !i_text TYPE lvc_title .
 ENDCLASS.
 CLASS zcl_smd_html_viewer DEFINITION
   inheriting from ZCL_SMD_POPUP
@@ -2098,48 +2137,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
                                     size        = cl_abap_browser=>large ).
 
       WHEN 'HISTSRCH'.
-        "search criteria are kept between calls of the dialog (class attributes s_srch_*)
-        DATA: srch_fields TYPE STANDARD TABLE OF sval,
-              srch_rc     TYPE c LENGTH 1.
-        IF mo_debugger->mt_vars_hist IS INITIAL.
-          MESSAGE 'Variables history is empty - switch on Vars History and debug first' TYPE 'S' DISPLAY LIKE 'W'.
-          RETURN.
-        ENDIF.
-        IF s_srch_op IS INITIAL.
-          s_srch_op = 'CHG'.
-        ENDIF.
-        srch_fields = VALUE #(
-          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Variable (* + allowed)' value = s_srch_var field_obl = abap_true )
-          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Field / row: NETWR, [5], [5]-NETWR' value = s_srch_field )
-          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Condition: CHG EQ NE LT LE GT GE CP NP' value = s_srch_op )
-          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Value' value = s_srch_value ) ).
-        CALL FUNCTION 'POPUP_GET_VALUES'
-          EXPORTING
-            popup_title     = 'Search variables history'
-          IMPORTING
-            returncode      = srch_rc
-          TABLES
-            fields          = srch_fields
-          EXCEPTIONS
-            error_in_fields = 1
-            OTHERS          = 2.
-        IF sy-subrc <> 0 OR srch_rc = 'A'.
-          RETURN.
-        ENDIF.
-        s_srch_var   = condense( CONV string( srch_fields[ 1 ]-value ) ).
-        s_srch_field = condense( CONV string( srch_fields[ 2 ]-value ) ).
-        s_srch_op    = condense( CONV string( srch_fields[ 3 ]-value ) ).
-        s_srch_value = condense( CONV string( srch_fields[ 4 ]-value ) ).
-        DATA(srch_hits) = mo_debugger->search_hist( i_variable = s_srch_var
-                                                    i_field    = s_srch_field
-                                                    i_operator = s_srch_op
-                                                    i_value    = s_srch_value ).
-        IF srch_hits IS INITIAL.
-          MESSAGE 'Nothing found in variables history' TYPE 'S' DISPLAY LIKE 'W'.
-          RETURN.
-        ENDIF.
-        zcl_smd_appl=>open_int_table( i_name = |History search { s_srch_var } { s_srch_field } { s_srch_op } { s_srch_value } ({ lines( srch_hits ) })|
-                                      it_tab = srch_hits io_window = mo_debugger->mo_window ).
+        "a dynpro (POPUP_GET_VALUES) cannot be opened from this handler - the
+        "toolbar events are system events and the script has no screen of its
+        "own - so the criteria are collected in a control window
+        mo_hist_search = NEW zcl_smd_hist_search( mo_debugger ).
+        RETURN.
 
       WHEN 'HISTORY'.
         DATA: vars_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.
@@ -5979,6 +5981,135 @@ CLASS ZCL_SMD_HTML_VIEWER IMPLEMENTATION.
   endmethod.
 ENDCLASS.
 
+CLASS zcl_smd_hist_search IMPLEMENTATION.
+  METHOD constructor.
+
+    super->constructor( ).
+    mo_debugger = io_debugger.
+
+    mo_box = create( i_name  = 'Search variables history'
+                     i_width = 900
+                     i_hight = 160 ).
+    IF mo_box IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    "close together with the main debugger window
+    APPEND INITIAL LINE TO zcl_smd_appl=>mt_popups ASSIGNING FIELD-SYMBOL(<popup>).
+    <popup>-parent = io_debugger->mo_window->mo_box.
+    <popup>-child  = mo_box.
+
+    CREATE OBJECT mo_splitter
+      EXPORTING
+        parent  = mo_box
+        rows    = 1
+        columns = 1
+      EXCEPTIONS
+        OTHERS  = 1.
+
+    mo_splitter->get_container(
+      EXPORTING
+        row       = 1
+        column    = 1
+      RECEIVING
+        container = mo_variables_container ).
+
+    SET HANDLER on_box_close FOR mo_box.
+
+    mo_alv = NEW #( i_parent = mo_variables_container ).
+
+    IF ss_crit-op IS INITIAL.
+      ss_crit-op = 'CHG'.
+    ENDIF.
+    APPEND ss_crit TO mt_crit.
+
+    DATA(lt_fcat) = VALUE lvc_t_fcat(
+      ( fieldname = 'VARIABLE' coltext = 'Variable (* + allowed)' edit = abap_true
+        lowercase = abap_true outputlen = 30 )
+      ( fieldname = 'FIELD'    coltext = 'Field / row: NETWR, [5], [5]-NETWR' edit = abap_true
+        lowercase = abap_true outputlen = 30 )
+      ( fieldname = 'OP'       coltext = 'CHG EQ NE LT LE GT GE CP NP' edit = abap_true
+        outputlen = 10 )
+      ( fieldname = 'VALUE'    coltext = 'Value' edit = abap_true
+        lowercase = abap_true outputlen = 30 ) ).
+
+    ms_layout-grid_title = 'Fill in the criteria and press Search'.
+
+    SET HANDLER handle_toolbar
+                handle_user_command FOR mo_alv.
+
+    CALL METHOD mo_alv->set_table_for_first_display
+      EXPORTING
+        is_layout       = ms_layout
+      CHANGING
+        it_outtab       = mt_crit
+        it_fieldcatalog = lt_fcat.
+
+    mo_alv->set_toolbar_interactive( ).
+    cl_gui_cfw=>flush( ).
+
+  ENDMETHOD.
+  METHOD handle_toolbar.
+
+    e_object->mt_toolbar[] = VALUE #( butn_type = 0
+     ( function = 'DO_SEARCH' icon = icon_search text = 'Search' quickinfo = 'Search the variables history' )
+     ( butn_type = 3 ) ).
+
+  ENDMETHOD.
+  METHOD handle_user_command.
+
+    IF e_ucomm = 'DO_SEARCH'.
+      do_search( ).
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD do_search.
+
+    "pull what was typed into the cells back into mt_crit
+    mo_alv->check_changed_data( ).
+
+    READ TABLE mt_crit INDEX 1 INTO DATA(ls_crit).
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+    ss_crit = ls_crit.
+
+    IF mo_debugger->mt_vars_hist IS INITIAL.
+      set_status( 'Variables history is empty - switch Vars History on and debug first' ).
+      RETURN.
+    ENDIF.
+
+    DATA(lv_var)   = condense( CONV string( ls_crit-variable ) ).
+    DATA(lv_field) = condense( CONV string( ls_crit-field ) ).
+    DATA(lv_op)    = condense( CONV string( ls_crit-op ) ).
+    DATA(lv_value) = condense( CONV string( ls_crit-value ) ).
+
+    DATA(lt_hits) = mo_debugger->search_hist( i_variable = lv_var
+                                              i_field    = lv_field
+                                              i_operator = lv_op
+                                              i_value    = lv_value ).
+    IF lt_hits IS INITIAL.
+      set_status( 'Nothing found in the variables history' ).
+      RETURN.
+    ENDIF.
+
+    set_status( CONV #( |{ lines( lt_hits ) } hit(s) - see the result window| ) ).
+
+    zcl_smd_appl=>open_int_table(
+      i_name    = |History search { lv_var } { lv_field } { lv_op } { lv_value } ({ lines( lt_hits ) })|
+      it_tab    = lt_hits
+      io_window = mo_debugger->mo_window ).
+
+  ENDMETHOD.
+  METHOD set_status.
+
+    ms_layout-grid_title = i_text.
+    zcl_smd_common=>refresh( i_obj    = mo_alv
+                             i_layout = ms_layout ).
+
+  ENDMETHOD.
+ENDCLASS.
+
 CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD create_simple_var.
@@ -9420,8 +9551,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.10 - 2026-12-01T12:23:59.238Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-01T12:23:59.238Z`.
-  CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.10`.
+* abapmerge 0.16.7 - 2026-12-01T19:02:42.648Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-01T19:02:42.648Z`.
+  CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

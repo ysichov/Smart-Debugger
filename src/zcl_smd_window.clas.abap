@@ -150,6 +150,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mo_ai_result           TYPE REF TO cl_gui_html_viewer,
           mo_ai_agent            TYPE REF TO zcl_smd_ai_agent,
           mo_ai_log_viewer       TYPE REF TO zcl_smd_html_viewer,
+          mo_hist_search         TYPE REF TO zcl_smd_hist_search,
           mt_ai_pending_actions  TYPE zif_smd_ai_agent_types=>tt_action,
           mo_code_viewer         TYPE REF TO cl_gui_abapedit,
           mt_stack               TYPE TABLE OF zcl_smd_appl=>t_stack,
@@ -196,11 +197,6 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       show_stack.
 
   PRIVATE SECTION.
-    "variables history search criteria, kept between calls of the dialog
-    CLASS-DATA: s_srch_var   TYPE string,
-                s_srch_field TYPE string,
-                s_srch_op    TYPE string,
-                s_srch_value TYPE string.
 
 ENDCLASS.
 
@@ -1203,48 +1199,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
                                     size        = cl_abap_browser=>large ).
 
       WHEN 'HISTSRCH'.
-        "search criteria are kept between calls of the dialog (class attributes s_srch_*)
-        DATA: srch_fields TYPE STANDARD TABLE OF sval,
-              srch_rc     TYPE c LENGTH 1.
-        IF mo_debugger->mt_vars_hist IS INITIAL.
-          MESSAGE 'Variables history is empty - switch on Vars History and debug first' TYPE 'S' DISPLAY LIKE 'W'.
-          RETURN.
-        ENDIF.
-        IF s_srch_op IS INITIAL.
-          s_srch_op = 'CHG'.
-        ENDIF.
-        srch_fields = VALUE #(
-          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Variable (* + allowed)' value = s_srch_var field_obl = abap_true )
-          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Field / row: NETWR, [5], [5]-NETWR' value = s_srch_field )
-          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Condition: CHG EQ NE LT LE GT GE CP NP' value = s_srch_op )
-          ( tabname = 'TEXTPOOL' fieldname = 'ENTRY' fieldtext = 'Value' value = s_srch_value ) ).
-        CALL FUNCTION 'POPUP_GET_VALUES'
-          EXPORTING
-            popup_title     = 'Search variables history'
-          IMPORTING
-            returncode      = srch_rc
-          TABLES
-            fields          = srch_fields
-          EXCEPTIONS
-            error_in_fields = 1
-            OTHERS          = 2.
-        IF sy-subrc <> 0 OR srch_rc = 'A'.
-          RETURN.
-        ENDIF.
-        s_srch_var   = condense( CONV string( srch_fields[ 1 ]-value ) ).
-        s_srch_field = condense( CONV string( srch_fields[ 2 ]-value ) ).
-        s_srch_op    = condense( CONV string( srch_fields[ 3 ]-value ) ).
-        s_srch_value = condense( CONV string( srch_fields[ 4 ]-value ) ).
-        DATA(srch_hits) = mo_debugger->search_hist( i_variable = s_srch_var
-                                                    i_field    = s_srch_field
-                                                    i_operator = s_srch_op
-                                                    i_value    = s_srch_value ).
-        IF srch_hits IS INITIAL.
-          MESSAGE 'Nothing found in variables history' TYPE 'S' DISPLAY LIKE 'W'.
-          RETURN.
-        ENDIF.
-        zcl_smd_appl=>open_int_table( i_name = |History search { s_srch_var } { s_srch_field } { s_srch_op } { s_srch_value } ({ lines( srch_hits ) })|
-                                      it_tab = srch_hits io_window = mo_debugger->mo_window ).
+        "a dynpro (POPUP_GET_VALUES) cannot be opened from this handler - the
+        "toolbar events are system events and the script has no screen of its
+        "own - so the criteria are collected in a control window
+        mo_hist_search = NEW zcl_smd_hist_search( mo_debugger ).
+        RETURN.
 
       WHEN 'HISTORY'.
         DATA: vars_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.
