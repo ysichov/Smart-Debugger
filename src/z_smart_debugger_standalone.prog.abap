@@ -1506,7 +1506,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     mv_ai_provider = ls_ai_config-provider.
     mv_ai_model    = ls_ai_config-model.
     mv_ai_apikey   = ls_ai_config-apikey.
-    m_history = m_varhist = m_zcode = '01'.
+    m_history = m_zcode = '01'.
+    CLEAR m_varhist. "The variable tree Refresh button enables recording.
     m_hist_depth = 9.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer beta v. 0.9' i_width = 1400 i_hight = 400 ).
@@ -2153,6 +2154,23 @@ CLASS zcl_smd_window IMPLEMENTATION.
       mo_debugger->m_action_start_stack = stack-stacklevel.
     ENDIF.
     CASE fcode.
+
+      WHEN 'LOADVARS'.
+        DATA(lt_stack) = mt_stack.
+        m_varhist = '01'.
+        "Force discovery of locals and globals even at the same stop.
+        CLEAR mt_stack.
+        CLEAR mo_debugger->mo_tree_local->m_prg_info.
+        TRY.
+            mo_debugger->run_script( ).
+            mo_debugger->show_step( ).
+          CATCH cx_root INTO DATA(lx_variables).
+            DATA(lv_error) = lx_variables->get_text( ).
+            MESSAGE lv_error TYPE 'I' DISPLAY LIKE 'E'.
+        ENDTRY.
+        mt_stack = lt_stack.
+        CLEAR m_debug_button.
+        RETURN.
 
 *      WHEN 'AI'.
 *
@@ -5242,6 +5260,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     CASE e_salv_function.
 
       WHEN 'REFRESH'."
+        IF mo_debugger->mo_window->m_varhist IS INITIAL.
+          "First refresh loads the current values and enables subsequent recording.
+          mo_debugger->mo_window->hnd_toolbar( fcode = 'LOADVARS' ).
+          RETURN.
+        ENDIF.
         m_refresh = abap_true.
         mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
         mo_debugger->mo_tree_local->display( ).
@@ -10354,8 +10377,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-02T06:41:33.129Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-02T06:41:33.129Z`.
+* abapmerge 0.16.7 - 2026-12-02T13:03:59.541Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-02T13:03:59.541Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
