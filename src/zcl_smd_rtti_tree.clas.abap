@@ -538,9 +538,22 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
             IF sy-subrc = 0.
               IF is_var-type = var-type.
                 IF <old_value> NE <new_value>.
-                  key = var-key.
-                  rel = if_salv_c_node_relation=>next_sibling.
-                  DELETE mt_vars WHERE name = is_var-name.
+                  "same variable, new value: refresh the row of the existing
+                  "node. Replacing the node turned every value change into a
+                  "structural change of the tree; set_data_row marks only
+                  "this row and the SALV adapter sends just it
+                  o_node->set_data_row( tree ).
+                  o_node->set_text( text ).
+
+                  READ TABLE mt_vars ASSIGNING FIELD-SYMBOL(<upd>) WITH KEY name = is_var-name.
+                  IF sy-subrc = 0.
+                    <upd>-ref  = is_var-ref.
+                    <upd>-step = mo_debugger->m_step - mo_debugger->m_step_delta.
+                  ENDIF.
+
+                  m_dirty    = abap_true.
+                  e_root_key = var-key.
+                  RETURN.
                 ELSE.
                   IF ( <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL ).
                   ELSE.
@@ -778,9 +791,25 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
             "subtree - that was the per-step cost. An incompatible pair of
             "values lands in the CATCH below, which drops the node.
             IF <old_value> NE <new_value>.
-              key = var-key.
-              rel = if_salv_c_node_relation=>next_sibling.
-              DELETE mt_vars WHERE name = is_var-name.
+              "the content changed: refresh the row of the existing node.
+              "Replacing the node made a structural change out of it, and a
+              "structural change is what forces the whole tree to the
+              "frontend - set_data_row only marks this row as changed and
+              "the SALV adapter sends just it (see UPDATE_ROWS).
+              tree-fullname = is_var-name. "the data row carries the name
+              o_node->set_data_row( tree ).
+              o_node->set_text( text ).    "the text carries "NAME (n)"
+
+              READ TABLE mt_vars ASSIGNING FIELD-SYMBOL(<upd>) WITH KEY name = is_var-name.
+              IF sy-subrc = 0.
+                <upd>-ref  = ir_up.
+                <upd>-step = mo_debugger->m_step - mo_debugger->m_step_delta.
+                <upd>-type = o_table_descr->absolute_name.
+              ENDIF.
+
+              m_dirty    = abap_true.
+              e_root_key = var-key.
+              RETURN.
             ELSE.
               IF ( <new_value> IS INITIAL AND mo_Debugger->m_hide IS NOT INITIAL ).
                 me->del_variable( CONV #( is_var-name )  ).
