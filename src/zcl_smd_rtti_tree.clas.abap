@@ -200,9 +200,17 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
     mo_debugger = i_debugger.
 
+    DATA(lo_tree_cont) = i_cont.
+    IF mo_debugger IS BOUND AND i_type = 'L'.
+      mo_splitter = NEW #( parent = i_cont rows = 2 columns = 1 ).
+      mo_splitter->set_row_height( id = 1 height = 7 ).
+      mo_toolbar = NEW #( parent = mo_splitter->get_container( row = 1 column = 1 ) ).
+      lo_tree_cont = mo_splitter->get_container( row = 2 column = 1 ).
+    ENDIF.
+
     CREATE OBJECT m_tree
       EXPORTING
-        parent              = i_cont
+        parent              = lo_tree_cont
         node_selection_mode = cl_gui_column_tree=>node_sel_mode_single
         item_selection      = abap_true
         no_html_header      = abap_true
@@ -254,11 +262,22 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD add_buttons.
 
-    "TODO the tree buttons (Initials / Locals / Globals / SYST / CLASS-DATA /
-    "LDB / Refresh) still have to be rebuilt: cl_gui_alv_tree has no toolbar
-    "object of its own, so they need an own cl_gui_toolbar in a container
-    "above the tree. HNDL_USER_COMMAND below already handles their fcodes.
-    RETURN.
+    CHECK mo_toolbar IS BOUND AND i_type = 'L'.
+
+    DATA(lt_buttons) = VALUE ttb_button(
+      ( function = 'REFRESH' icon = CONV #( icon_refresh ) quickinfo = 'Load / refresh variables' )
+      ( function = 'INITIALS' icon = CONV #( icon_start_viewer ) text = 'Initials' quickinfo = 'Show/hide initial values' )
+      ( function = 'LOCALS' icon = CONV #( icon_foreign_trade ) text = 'Locals' quickinfo = 'Show/hide local variables' )
+      ( function = 'GLOBALS' icon = CONV #( icon_foreign_trade ) text = 'Globals' quickinfo = 'Show/hide global variables' )
+      ( function = 'SYST' icon = CONV #( icon_foreign_trade ) text = 'SYST' quickinfo = 'Show/hide system variables' )
+      ( function = 'CLASS_DATA' icon = CONV #( icon_oo_class_attribute ) text = 'CLASS-DATA' quickinfo = 'Show/hide class data' )
+      ( function = 'LDB' icon = CONV #( icon_biw_report_view ) text = 'LDB' quickinfo = 'Show/hide logical database variables' ) ).
+    mo_toolbar->add_button_group( lt_buttons ).
+
+    DATA(lt_events) = VALUE cntl_simple_events(
+      ( eventid = cl_gui_toolbar=>m_id_function_selected appl_event = space ) ).
+    mo_toolbar->set_registered_events( events = lt_events ).
+    SET HANDLER hndl_user_command FOR mo_toolbar.
 
   ENDMETHOD.
 
@@ -1147,6 +1166,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     CASE fcode.
 
       WHEN 'REFRESH'.
+        IF mo_debugger->mo_window->m_varhist IS INITIAL.
+          mo_debugger->mo_window->hnd_toolbar( fcode = 'LOADVARS' ).
+          RETURN.
+        ENDIF.
         m_refresh = abap_true.
         mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
         mo_debugger->mo_tree_local->display( i_force = abap_true ).
