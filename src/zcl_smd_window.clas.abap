@@ -399,11 +399,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     CLEAR mo_debugger->mt_selected_var.
     mo_debugger->disarm_live_search( ). "the search stops being a watchpoint
 
-    DATA(nodes) = mo_debugger->mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
-    LOOP AT nodes INTO DATA(node).
-      node-node->set_row_style( if_salv_c_tree_style=>default ).
-    ENDLOOP.
-    mo_debugger->mo_tree_local->m_dirty = abap_true. "repainted
+    mo_debugger->mo_tree_local->reset_styles( ).
 
     mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
     mo_debugger->mo_tree_local->display( ).

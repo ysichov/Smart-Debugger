@@ -1726,23 +1726,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD set_selected_vars.
 
-    DATA(nodes) = mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
-    LOOP AT nodes INTO DATA(node).
-      DATA(name) = node-node->get_text( ).
+    "the tree paints by variable name now - no walk over the control's nodes
+    LOOP AT mt_selected_var INTO DATA(sel).
+      mo_tree_local->paint_var( i_name  = sel-name
+                                i_style = cl_gui_column_tree=>style_emphasized_b ).
+    ENDLOOP.
 
-      "the variable that stopped the run wins over a plain selection
-      READ TABLE mt_stop_cause TRANSPORTING NO FIELDS WITH KEY table_line = name.
-      IF sy-subrc = 0.
-        node-node->set_row_style( if_salv_c_tree_style=>emphasized_negative ).
-        mo_tree_local->m_dirty = abap_true. "repainted - display( ) must run
-        CONTINUE.
-      ENDIF.
-
-      READ TABLE mt_selected_var WITH KEY name = name TRANSPORTING NO FIELDS.
-      IF sy-subrc = 0.
-        node-node->set_row_style( if_salv_c_tree_style=>emphasized_b ).
-        mo_tree_local->m_dirty = abap_true.
-      ENDIF.
+    "the variable that stopped the run wins over a plain selection
+    LOOP AT mt_stop_cause INTO DATA(cause).
+      mo_tree_local->paint_var( i_name  = cause
+                                i_style = cl_gui_column_tree=>style_emphasized_negative ).
     ENDLOOP.
 
   ENDMETHOD.
