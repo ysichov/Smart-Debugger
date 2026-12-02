@@ -206,8 +206,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
     "history-search strip while that one is open. The strip needs room for
     "its toolbar, the title, the column headers and the one input row.
     CONSTANTS: c_code_height   TYPE i VALUE 70,
-               c_code_small    TYPE i VALUE 50,
-               c_search_height TYPE i VALUE 23.
+               c_code_small    TYPE i VALUE 59,
+               c_search_height TYPE i VALUE 14.
 
     "column widths of the code splitter: the source gives way to the hit
     "list while the search is open
@@ -284,10 +284,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
     mo_splitter->set_row_height( id = 3 height = c_code_height ).
 
     mo_splitter->set_row_sash( id    = 1
-                               type  = 0
-                               value = 0 ).
-
-    mo_splitter->set_row_sash( id    = 2
                                type  = 0
                                value = 0 ).
 

@@ -133,8 +133,10 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
                   RETURNING VALUE(rt_hits) TYPE tt_hist_hits,
       "Jump to a recorded step: positions the source view AND replays the
       "history up to that step, so the trees show every variable as it was
-      "there - not only the value that was searched for.
-      goto_hist_step IMPORTING i_step TYPE i.
+      "there - not only the value that was searched for. Returns blank when
+      "there is no such step in the recording.
+      goto_hist_step IMPORTING i_step        TYPE i
+                     RETURNING VALUE(r_done) TYPE xfeld.
 
   PRIVATE SECTION.
 
@@ -2611,6 +2613,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     mo_tree_local->display( ).
     mo_tree_exp->display( ).
     mo_window->raise_navigated( ). "open table popups follow the jump
+
+    r_done = abap_true.
 
   ENDMETHOD.
 

@@ -241,8 +241,12 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     m_hit = i_index.
     READ TABLE mt_hits INTO DATA(ls_hit) INDEX m_hit.
 
-    "source line and the full variable state of that step
-    mo_debugger->goto_hist_step( ls_hit-step ).
+    "the hit's step is the step whose statement WROTE the value, and the
+    "history shows a step before its own statement ran - so stop one step
+    "later, where the new value is actually visible in the trees
+    IF mo_debugger->goto_hist_step( ls_hit-step + 1 ) IS INITIAL.
+      mo_debugger->goto_hist_step( ls_hit-step ). "the hit is the last step
+    ENDIF.
 
     IF mo_hits_alv IS BOUND.
       mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
