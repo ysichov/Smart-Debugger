@@ -183,6 +183,16 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       live_srch_matches IMPORTING is_state       TYPE zcl_smd_appl=>var_table
                         RETURNING VALUE(r_match) TYPE xfeld,
 
+      "what stopped the run, for the hit list and for painting the tree
+      record_live_hit IMPORTING is_state TYPE zcl_smd_appl=>var_table
+                                i_field  TYPE string OPTIONAL
+                                i_value  TYPE string OPTIONAL,
+
+      "value of a variable without flattening it: tables and structures are
+      "only named, the way the History table does it
+      short_value IMPORTING ir_data        TYPE REF TO data
+                  RETURNING VALUE(r_value) TYPE string,
+
       "one criteria line against one leaf - BT/NB on top of the operators
       crit_cond_matches IMPORTING is_leaf        TYPE t_hist_leaf
                                   is_crit        TYPE t_hist_crit
@@ -1928,6 +1938,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     WHILE stop IS INITIAL.
 
+      "Step methods set this flag only after debug_step succeeds.
+      CLEAR is_step.
+
       CASE mo_window->m_debug_button.
 
         WHEN 'F5' OR 'F6END' OR 'F6BEG'.
@@ -1958,6 +1971,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
 
       ENDCASE.
+      IF is_step IS INITIAL.
+        CLEAR mv_suppress_stack.
+        MESSAGE 'Debugger step did not advance; automatic stepping stopped' TYPE 'I' DISPLAY LIKE 'E'.
+        RETURN.
+      ENDIF.
       run_script( ).
       stop = hndl_script_buttons( mv_stack_changed ).
       READ TABLE mo_window->mt_stack INDEX 1 INTO stack.
@@ -2785,6 +2803,21 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       APPEND ls_crit TO lt_var_crit.
     ENDLOOP.
     IF lt_var_crit IS INITIAL.
+      RETURN. "not watched - this is all a step pays for an unrelated variable
+    ENDIF.
+
+    "A plain "stop on every change" needs no look inside the value at all:
+    "save_hist only calls us when the value has already changed. Flattening
+    "the variable into leaves is only needed to evaluate a real condition -
+    "doing it unconditionally made every step pay for the search.
+    LOOP AT lt_var_crit TRANSPORTING NO FIELDS
+         WHERE op <> `CHG` OR field IS NOT INITIAL.
+      EXIT.
+    ENDLOOP.
+    IF sy-subrc <> 0.
+      r_match = abap_true.
+      record_live_hit( is_state = is_state
+                       i_value  = short_value( is_state-ref ) ).
       RETURN.
     ENDIF.
 
@@ -2817,27 +2850,59 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         "line needs no further check
         IF leaf_matches_crit( is_leaf = ls_leaf it_crit = lt_appl ) = abap_true.
           r_match = abap_true.
-
-          "remember what stopped the run: the strip adds it to the hit list,
-          "the tree paints the variable
-          READ TABLE mt_steps INTO DATA(ls_step) WITH KEY step = is_state-step.
-          APPEND VALUE #( step     = is_state-step
-                          line     = ls_step-line
-                          program  = COND #( WHEN ls_step-program IS NOT INITIAL THEN ls_step-program
-                                             ELSE CONV tpda_program( is_state-program ) )
-                          include  = ls_step-include
-                          event    = condense( |{ is_state-eventtype } { is_state-eventname }| )
-                          variable = condense( CONV string( is_state-name ) )
-                          field    = ls_leaf-path
-                          value    = ls_leaf-value ) TO mt_live_hits.
-
-          APPEND condense( CONV string( is_state-name ) ) TO mt_stop_cause.
-          IF is_state-short IS NOT INITIAL.
-            APPEND condense( is_state-short ) TO mt_stop_cause. "tree shows the short name
-          ENDIF.
+          record_live_hit( is_state = is_state
+                           i_field  = ls_leaf-path
+                           i_value  = ls_leaf-value ).
           RETURN.
         ENDIF.
     ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD record_live_hit.
+
+    "the strip adds this to the hit list, the tree paints the variable
+    READ TABLE mt_steps INTO DATA(ls_step) WITH KEY step = is_state-step.
+
+    APPEND VALUE #( step     = is_state-step
+                    line     = ls_step-line
+                    program  = COND #( WHEN ls_step-program IS NOT INITIAL THEN ls_step-program
+                                       ELSE CONV tpda_program( is_state-program ) )
+                    include  = ls_step-include
+                    event    = condense( |{ is_state-eventtype } { is_state-eventname }| )
+                    variable = condense( CONV string( is_state-name ) )
+                    field    = i_field
+                    value    = i_value ) TO mt_live_hits.
+
+    APPEND condense( CONV string( is_state-name ) ) TO mt_stop_cause.
+    IF is_state-short IS NOT INITIAL.
+      APPEND condense( is_state-short ) TO mt_stop_cause. "tree shows the short name
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD short_value.
+
+    IF ir_data IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        CASE cl_abap_typedescr=>describe_by_data_ref( ir_data )->kind.
+          WHEN cl_abap_typedescr=>kind_table.
+            r_value = 'Table'.
+          WHEN cl_abap_typedescr=>kind_struct.
+            r_value = 'Structure'.
+          WHEN OTHERS.
+            ASSIGN ir_data->* TO FIELD-SYMBOL(<any>).
+            IF sy-subrc = 0.
+              r_value = |{ <any> }|.
+            ENDIF.
+        ENDCASE.
+      CATCH cx_root.
+    ENDTRY.
 
   ENDMETHOD.
 

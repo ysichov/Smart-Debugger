@@ -780,13 +780,13 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
           FIELD-SYMBOLS: <old_value> TYPE any.
           ASSIGN var-ref->* TO <old_value>.
           IF sy-subrc = 0.
-            IF var-type IS NOT INITIAL AND var-type <> o_table_descr->absolute_name.
-              "same name but another table type (variable of another block) -
-              "comparing the values would dump, just replace the node
-              key = var-key.
-              rel = if_salv_c_node_relation=>next_sibling.
-              DELETE mt_vars WHERE name = is_var-name.
-            ELSEIF <old_value> NE <new_value>.
+            "No type comparison here: every elem_clone( ) builds its own
+            "anonymous type (%_T...), so two snapshots of the SAME table never
+            "share an absolute_name. Comparing those names reported "another
+            "type" on every single step and rebuilt the node with its whole
+            "subtree - that was the per-step cost. An incompatible pair of
+            "values lands in the CATCH below, which drops the node.
+            IF <old_value> NE <new_value>.
               key = var-key.
               rel = if_salv_c_node_relation=>next_sibling.
               DELETE mt_vars WHERE name = is_var-name.
