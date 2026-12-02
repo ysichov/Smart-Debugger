@@ -45,6 +45,50 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
 
       source-include = i_program.
 
+      "Keep declared type expressions before RTTS replaces them with %_T names.
+      DATA: declared TYPE zcl_smd_window=>ts_int_tabs,
+            decl_event TYPE string,
+            decl_kind TYPE string,
+            collecting TYPE abap_bool.
+      LOOP AT o_scan->statements INTO DATA(decl_stmt).
+        READ TABLE o_scan->tokens INDEX decl_stmt-from INTO DATA(decl_token).
+        DATA(decl_kw) = decl_token-str.
+        IF decl_kw = 'METHOD' OR decl_kw = 'FORM'.
+          decl_kind = decl_kw.
+          READ TABLE o_scan->tokens INDEX decl_stmt-from + 1 INTO decl_token.
+          decl_event = decl_token-str.
+        ELSEIF decl_kw = 'ENDMETHOD' OR decl_kw = 'ENDFORM'.
+          CLEAR: decl_event, decl_kind.
+        ENDIF.
+        CHECK decl_kw = 'DATA' OR decl_kw = 'CLASS-DATA' OR decl_kw = 'STATICS'
+           OR decl_kw = 'PARAMETERS'.
+        CLEAR: declared, collecting.
+        declared-eventtype = decl_kind.
+        declared-eventname = decl_event.
+        READ TABLE o_scan->tokens INDEX decl_stmt-from + 1 INTO decl_token.
+        declared-name = decl_token-str.
+        CHECK declared-name <> 'BEGIN' AND declared-name <> 'END'.
+        LOOP AT o_scan->tokens INTO decl_token FROM decl_stmt-from + 2 TO decl_stmt-to.
+          IF decl_token-str = 'VALUE' OR decl_token-str = 'READ-ONLY'
+             OR decl_token-str = 'WITH' OR decl_token-str = '.'.
+            EXIT.
+          ENDIF.
+          IF decl_token-str = 'TYPE' OR decl_token-str = 'LIKE'.
+            collecting = abap_true.
+            IF decl_token-str = 'LIKE'.
+              declared-type = 'LIKE'.
+            ENDIF.
+            CONTINUE.
+          ENDIF.
+          IF collecting = abap_true.
+            declared-type = condense( |{ declared-type } { decl_token-str }| ).
+          ENDIF.
+        ENDLOOP.
+        IF declared-type IS NOT INITIAL.
+          APPEND declared TO int_tables.
+        ENDIF.
+      ENDLOOP.
+
       o_statement = cl_cikzn_scan_iterator_factory=>get_statement_iterator( ciscan = o_scan ).
       o_procedure = cl_cikzn_scan_iterator_factory=>get_procedure_iterator( ciscan = o_scan ).
 

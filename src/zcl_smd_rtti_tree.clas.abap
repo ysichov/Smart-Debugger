@@ -736,7 +736,13 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     IF is_var-instance NE '{A:initial}'.
 
       READ TABLE mo_debugger->mo_window->mt_source WITH KEY include = mo_debugger->ms_stack-include INTO DATA(source).
-      READ TABLE source-tt_tabs WITH KEY name = is_var-short INTO DATA(tab).
+      READ TABLE source-tt_tabs WITH KEY name = is_var-short
+        eventtype = mo_debugger->ms_stack-eventtype
+        eventname = mo_debugger->ms_stack-eventname INTO DATA(tab).
+      IF sy-subrc <> 0.
+        READ TABLE source-tt_tabs WITH KEY name = is_var-short
+          eventtype = space eventname = space INTO tab.
+      ENDIF.
       IF sy-subrc <> 0.
         DATA: split TYPE TABLE OF string.
         SPLIT o_table_descr->absolute_name AT '\TYPE=' INTO TABLE split.
