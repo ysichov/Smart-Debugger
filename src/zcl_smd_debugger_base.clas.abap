@@ -29,12 +29,18 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
 
            "criteria of the history search; when they are armed the search
            "doubles as a conditional watchpoint for the live run
+           "one line of the criteria grid. Several lines for one variable are
+           "combined the way select-options are: the I lines are OR-ed, an E
+           "line that matches vetoes the hit. BT/NB use value..high.
            BEGIN OF t_hist_crit,
+             sign     TYPE c LENGTH 1, "I include (default) / E exclude
              variable TYPE string,
              field    TYPE string,
              op       TYPE string,
              value    TYPE string,
+             high     TYPE string,
            END OF t_hist_crit,
+           tt_hist_crit TYPE STANDARD TABLE OF t_hist_crit WITH EMPTY KEY,
 
            BEGIN OF t_hist_leaf,
              path   TYPE string, "e.g. NETWR, [5]-NETWR, ITEMS[2]-QTY, [3]
@@ -67,6 +73,11 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           m_step_delta      TYPE i,
           mt_vars_hist_view TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mt_vars_hist      TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
+          "hits the armed search produced during the live run - the search
+          "strip picks them up at every stop and empties the table
+          mt_live_hits      TYPE tt_hist_hits,
+          "variables that caused the current stop - painted in the tree
+          mt_stop_cause     TYPE string_table,
           mt_state          TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mv_recurse        TYPE i,
           mt_classes_types  TYPE TABLE OF zcl_smd_appl=>t_classes_types,
@@ -130,15 +141,14 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       "Live-debug auto-run: single-step (dive into Z, step out of standard),
       "refresh the calls graph on each stack change, stop at breakpoints/end.
       live_run,
-      "Search the variables history oldest-first. i_variable: name/path,
-      "wildcards * + allowed. i_field: structure field, table row or cell
-      "(NETWR, [5], [5]-NETWR, ITEMS*-QTY); empty = whole value.
-      "i_operator: CHG (every change), EQ NE LT LE GT GE CP NP (or = <> < <= > >=).
+      "Search the variables history oldest-first. One criteria line carries
+      "variable (name/path, wildcards * +), field (structure field, table row
+      "or cell: NETWR, [5], [5]-NETWR, ITEMS*-QTY; empty = whole value), the
+      "operator (CHG = every change, EQ NE LT LE GT GE CP NP BT NB, or
+      "= <> < <= > >=) and the value(s). Several lines for one variable work
+      "like select-options: I lines are OR-ed, a matching E line vetoes.
       "For conditions a hit is reported each time a matching value is written.
-      search_hist IMPORTING i_variable     TYPE string
-                            i_field        TYPE string OPTIONAL
-                            i_operator     TYPE string DEFAULT 'CHG'
-                            i_value        TYPE string OPTIONAL
+      search_hist IMPORTING it_crit        TYPE tt_hist_crit
                   RETURNING VALUE(rt_hits) TYPE tt_hist_hits,
       "Jump to a recorded step: positions the source view AND replays the
       "history up to that step, so the trees show every variable as it was
@@ -147,12 +157,9 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       goto_hist_step IMPORTING i_step        TYPE i
                      RETURNING VALUE(r_done) TYPE xfeld,
       "Arm the search criteria as a watchpoint: from now on the live run
-      "stops at the step where a recorded value matches them. Same syntax
-      "as search_hist, CHG = stop on every change of the variable.
-      arm_live_search IMPORTING i_variable TYPE string
-                                i_field    TYPE string OPTIONAL
-                                i_operator TYPE string DEFAULT 'CHG'
-                                i_value    TYPE string OPTIONAL,
+      "stops at the step where a recorded value matches any of them. Same
+      "syntax as search_hist, CHG = stop on every change of the variable.
+      arm_live_search IMPORTING it_crit TYPE tt_hist_crit,
       disarm_live_search.
 
   PRIVATE SECTION.
@@ -174,9 +181,24 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       "evaluates the armed search criteria against a value that was just
       "recorded - this is what turns the search into a watchpoint
       live_srch_matches IMPORTING is_state       TYPE zcl_smd_appl=>var_table
-                        RETURNING VALUE(r_match) TYPE xfeld.
+                        RETURNING VALUE(r_match) TYPE xfeld,
 
-    DATA: ms_live_srch   TYPE t_hist_crit,
+      "one criteria line against one leaf - BT/NB on top of the operators
+      crit_cond_matches IMPORTING is_leaf        TYPE t_hist_leaf
+                                  is_crit        TYPE t_hist_crit
+                        RETURNING VALUE(r_match) TYPE xfeld,
+
+      "all criteria lines that apply to one leaf, select-options style:
+      "any I line is enough, any matching E line vetoes
+      leaf_matches_crit IMPORTING is_leaf        TYPE t_hist_leaf
+                                  it_crit        TYPE tt_hist_crit
+                        RETURNING VALUE(r_match) TYPE xfeld,
+
+      "upper-cases the patterns and maps = <> < <= > >= to the two-letter form
+      normalize_crit IMPORTING it_crit        TYPE tt_hist_crit
+                     RETURNING VALUE(rt_crit) TYPE tt_hist_crit.
+
+    DATA: mt_live_srch   TYPE tt_hist_crit,
           m_live_srch_on TYPE xfeld.
 
     CONSTANTS: BEGIN OF c_kind,
@@ -1680,6 +1702,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     DATA(nodes) = mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
     LOOP AT nodes INTO DATA(node).
       DATA(name) = node-node->get_text( ).
+
+      "the variable that stopped the run wins over a plain selection
+      READ TABLE mt_stop_cause TRANSPORTING NO FIELDS WITH KEY table_line = name.
+      IF sy-subrc = 0.
+        node-node->set_row_style( if_salv_c_tree_style=>emphasized_negative ).
+        CONTINUE.
+      ENDIF.
+
       READ TABLE mt_selected_var WITH KEY name = name TRANSPORTING NO FIELDS.
       IF sy-subrc = 0.
         node-node->set_row_style( if_salv_c_tree_style=>emphasized_b ).
@@ -1884,6 +1914,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     DATA: stop    TYPE xfeld,
           lv_ops  TYPE i.
 
+    CLEAR mt_stop_cause. "a new run - the previous stop reason is history
+
     READ TABLE mo_window->mt_stack INDEX 1 INTO DATA(stack).
     IF mo_window->m_debug_button = 'F6' AND mo_window->m_history IS NOT INITIAL.
       m_f6_level = stack-stacklevel.
@@ -1972,6 +2004,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
     mo_window->raise_navigated( ). "let open table popups refresh their content
     maybe_show_live_graph( ).
+
+    "the armed search stopped the run: hand what it found to the strip
+    IF mt_live_hits IS NOT INITIAL AND mo_window->mo_hist_search IS BOUND.
+      mo_window->mo_hist_search->refresh_live_hits( ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -2623,49 +2660,131 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD arm_live_search.
+  METHOD normalize_crit.
 
-    ms_live_srch-variable = to_upper( condense( i_variable ) ).
-    ms_live_srch-field    = to_upper( condense( i_field ) ).
-    ms_live_srch-op       = to_upper( condense( i_operator ) ).
-    ms_live_srch-value    = condense( i_value ).
+    LOOP AT it_crit INTO DATA(ls_crit).
 
-    IF ms_live_srch-variable IS INITIAL.
-      ms_live_srch-variable = `*`.
-    ENDIF.
-    CASE ms_live_srch-op.
-      WHEN ``.           ms_live_srch-op = `CHG`.
-      WHEN `=` OR `==`.  ms_live_srch-op = `EQ`.
-      WHEN `<>` OR `!=`. ms_live_srch-op = `NE`.
-      WHEN `<`.          ms_live_srch-op = `LT`.
-      WHEN `<=`.         ms_live_srch-op = `LE`.
-      WHEN `>`.          ms_live_srch-op = `GT`.
-      WHEN `>=`.         ms_live_srch-op = `GE`.
+      DATA(ls_out) = VALUE t_hist_crit(
+        sign     = to_upper( condense( CONV string( ls_crit-sign ) ) )
+        variable = to_upper( condense( ls_crit-variable ) )
+        field    = to_upper( condense( ls_crit-field ) )
+        op       = to_upper( condense( ls_crit-op ) )
+        value    = condense( ls_crit-value )
+        high     = condense( ls_crit-high ) ).
+
+      IF ls_out-variable IS INITIAL.
+        ls_out-variable = `*`.
+      ENDIF.
+      IF ls_out-sign <> `E`.
+        ls_out-sign = `I`.
+      ENDIF.
+      CASE ls_out-op.
+        WHEN ``.           ls_out-op = `CHG`.
+        WHEN `=` OR `==`.  ls_out-op = `EQ`.
+        WHEN `<>` OR `!=`. ls_out-op = `NE`.
+        WHEN `<`.          ls_out-op = `LT`.
+        WHEN `<=`.         ls_out-op = `LE`.
+        WHEN `>`.          ls_out-op = `GT`.
+        WHEN `>=`.         ls_out-op = `GE`.
+      ENDCASE.
+      IF ls_out-op = `BT` OR ls_out-op = `NB`.
+        IF ls_out-high IS INITIAL. "no upper bound - a range of one value
+          ls_out-high = ls_out-value.
+        ENDIF.
+      ENDIF.
+
+      APPEND ls_out TO rt_crit.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD crit_cond_matches.
+
+    CASE is_crit-op.
+      WHEN `CHG`.
+        r_match = abap_true. "the caller only asks for changed values
+
+      WHEN `BT` OR `NB`.
+        DATA(lv_in) = boolc( hist_leaf_matches( is_leaf    = is_leaf
+                                                i_operator = `GE`
+                                                i_value    = is_crit-value ) = abap_true
+                         AND hist_leaf_matches( is_leaf    = is_leaf
+                                                i_operator = `LE`
+                                                i_value    = is_crit-high ) = abap_true ).
+        r_match = COND #( WHEN is_crit-op = `BT` THEN lv_in
+                          ELSE boolc( lv_in IS INITIAL ) ).
+
+      WHEN OTHERS.
+        r_match = hist_leaf_matches( is_leaf    = is_leaf
+                                     i_operator = is_crit-op
+                                     i_value    = is_crit-value ).
     ENDCASE.
 
-    m_live_srch_on = abap_true.
+  ENDMETHOD.
+
+
+  METHOD leaf_matches_crit.
+
+    DATA: lv_has_include TYPE xfeld,
+          lv_included    TYPE xfeld.
+
+    LOOP AT it_crit INTO DATA(ls_crit).
+      DATA(lv_hit) = crit_cond_matches( is_leaf = is_leaf is_crit = ls_crit ).
+
+      IF ls_crit-sign = `E`.
+        IF lv_hit = abap_true.
+          RETURN. "excluded - no match whatever the include lines say
+        ENDIF.
+      ELSE.
+        lv_has_include = abap_true.
+        IF lv_hit = abap_true.
+          lv_included = abap_true.
+        ENDIF.
+      ENDIF.
+    ENDLOOP.
+
+    "only exclusions given = everything that is not excluded matches
+    r_match = boolc( lv_has_include IS INITIAL OR lv_included = abap_true ).
+
+  ENDMETHOD.
+
+
+  METHOD arm_live_search.
+
+    mt_live_srch   = normalize_crit( it_crit ).
+    m_live_srch_on = boolc( mt_live_srch IS NOT INITIAL ).
 
   ENDMETHOD.
 
 
   METHOD disarm_live_search.
 
-    CLEAR: ms_live_srch, m_live_srch_on.
+    CLEAR: mt_live_srch, m_live_srch_on, mt_live_hits, mt_stop_cause.
 
   ENDMETHOD.
 
 
   METHOD live_srch_matches.
 
-    DATA lt_leaves TYPE tt_hist_leaves.
+    DATA: lt_leaves   TYPE tt_hist_leaves,
+          lt_var_crit TYPE tt_hist_crit,
+          lt_appl     TYPE tt_hist_crit.
 
     IF is_state-ref IS NOT BOUND.
       RETURN.
     ENDIF.
 
-    IF hist_text_matches( i_text = CONV string( is_state-name ) i_pattern = ms_live_srch-variable ) IS INITIAL
-   AND hist_text_matches( i_text = is_state-path i_pattern = ms_live_srch-variable ) IS INITIAL
-   AND hist_text_matches( i_text = is_state-short i_pattern = ms_live_srch-variable ) IS INITIAL.
+    "the criteria lines that address this variable
+    LOOP AT mt_live_srch INTO DATA(ls_crit).
+      IF hist_text_matches( i_text = CONV string( is_state-name ) i_pattern = ls_crit-variable ) IS INITIAL
+     AND hist_text_matches( i_text = is_state-path i_pattern = ls_crit-variable ) IS INITIAL
+     AND hist_text_matches( i_text = is_state-short i_pattern = ls_crit-variable ) IS INITIAL.
+        CONTINUE.
+      ENDIF.
+      APPEND ls_crit TO lt_var_crit.
+    ENDLOOP.
+    IF lt_var_crit IS INITIAL.
       RETURN.
     ENDIF.
 
@@ -2678,22 +2797,46 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDTRY.
 
     LOOP AT lt_leaves INTO DATA(ls_leaf).
-      IF ms_live_srch-field IS NOT INITIAL
-     AND hist_text_matches( i_text     = ls_leaf-path
-                            i_pattern  = ms_live_srch-field
-                            i_is_field = abap_true ) IS INITIAL.
+
+      "of those, the ones that address this leaf
+      CLEAR lt_appl.
+      LOOP AT lt_var_crit INTO ls_crit.
+        IF ls_crit-field IS NOT INITIAL
+       AND hist_text_matches( i_text     = ls_leaf-path
+                              i_pattern  = ls_crit-field
+                              i_is_field = abap_true ) IS INITIAL.
+          CONTINUE.
+        ENDIF.
+        APPEND ls_crit TO lt_appl.
+      ENDLOOP.
+      IF lt_appl IS INITIAL.
         CONTINUE.
       ENDIF.
 
-      "save_hist only gets here when the value really changed, so CHG needs
-      "no further check
-      IF ms_live_srch-op = `CHG`
-      OR hist_leaf_matches( is_leaf    = ls_leaf
-                            i_operator = ms_live_srch-op
-                            i_value    = ms_live_srch-value ) = abap_true.
-        r_match = abap_true.
-        RETURN.
-      ENDIF.
+        "save_hist only gets here when the value really changed, so a CHG
+        "line needs no further check
+        IF leaf_matches_crit( is_leaf = ls_leaf it_crit = lt_appl ) = abap_true.
+          r_match = abap_true.
+
+          "remember what stopped the run: the strip adds it to the hit list,
+          "the tree paints the variable
+          READ TABLE mt_steps INTO DATA(ls_step) WITH KEY step = is_state-step.
+          APPEND VALUE #( step     = is_state-step
+                          line     = ls_step-line
+                          program  = COND #( WHEN ls_step-program IS NOT INITIAL THEN ls_step-program
+                                             ELSE CONV tpda_program( is_state-program ) )
+                          include  = ls_step-include
+                          event    = condense( |{ is_state-eventtype } { is_state-eventname }| )
+                          variable = condense( CONV string( is_state-name ) )
+                          field    = ls_leaf-path
+                          value    = ls_leaf-value ) TO mt_live_hits.
+
+          APPEND condense( CONV string( is_state-name ) ) TO mt_stop_cause.
+          IF is_state-short IS NOT INITIAL.
+            APPEND condense( is_state-short ) TO mt_stop_cause. "tree shows the short name
+          ENDIF.
+          RETURN.
+        ENDIF.
     ENDLOOP.
 
   ENDMETHOD.
@@ -2752,21 +2895,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           lv_oldm   TYPE xfeld,
           ls_step   TYPE zcl_smd_appl=>t_step_counter.
 
-    DATA(lv_var)   = to_upper( condense( i_variable ) ).
-    DATA(lv_field) = to_upper( condense( i_field ) ).
-    DATA(lv_value) = condense( i_value ).
-    DATA(lv_op)    = to_upper( condense( i_operator ) ).
-    CASE lv_op.
-      WHEN ``.          lv_op = `CHG`.
-      WHEN `=` OR `==`. lv_op = `EQ`.
-      WHEN `<>` OR `!=`. lv_op = `NE`.
-      WHEN `<`.         lv_op = `LT`.
-      WHEN `<=`.        lv_op = `LE`.
-      WHEN `>`.         lv_op = `GT`.
-      WHEN `>=`.        lv_op = `GE`.
-    ENDCASE.
-    IF lv_var IS INITIAL.
-      lv_var = `*`.
+    DATA: lt_var_crit TYPE tt_hist_crit,
+          lt_appl     TYPE tt_hist_crit.
+
+    DATA(lt_crit) = normalize_crit( it_crit ).
+    IF lt_crit IS INITIAL.
+      RETURN.
     ENDIF.
 
     "mt_vars_hist is newest first - replay from the oldest entry
@@ -2777,9 +2911,17 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF ls_hist-del IS NOT INITIAL OR ls_hist-ref IS NOT BOUND.
         CONTINUE.
       ENDIF.
-      IF hist_text_matches( i_text = CONV string( ls_hist-name ) i_pattern = lv_var ) IS INITIAL
-     AND hist_text_matches( i_text = ls_hist-path i_pattern = lv_var ) IS INITIAL
-     AND hist_text_matches( i_text = ls_hist-short i_pattern = lv_var ) IS INITIAL.
+      "the criteria lines that address this variable
+      CLEAR lt_var_crit.
+      LOOP AT lt_crit INTO DATA(ls_crit).
+        IF hist_text_matches( i_text = CONV string( ls_hist-name ) i_pattern = ls_crit-variable ) IS INITIAL
+       AND hist_text_matches( i_text = ls_hist-path i_pattern = ls_crit-variable ) IS INITIAL
+       AND hist_text_matches( i_text = ls_hist-short i_pattern = ls_crit-variable ) IS INITIAL.
+          CONTINUE.
+        ENDIF.
+        APPEND ls_crit TO lt_var_crit.
+      ENDLOOP.
+      IF lt_var_crit IS INITIAL.
         CONTINUE.
       ENDIF.
 
@@ -2808,10 +2950,28 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
 
       LOOP AT lt_leaves INTO DATA(ls_leaf).
-        IF lv_field IS NOT INITIAL
-       AND hist_text_matches( i_text = ls_leaf-path i_pattern = lv_field i_is_field = abap_true ) IS INITIAL.
+
+        "of those, the lines that address this leaf
+        CLEAR lt_appl.
+        LOOP AT lt_var_crit INTO ls_crit.
+          IF ls_crit-field IS NOT INITIAL
+         AND hist_text_matches( i_text     = ls_leaf-path
+                                i_pattern  = ls_crit-field
+                                i_is_field = abap_true ) IS INITIAL.
+            CONTINUE.
+          ENDIF.
+          APPEND ls_crit TO lt_appl.
+        ENDLOOP.
+        IF lt_appl IS INITIAL.
           CONTINUE.
         ENDIF.
+
+        "nothing but CHG lines = report every change of the leaf
+        DATA(lv_all_chg) = abap_true.
+        LOOP AT lt_appl INTO ls_crit WHERE op <> `CHG`.
+          CLEAR lv_all_chg.
+          EXIT.
+        ENDLOOP.
 
         DATA(lv_key) = lv_varkey && '/' && ls_leaf-path.
         READ TABLE lt_track WITH TABLE KEY key = lv_key ASSIGNING FIELD-SYMBOL(<track>).
@@ -2824,11 +2984,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         lv_old  = <track>-value.
         lv_oldm = <track>-match.
 
-        IF lv_op = `CHG`.
+        IF lv_all_chg = abap_true.
           lv_match = abap_true.
           lv_hit = boolc( lv_known = abap_false OR lv_old <> ls_leaf-value ).
         ELSE.
-          lv_match = hist_leaf_matches( is_leaf = ls_leaf i_operator = lv_op i_value = lv_value ).
+          lv_match = leaf_matches_crit( is_leaf = ls_leaf it_crit = lt_appl ).
           "report every write of a matching value: first match or changed value
           lv_hit = boolc( lv_match = abap_true
                       AND ( lv_known = abap_false OR lv_oldm = abap_false OR lv_old <> ls_leaf-value ) ).

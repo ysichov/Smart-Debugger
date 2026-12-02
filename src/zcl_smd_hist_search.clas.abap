@@ -38,23 +38,35 @@ CLASS zcl_smd_hist_search DEFINITION
       FOR EVENT double_click OF cl_gui_alv_grid
       IMPORTING
         e_row .
+    "the Condition cell is a button: it opens the same operator dialog the
+    "select-options use
+    METHODS handle_button_click
+      FOR EVENT button_click OF cl_gui_alv_grid
+      IMPORTING
+        es_col_id
+        es_row_no .
     "double-click in a variable tree feeds the criteria from there
     METHODS set_variable
       IMPORTING
         i_name TYPE string .
+    "the armed search stopped the live run - take over its hits
+    METHODS refresh_live_hits .
 
   PROTECTED SECTION.
   PRIVATE SECTION.
 
     TYPES: BEGIN OF t_crit,
+             sign     TYPE c LENGTH 1,  "I include / E exclude
              variable TYPE c LENGTH 60,
              field    TYPE c LENGTH 60,
              op       TYPE c LENGTH 10,
              value    TYPE c LENGTH 60,
+             high     TYPE c LENGTH 60, "upper bound of BT / NB
            END OF t_crit.
 
-    "search criteria are kept for the whole debug session
-    CLASS-DATA ss_crit TYPE t_crit .
+    "search criteria are kept for the whole debug session; several rows =
+    "several variables watched at once
+    CLASS-DATA st_crit TYPE STANDARD TABLE OF t_crit WITH EMPTY KEY .
 
     DATA mo_debugger TYPE REF TO zcl_smd_debugger_base .
     DATA mo_alv TYPE REF TO cl_gui_alv_grid .
@@ -76,6 +88,7 @@ CLASS zcl_smd_hist_search DEFINITION
     DATA m_hit TYPE i .
 
     METHODS do_search .
+    METHODS clear_criteria .
     METHODS show_steps .
     METHODS show_history .
     METHODS show_hit
@@ -104,20 +117,23 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     "---------------------------------------------------------------- criteria
     mo_alv = NEW #( i_parent = io_container ).
 
-    IF ss_crit-op IS INITIAL.
-      ss_crit-op = 'CHG'.
+    mt_crit = st_crit.
+    IF mt_crit IS INITIAL.
+      APPEND VALUE #( op = 'CHG' ) TO mt_crit.
     ENDIF.
-    APPEND ss_crit TO mt_crit.
 
     DATA(lt_fcat) = VALUE lvc_t_fcat(
+      ( fieldname = 'SIGN'     coltext = 'I/E' outputlen = 3 )
       ( fieldname = 'VARIABLE' coltext = 'Variable (* + allowed)' edit = abap_true
-        lowercase = abap_true outputlen = 30 )
+        lowercase = abap_true outputlen = 26 )
       ( fieldname = 'FIELD'    coltext = 'Field / row: NETWR, [5], [5]-NETWR' edit = abap_true
-        lowercase = abap_true outputlen = 30 )
-      ( fieldname = 'OP'       coltext = 'CHG EQ NE LT LE GT GE CP NP' edit = abap_true
-        outputlen = 10 )
+        lowercase = abap_true outputlen = 26 )
+      ( fieldname = 'OP'       coltext = 'Condition' outputlen = 10
+        style = cl_gui_alv_grid=>mc_style_button )
       ( fieldname = 'VALUE'    coltext = 'Value' edit = abap_true
-        lowercase = abap_true outputlen = 30 ) ).
+        lowercase = abap_true outputlen = 22 )
+      ( fieldname = 'HIGH'     coltext = 'To value (BT/NB)' edit = abap_true
+        lowercase = abap_true outputlen = 22 ) ).
 
     "small title: the strip is only a few lines high, the default large
     "font would eat the row the criteria are typed into
@@ -125,7 +141,8 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     ms_layout-grid_title = 'Fill in the criteria and press Search'.
 
     SET HANDLER handle_toolbar
-                handle_user_command FOR mo_alv.
+                handle_user_command
+                handle_button_click FOR mo_alv.
 
     CALL METHOD mo_alv->set_table_for_first_display
       EXPORTING
@@ -182,7 +199,10 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
      ( function  = 'STEPS' butn_type = 0 icon = icon_next_step text = 'Steps'
        quickinfo = 'Recorded steps as a table' )
      ( function  = 'HISTORY' butn_type = 0 icon = icon_history text = 'History'
-       quickinfo = 'Recorded variable changes as a table' ) ).
+       quickinfo = 'Recorded variable changes as a table' )
+     ( butn_type = 3 )
+     ( function  = 'CLEARVAR' butn_type = 0 icon = icon_select_detail text = 'Clear vars'
+       quickinfo = 'Drop all criteria, the tree selection and the watchpoint' ) ).
 
   ENDMETHOD.
 
@@ -206,7 +226,57 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
         show_steps( ).
       WHEN 'HISTORY'.
         show_history( ).
+      WHEN 'CLEARVAR'.
+        clear_criteria( ).
     ENDCASE.
+
+  ENDMETHOD.
+
+
+  METHOD handle_button_click.
+
+    DATA: lv_opts   TYPE rsoptions,
+          lv_sign   TYPE raldb_sign,
+          lv_option TYPE raldb_opti.
+
+    CHECK es_col_id-fieldname = 'OP'.
+
+    READ TABLE mt_crit INDEX es_row_no-row_id ASSIGNING FIELD-SYMBOL(<crit>).
+    IF sy-subrc <> 0.
+      RETURN. "click outside of a data row
+    ENDIF.
+
+    lv_opts = VALUE #( eq = 'X' ne = 'X' lt = 'X' le = 'X' gt = 'X' ge = 'X'
+                       cp = 'X' np = 'X' bt = 'X' nb = 'X' ).
+
+    CALL FUNCTION 'SELECT_OPTION_OPTIONS'
+      EXPORTING
+        selctext     = 'Condition'
+        option_list  = lv_opts
+      IMPORTING
+        sign         = lv_sign
+        option       = lv_option
+      EXCEPTIONS
+        delete_line  = 1
+        not_executed = 2
+        illegal_sign = 3
+        OTHERS       = 4.
+
+    CASE sy-subrc.
+      WHEN 0.
+        <crit>-sign = lv_sign. "I include / E exclude, as in select-options
+        <crit>-op   = lv_option.
+
+      WHEN 1.
+        CLEAR <crit>-sign.
+        <crit>-op = 'CHG'. "deleted - back to "every change"
+
+      WHEN OTHERS.
+        RETURN.
+    ENDCASE.
+
+    st_crit = mt_crit.
+    zcl_smd_common=>refresh( mo_alv ).
 
   ENDMETHOD.
 
@@ -222,38 +292,45 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
   METHOD do_search.
 
+    DATA lt_crit TYPE zcl_smd_debugger_base=>tt_hist_crit.
+
     "pull what was typed into the cells back into mt_crit
     mo_alv->check_changed_data( ).
+    st_crit = mt_crit.
 
-    READ TABLE mt_crit INDEX 1 INTO DATA(ls_crit).
-    IF sy-subrc <> 0.
-      RETURN.
-    ENDIF.
-    ss_crit = ls_crit.
+    "every filled row is one criterion - all of them are searched and all of
+    "them are armed as watchpoints
+    LOOP AT mt_crit INTO DATA(ls_crit).
+      IF ls_crit-variable IS INITIAL AND ls_crit-field IS INITIAL AND ls_crit-value IS INITIAL.
+        CONTINUE.
+      ENDIF.
+      APPEND VALUE #( sign     = ls_crit-sign
+                      variable = condense( CONV string( ls_crit-variable ) )
+                      field    = condense( CONV string( ls_crit-field ) )
+                      op       = condense( CONV string( ls_crit-op ) )
+                      value    = condense( CONV string( ls_crit-value ) )
+                      high     = condense( CONV string( ls_crit-high ) ) ) TO lt_crit.
+    ENDLOOP.
 
     CLEAR: mt_hits, mt_hits_disp, m_hit, m_hits_title.
 
-    IF mo_debugger->mt_vars_hist IS INITIAL.
+    IF lt_crit IS INITIAL.
       zcl_smd_common=>refresh( mo_hits_alv ).
-      set_status( 'Variables history is empty - switch Vars History on and debug first' ).
+      set_status( 'Fill in at least a variable, a field or a value' ).
       RETURN.
     ENDIF.
 
-    DATA(lv_var)   = condense( CONV string( ls_crit-variable ) ).
-    DATA(lv_field) = condense( CONV string( ls_crit-field ) ).
-    DATA(lv_op)    = condense( CONV string( ls_crit-op ) ).
-    DATA(lv_value) = condense( CONV string( ls_crit-value ) ).
-
-    mt_hits = mo_debugger->search_hist( i_variable = lv_var
-                                        i_field    = lv_field
-                                        i_operator = lv_op
-                                        i_value    = lv_value ).
-
     "the same criteria become the watchpoint of the live run
-    mo_debugger->arm_live_search( i_variable = lv_var
-                                  i_field    = lv_field
-                                  i_operator = lv_op
-                                  i_value    = lv_value ).
+    mo_debugger->arm_live_search( lt_crit ).
+
+    IF mo_debugger->mt_vars_hist IS INITIAL.
+      zcl_smd_common=>refresh( mo_hits_alv ).
+      set_status( 'History is empty - the criteria are armed for the next run' ).
+      RETURN.
+    ENDIF.
+
+    "all lines at once - only then can the E lines veto the I lines
+    mt_hits = mo_debugger->search_hist( lt_crit ).
 
     LOOP AT mt_hits INTO DATA(ls_hit).
       APPEND VALUE #( step  = ls_hit-step
@@ -268,9 +345,56 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    m_hits_title = |History search { lv_var } { lv_field } { lv_op } { lv_value } ({ lines( mt_hits ) })|.
+    m_hits_title = |History search - { lines( lt_crit ) } criteria, { lines( mt_hits ) } hits|.
 
     show_hit( 1 ).
+
+  ENDMETHOD.
+
+
+  METHOD refresh_live_hits.
+
+    DATA(lv_added) = 0.
+
+    LOOP AT mo_debugger->mt_live_hits INTO DATA(ls_hit).
+      APPEND ls_hit TO mt_hits.
+      APPEND VALUE #( step  = ls_hit-step
+                      what  = hit_text( ls_hit )
+                      value = ls_hit-value ) TO mt_hits_disp.
+      lv_added = lv_added + 1.
+    ENDLOOP.
+    CLEAR mo_debugger->mt_live_hits. "taken over
+
+    IF lv_added = 0.
+      RETURN.
+    ENDIF.
+
+    "stand on the newest hit, it is the one the run stopped at
+    m_hit = lines( mt_hits ).
+    zcl_smd_common=>refresh( mo_hits_alv ).
+    IF mo_hits_alv IS BOUND.
+      mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
+    ENDIF.
+
+    READ TABLE mt_hits INTO DATA(ls_last) INDEX m_hit.
+    set_status( CONV lvc_title( |Stopped at step { ls_last-step }: | &&
+                                |{ hit_text( ls_last ) } = { ls_last-value }| ) ).
+
+  ENDMETHOD.
+
+
+  METHOD clear_criteria.
+
+    CLEAR: mt_crit, st_crit, mt_hits, mt_hits_disp, m_hit, m_hits_title.
+    APPEND VALUE #( op = 'CHG' ) TO mt_crit.
+    st_crit = mt_crit.
+
+    "tree selection, watchpoint and redisplay are the window's job
+    mo_debugger->mo_window->clear_selected_vars( ).
+
+    zcl_smd_common=>refresh( mo_alv ).
+    zcl_smd_common=>refresh( mo_hits_alv ).
+    set_status( 'Criteria cleared' ).
 
   ENDMETHOD.
 
@@ -371,17 +495,37 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
   METHOD set_variable.
 
-    READ TABLE mt_crit INDEX 1 ASSIGNING FIELD-SYMBOL(<crit>).
-    IF sy-subrc <> 0.
-      RETURN.
+    DATA(lv_name) = to_upper( i_name ).
+
+    "keep whatever was typed so far
+    mo_alv->check_changed_data( ).
+
+    "double-click toggles, the same way it toggles the selection in the tree
+    READ TABLE mt_crit TRANSPORTING NO FIELDS WITH KEY variable = lv_name.
+    IF sy-subrc = 0.
+      DELETE mt_crit WHERE variable = lv_name.
+    ELSE.
+      "reuse an empty row before adding one
+      READ TABLE mt_crit ASSIGNING FIELD-SYMBOL(<crit>)
+        WITH KEY variable = space.
+      IF sy-subrc <> 0.
+        APPEND INITIAL LINE TO mt_crit ASSIGNING <crit>.
+      ENDIF.
+      <crit>-variable = lv_name.
+      IF <crit>-op IS INITIAL.
+        <crit>-op = 'CHG'.
+      ENDIF.
     ENDIF.
 
-    <crit>-variable = i_name.
-    CLEAR <crit>-field.
-    ss_crit = <crit>.
+    "always leave one empty row to type into
+    READ TABLE mt_crit TRANSPORTING NO FIELDS WITH KEY variable = space.
+    IF sy-subrc <> 0.
+      APPEND VALUE #( op = 'CHG' ) TO mt_crit.
+    ENDIF.
 
+    st_crit = mt_crit.
     zcl_smd_common=>refresh( mo_alv ).
-    set_status( CONV lvc_title( |{ i_name } - press Search| ) ).
+    set_status( CONV lvc_title( |{ lines( mt_crit ) - 1 } variable(s) - press Search| ) ).
 
   ENDMETHOD.
 

@@ -35,6 +35,7 @@ CLASS zcl_smd_window DEFINITION DEFERRED.
 CLASS zcl_smd_text_viewer DEFINITION DEFERRED.
 CLASS zcl_smd_table_viewer DEFINITION DEFERRED.
 CLASS zcl_smd_source_parser DEFINITION DEFERRED.
+CLASS zcl_smd_settings DEFINITION DEFERRED.
 CLASS zcl_smd_sel_opt DEFINITION DEFERRED.
 CLASS zcl_smd_rtti_tree DEFINITION DEFERRED.
 CLASS zcl_smd_rtti DEFINITION DEFERRED.
@@ -395,6 +396,10 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
           mo_ai_agent            TYPE REF TO object, "AI agent stripped from standalone build
           mo_ai_log_viewer       TYPE REF TO zcl_smd_html_viewer,
           mo_hist_search         TYPE REF TO zcl_smd_hist_search,
+          mo_search_container    TYPE REF TO cl_gui_container,
+          mo_hits_container      TYPE REF TO cl_gui_container,
+          mo_settings            TYPE REF TO zcl_smd_settings,
+          m_search_open          TYPE xfeld,
           mt_ai_pending_actions  TYPE zif_smd_ai_agent_types=>tt_action,
           mo_code_viewer         TYPE REF TO cl_gui_abapedit,
           mt_stack               TYPE TABLE OF zcl_smd_appl=>t_stack,
@@ -423,6 +428,10 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
     METHODS: constructor IMPORTING i_debugger TYPE REF TO zcl_smd_debugger_base i_additional_name TYPE string OPTIONAL,
       raise_navigated,
       add_toolbar_buttons,
+      "show the history-search strip and the hit list, building them once
+      open_search,
+      "drop the tree selection and disarm the search watchpoint
+      clear_selected_vars,
       hnd_toolbar FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode,
       on_stack_double_click FOR EVENT double_click OF cl_salv_events_table IMPORTING row column,
       set_program IMPORTING i_program TYPE program,
@@ -441,6 +450,19 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
       show_stack.
 
   PRIVATE SECTION.
+
+    "row heights of the main splitter: the code row gives way to the
+    "history-search strip while that one is open. The strip needs room for
+    "its toolbar, the title, the column headers and the one input row.
+    CONSTANTS: c_code_height   TYPE i VALUE 70,
+               c_code_small    TYPE i VALUE 59,
+               c_search_height TYPE i VALUE 14.
+
+    "column widths of the code splitter: the source gives way to the hit
+    "list while the search is open
+    CONSTANTS: c_code_width  TYPE i VALUE 60,
+               c_code_narrow TYPE i VALUE 46,
+               c_hits_width  TYPE i VALUE 16.
 
 ENDCLASS.
 CLASS zcl_smd_code_scheme DEFINITION
@@ -604,6 +626,21 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
            END OF t_hist_hit,
            tt_hist_hits TYPE STANDARD TABLE OF t_hist_hit WITH EMPTY KEY,
 
+           "criteria of the history search; when they are armed the search
+           "doubles as a conditional watchpoint for the live run
+           "one line of the criteria grid. Several lines for one variable are
+           "combined the way select-options are: the I lines are OR-ed, an E
+           "line that matches vetoes the hit. BT/NB use value..high.
+           BEGIN OF t_hist_crit,
+             sign     TYPE c LENGTH 1, "I include (default) / E exclude
+             variable TYPE string,
+             field    TYPE string,
+             op       TYPE string,
+             value    TYPE string,
+             high     TYPE string,
+           END OF t_hist_crit,
+           tt_hist_crit TYPE STANDARD TABLE OF t_hist_crit WITH EMPTY KEY,
+
            BEGIN OF t_hist_leaf,
              path   TYPE string, "e.g. NETWR, [5]-NETWR, ITEMS[2]-QTY, [3]
              value  TYPE string,
@@ -635,6 +672,11 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
           m_step_delta      TYPE i,
           mt_vars_hist_view TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mt_vars_hist      TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
+          "hits the armed search produced during the live run - the search
+          "strip picks them up at every stop and empties the table
+          mt_live_hits      TYPE tt_hist_hits,
+          "variables that caused the current stop - painted in the tree
+          mt_stop_cause     TYPE string_table,
           mt_state          TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mv_recurse        TYPE i,
           mt_classes_types  TYPE TABLE OF zcl_smd_appl=>t_classes_types,
@@ -698,16 +740,26 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
       "Live-debug auto-run: single-step (dive into Z, step out of standard),
       "refresh the calls graph on each stack change, stop at breakpoints/end.
       live_run,
-      "Search the variables history oldest-first. i_variable: name/path,
-      "wildcards * + allowed. i_field: structure field, table row or cell
-      "(NETWR, [5], [5]-NETWR, ITEMS*-QTY); empty = whole value.
-      "i_operator: CHG (every change), EQ NE LT LE GT GE CP NP (or = <> < <= > >=).
+      "Search the variables history oldest-first. One criteria line carries
+      "variable (name/path, wildcards * +), field (structure field, table row
+      "or cell: NETWR, [5], [5]-NETWR, ITEMS*-QTY; empty = whole value), the
+      "operator (CHG = every change, EQ NE LT LE GT GE CP NP BT NB, or
+      "= <> < <= > >=) and the value(s). Several lines for one variable work
+      "like select-options: I lines are OR-ed, a matching E line vetoes.
       "For conditions a hit is reported each time a matching value is written.
-      search_hist IMPORTING i_variable     TYPE string
-                            i_field        TYPE string OPTIONAL
-                            i_operator     TYPE string DEFAULT 'CHG'
-                            i_value        TYPE string OPTIONAL
-                  RETURNING VALUE(rt_hits) TYPE tt_hist_hits.
+      search_hist IMPORTING it_crit        TYPE tt_hist_crit
+                  RETURNING VALUE(rt_hits) TYPE tt_hist_hits,
+      "Jump to a recorded step: positions the source view AND replays the
+      "history up to that step, so the trees show every variable as it was
+      "there - not only the value that was searched for. Returns blank when
+      "there is no such step in the recording.
+      goto_hist_step IMPORTING i_step        TYPE i
+                     RETURNING VALUE(r_done) TYPE xfeld,
+      "Arm the search criteria as a watchpoint: from now on the live run
+      "stops at the step where a recorded value matches any of them. Same
+      "syntax as search_hist, CHG = stop on every change of the variable.
+      arm_live_search IMPORTING it_crit TYPE tt_hist_crit,
+      disarm_live_search.
 
   PRIVATE SECTION.
 
@@ -723,7 +775,30 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
       hist_text_matches IMPORTING i_text         TYPE string
                                   i_pattern      TYPE string
                                   i_is_field     TYPE xfeld OPTIONAL
-                        RETURNING VALUE(r_match) TYPE xfeld.
+                        RETURNING VALUE(r_match) TYPE xfeld,
+
+      "evaluates the armed search criteria against a value that was just
+      "recorded - this is what turns the search into a watchpoint
+      live_srch_matches IMPORTING is_state       TYPE zcl_smd_appl=>var_table
+                        RETURNING VALUE(r_match) TYPE xfeld,
+
+      "one criteria line against one leaf - BT/NB on top of the operators
+      crit_cond_matches IMPORTING is_leaf        TYPE t_hist_leaf
+                                  is_crit        TYPE t_hist_crit
+                        RETURNING VALUE(r_match) TYPE xfeld,
+
+      "all criteria lines that apply to one leaf, select-options style:
+      "any I line is enough, any matching E line vetoes
+      leaf_matches_crit IMPORTING is_leaf        TYPE t_hist_leaf
+                                  it_crit        TYPE tt_hist_crit
+                        RETURNING VALUE(r_match) TYPE xfeld,
+
+      "upper-cases the patterns and maps = <> < <= > >= to the two-letter form
+      normalize_crit IMPORTING it_crit        TYPE tt_hist_crit
+                     RETURNING VALUE(rt_crit) TYPE tt_hist_crit.
+
+    DATA: mt_live_srch   TYPE tt_hist_crit,
+          m_live_srch_on TYPE xfeld.
 
     CONSTANTS: BEGIN OF c_kind,
                  struct LIKE cl_abap_typedescr=>kind_struct VALUE cl_abap_typedescr=>kind_struct,
@@ -821,6 +896,95 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
         i_instance          TYPE string OPTIONAL.
 
 ENDCLASS.
+CLASS zcl_smd_hist_search DEFINITION
+  FINAL
+  CREATE PUBLIC .
+
+  PUBLIC SECTION.
+
+    METHODS constructor
+      IMPORTING
+        io_debugger       TYPE REF TO zcl_smd_debugger_base
+        io_container      TYPE REF TO cl_gui_container
+        io_hits_container TYPE REF TO cl_gui_container .
+    METHODS handle_toolbar
+      FOR EVENT toolbar OF cl_gui_alv_grid
+      IMPORTING
+        e_object .
+    METHODS handle_user_command
+      FOR EVENT user_command OF cl_gui_alv_grid
+      IMPORTING
+        e_ucomm .
+    METHODS handle_hit_click
+      FOR EVENT double_click OF cl_gui_alv_grid
+      IMPORTING
+        e_row .
+    "the Condition cell is a button: it opens the same operator dialog the
+    "select-options use
+    METHODS handle_button_click
+      FOR EVENT button_click OF cl_gui_alv_grid
+      IMPORTING
+        es_col_id
+        es_row_no .
+    "double-click in a variable tree feeds the criteria from there
+    METHODS set_variable
+      IMPORTING
+        i_name TYPE string .
+    "the armed search stopped the live run - take over its hits
+    METHODS refresh_live_hits .
+
+  PROTECTED SECTION.
+  PRIVATE SECTION.
+
+    TYPES: BEGIN OF t_crit,
+             sign     TYPE c LENGTH 1,  "I include / E exclude
+             variable TYPE c LENGTH 60,
+             field    TYPE c LENGTH 60,
+             op       TYPE c LENGTH 10,
+             value    TYPE c LENGTH 60,
+             high     TYPE c LENGTH 60, "upper bound of BT / NB
+           END OF t_crit.
+
+    "search criteria are kept for the whole debug session; several rows =
+    "several variables watched at once
+    CLASS-DATA st_crit TYPE STANDARD TABLE OF t_crit WITH EMPTY KEY .
+
+    DATA mo_debugger TYPE REF TO zcl_smd_debugger_base .
+    DATA mo_alv TYPE REF TO cl_gui_alv_grid .
+    DATA mo_hits_alv TYPE REF TO cl_gui_alv_grid .
+    DATA mt_crit TYPE STANDARD TABLE OF t_crit WITH EMPTY KEY .
+    DATA ms_layout TYPE lvc_s_layo .
+    DATA mt_hits TYPE zcl_smd_debugger_base=>tt_hist_hits .
+    DATA m_hits_title TYPE string .
+
+    "what the narrow hit list shows - the raw hit has the variable and the
+    "leaf path in separate fields, which says nothing on its own
+    TYPES: BEGIN OF t_hit_disp,
+             step  TYPE i,
+             what  TYPE c LENGTH 60,
+             value TYPE c LENGTH 60,
+           END OF t_hit_disp.
+    DATA mt_hits_disp TYPE STANDARD TABLE OF t_hit_disp WITH EMPTY KEY .
+    "position in mt_hits the window currently stands on
+    DATA m_hit TYPE i .
+
+    METHODS do_search .
+    METHODS clear_criteria .
+    METHODS show_steps .
+    METHODS show_history .
+    METHODS show_hit
+      IMPORTING
+        i_index TYPE i .
+    "LT_ITEMS + [1]-POSNR -> LT_ITEMS[1]-POSNR, LS_HEAD + STATUS -> LS_HEAD-STATUS
+    METHODS hit_text
+      IMPORTING
+        is_hit         TYPE zcl_smd_debugger_base=>t_hist_hit
+      RETURNING
+        VALUE(r_text)  TYPE string .
+    METHODS set_status
+      IMPORTING
+        i_text TYPE lvc_title .
+ENDCLASS.
 CLASS zcl_smd_markdown_html DEFINITION
   FINAL
   CREATE PUBLIC.
@@ -844,48 +1008,6 @@ CLASS zcl_smd_markdown_html DEFINITION
         !i_text        TYPE string
       RETURNING
         VALUE(rv_html) TYPE string.
-ENDCLASS.
-CLASS zcl_smd_hist_search DEFINITION
-  INHERITING FROM zcl_smd_popup
-  FINAL
-  CREATE PUBLIC .
-
-  PUBLIC SECTION.
-
-    METHODS constructor
-      IMPORTING
-        !io_debugger TYPE REF TO zcl_smd_debugger_base .
-    METHODS handle_toolbar
-      FOR EVENT toolbar OF cl_gui_alv_grid
-      IMPORTING
-        !e_object .
-    METHODS handle_user_command
-      FOR EVENT user_command OF cl_gui_alv_grid
-      IMPORTING
-        !e_ucomm .
-
-  PROTECTED SECTION.
-  PRIVATE SECTION.
-
-    TYPES: BEGIN OF t_crit,
-             variable TYPE c LENGTH 60,
-             field    TYPE c LENGTH 60,
-             op       TYPE c LENGTH 10,
-             value    TYPE c LENGTH 60,
-           END OF t_crit.
-
-    "search criteria are kept between calls of the dialog
-    CLASS-DATA ss_crit TYPE t_crit .
-
-    DATA mo_debugger TYPE REF TO zcl_smd_debugger_base .
-    DATA mo_alv TYPE REF TO cl_gui_alv_grid .
-    DATA mt_crit TYPE STANDARD TABLE OF t_crit WITH EMPTY KEY .
-    DATA ms_layout TYPE lvc_s_layo .
-
-    METHODS do_search .
-    METHODS set_status
-      IMPORTING
-        !i_text TYPE lvc_title .
 ENDCLASS.
 CLASS zcl_smd_html_viewer DEFINITION
   inheriting from ZCL_SMD_POPUP
@@ -1226,6 +1348,39 @@ private section.
     importing
       !E_OBJECT .
 ENDCLASS.
+CLASS zcl_smd_settings DEFINITION
+  INHERITING FROM zcl_smd_popup
+  FINAL
+  CREATE PUBLIC .
+
+  PUBLIC SECTION.
+
+    METHODS constructor
+      IMPORTING
+        io_window TYPE REF TO zcl_smd_window .
+    METHODS on_data_changed_finished
+      FOR EVENT data_changed_finished OF cl_gui_alv_grid
+      IMPORTING
+        e_modified .
+    METHODS on_box_close
+        REDEFINITION .
+
+  PROTECTED SECTION.
+  PRIVATE SECTION.
+
+    TYPES: BEGIN OF t_set,
+             id   TYPE c LENGTH 10,
+             name TYPE c LENGTH 40,
+             flag TYPE c LENGTH 1,
+             info TYPE c LENGTH 90,
+           END OF t_set.
+
+    DATA mo_window TYPE REF TO zcl_smd_window .
+    DATA mo_alv TYPE REF TO cl_gui_alv_grid .
+    DATA mt_set TYPE STANDARD TABLE OF t_set WITH EMPTY KEY .
+
+    METHODS apply .
+ENDCLASS.
 CLASS zcl_smd_source_parser DEFINITION CREATE PUBLIC.
 
   PUBLIC SECTION.
@@ -1356,20 +1511,15 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer beta v. 0.9' i_width = 1400 i_hight = 400 ).
     SET HANDLER on_box_close FOR mo_box.
+    "row 1 toolbar, row 2 the history-search strip (collapsed until the
+    "Search button is pressed), row 3 code + variables, row 4 stack
     CREATE OBJECT mo_splitter
       EXPORTING
         parent  = mo_box
-        rows    = 3
+        rows    = 4
         columns = 1
       EXCEPTIONS
         OTHERS  = 1.
-
-    mo_splitter->get_container(
-      EXPORTING
-        row       = 2
-        column    = 1
-      RECEIVING
-        container = mo_code_container ).
 
     mo_splitter->get_container(
       EXPORTING
@@ -1378,32 +1528,42 @@ CLASS zcl_smd_window IMPLEMENTATION.
       RECEIVING
         container = mo_toolbar_container ).
 
+    mo_splitter->get_container(
+      EXPORTING
+        row       = 2
+        column    = 1
+      RECEIVING
+        container = mo_search_container ).
+
+    mo_splitter->get_container(
+      EXPORTING
+        row       = 3
+        column    = 1
+      RECEIVING
+        container = mo_code_container ).
+
+    mo_splitter->get_container(
+      EXPORTING
+        row       = 4
+        column    = 1
+      RECEIVING
+        container = mo_tables_container ).
+
     mo_splitter->set_row_height( id = 1 height = '3' ).
-    mo_splitter->set_row_height( id = 2 height = '70' ).
+    mo_splitter->set_row_height( id = 2 height = '0' ).
+    mo_splitter->set_row_height( id = 3 height = c_code_height ).
 
     mo_splitter->set_row_sash( id    = 1
                                type  = 0
                                value = 0 ).
 
-    mo_splitter->get_container(
-      EXPORTING
-        row       = 3
-        column    = 1
-      RECEIVING
-        container = mo_tables_container ).
-
-    mo_splitter->get_container(
-      EXPORTING
-        row       = 3
-        column    = 1
-      RECEIVING
-        container = mo_tables_container ).
-
+    "column 1 AI panel, column 2 the search hits, both collapsed until
+    "their button is pressed; column 3 the source, column 4 the variables
     CREATE OBJECT mo_splitter_code
       EXPORTING
         parent  = mo_code_container
         rows    = 1
-        columns = 3
+        columns = 4
       EXCEPTIONS
         OTHERS  = 1.
 
@@ -1419,17 +1579,25 @@ CLASS zcl_smd_window IMPLEMENTATION.
         row       = 1
         column    = 2
       RECEIVING
-        container = mo_editor_container ).
+        container = mo_hits_container ).
 
     mo_splitter_code->get_container(
       EXPORTING
         row       = 1
         column    = 3
       RECEIVING
+        container = mo_editor_container ).
+
+    mo_splitter_code->get_container(
+      EXPORTING
+        row       = 1
+        column    = 4
+      RECEIVING
         container = mo_variables_container ).
 
     mo_splitter_code->set_column_width( EXPORTING id = 1 width = '0' ).
-    mo_splitter_code->set_column_width( EXPORTING id = 2 width = '60' ).
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = '0' ).
+    mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
 
     CREATE OBJECT mo_splitter_var
       EXPORTING
@@ -1489,6 +1657,39 @@ CLASS zcl_smd_window IMPLEMENTATION.
   METHOD raise_navigated.
     RAISE EVENT navigated.
   ENDMETHOD.
+  METHOD clear_selected_vars.
+
+    CLEAR mo_debugger->mt_selected_var.
+    mo_debugger->disarm_live_search( ). "the search stops being a watchpoint
+
+    DATA(nodes) = mo_debugger->mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
+    LOOP AT nodes INTO DATA(node).
+      node-node->set_row_style( if_salv_c_tree_style=>default ).
+    ENDLOOP.
+
+    mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
+    mo_debugger->mo_tree_local->display( ).
+
+  ENDMETHOD.
+  METHOD open_search.
+
+    CHECK m_search_open IS INITIAL.
+
+    "criteria strip on top, hit list left of the source
+    mo_splitter->set_row_height( id = 2 height = c_search_height ).
+    mo_splitter->set_row_height( id = 3 height = c_code_small ).
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_hits_width ).
+    mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_narrow ).
+
+    IF mo_hist_search IS NOT BOUND.
+      mo_hist_search = NEW zcl_smd_hist_search( io_debugger       = mo_debugger
+                                                io_container      = mo_search_container
+                                                io_hits_container = mo_hits_container ).
+    ENDIF.
+
+    m_search_open = abap_true.
+
+  ENDMETHOD.
 
   METHOD add_toolbar_buttons.
 
@@ -1496,10 +1697,10 @@ CLASS zcl_smd_window IMPLEMENTATION.
           events TYPE cntl_simple_events,
           event  LIKE LINE OF events.
 
+    "the switches - visualization, both histories, Z/standard, engine and
+    "the script breakpoints - live in the settings popup, not here
     button  = VALUE #(
-     ( function = 'VIS'  icon = CONV #( icon_flight ) quickinfo = 'Visualization switch' text = 'Visualization OFF' )
-     ( function = 'HIST' icon = CONV #( icon_graduate ) quickinfo = 'Stack History switch' text = 'History On' )
-     ( function = 'VARHIST' icon = CONV #( icon_graduate ) quickinfo = 'Variables History switch' text = 'Vars History On' )
+     ( function = 'SETTINGS' icon = CONV #( icon_tools ) quickinfo = 'Recording and engine settings' text = 'Settings' )
      ( function = 'AI' icon = CONV #( icon_wizard ) quickinfo = 'AI debugger agent' text = 'AI' )
      ( function = 'AI_LOG' icon = CONV #( icon_list ) quickinfo = 'AI call/action log' text = 'AI Log' )
      ( butn_type = 3  )
@@ -1510,8 +1711,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'DIRECTION' icon = CONV #( icon_column_right ) quickinfo = 'Forward' text = 'Forward' )
      ( butn_type = 3  )
      ( function = 'DEPTH' icon = CONV #( icon_next_hierarchy_level ) quickinfo = 'History depth level' text = |Depth { m_hist_depth }| )
-     ( function = 'CODE' icon = CONV #( icon_customer_warehouse ) quickinfo = 'Only Z' text = 'Only Z' )
-     ( function = 'CLEARVAR' icon = CONV #( icon_select_detail ) quickinfo = 'Clear all selected variables' text = 'Clear vars' )
      ( butn_type = 3  )
      ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
       THEN VALUE #( function = 'DIAGRAM' icon = CONV #( icon_workflow_process ) quickinfo = ' Calls Flow' text = 'Diagram' ) ) )
@@ -1520,13 +1719,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'SMART' icon = CONV #( icon_wizard ) quickinfo = 'Calculations sequence' text = 'Calculations Flow' )
      ( function = 'COVERAGE' icon = CONV #( icon_wizard ) quickinfo = 'Coverage ' text = 'Coverage' )
      ( butn_type = 3  )
-     ( function = 'STEPS' icon = CONV #( icon_next_step ) quickinfo = 'Steps table' text = 'Steps' )
-     ( function = 'HISTORY' icon = CONV #( icon_history ) quickinfo = 'History table' text = 'History' )
      ( function = 'HISTSRCH' icon = CONV #( icon_search ) quickinfo = 'Search variables history: when was a value / field / table cell written' text = 'Search' )
      ( function = 'HISTHELP' icon = CONV #( icon_information ) quickinfo = 'How to search the variables history' text = '' )
      ( butn_type = 3  )
-     ( function = 'ENGINE' icon = CONV #( icon_graduate ) quickinfo = 'Faster version but can skip some changes' text = 'Alpha' )
-     ( function = 'DEBUG' icon = CONV #( icon_tools ) quickinfo = 'Debug' text = 'Debug' )
      ( function = 'INFO' icon = CONV #( icon_bw_gis ) quickinfo = 'Documentation' text = '' )
                     ).
     IF mv_ai_provider IS INITIAL
@@ -1949,7 +2144,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
   METHOD hnd_toolbar.
 
     CONSTANTS: c_mask TYPE x VALUE '01'.
-    FIELD-SYMBOLS: <any> TYPE any.
     m_debug_button = fcode.
     READ TABLE mt_stack INDEX 1 INTO DATA(stack).
     "snapshot step counter / stack at command start so the debugger can tell
@@ -1970,7 +2164,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
           create_ai_panel( ).
           m_ai_open = abap_true.
           mo_splitter_code->set_column_width( EXPORTING id = 1 width = '28' ).
-          mo_splitter_code->set_column_width( EXPORTING id = 2 width = '45' ).
+          mo_splitter_code->set_column_width( EXPORTING id = 3 width = '45' ).
           mo_toolbar->set_button_info( EXPORTING fcode = 'AI' text = 'AI Run' quickinfo = 'Run AI debugger agent' ).
         ELSE.
           run_ai_agent( ).
@@ -1981,20 +2175,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
         show_ai_log( ).
         RETURN.
 
-      WHEN 'ENGINE'.
-        m_version = m_version BIT-XOR c_mask.
-        IF m_version IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'ENGINE'  text = 'Alpha' quickinfo = 'Faster version' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'ENGINE'  text = 'Beta' quickinfo = 'Slower version' ).
+      WHEN 'SETTINGS'.
+        IF mo_settings IS NOT BOUND.
+          mo_settings = NEW zcl_smd_settings( me ).
         ENDIF.
-      WHEN 'VIS'.
-        m_visualization = m_visualization BIT-XOR c_mask.
-        IF m_visualization IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'VIS' icon = CONV #( icon_flight ) text = 'Visualization OFF' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'VIS' icon = CONV #( icon_car ) text = 'Visualization ON' ).
-        ENDIF.
+        RETURN.
 
       WHEN 'DIRECTION'.
         m_direction = m_direction BIT-XOR c_mask.
@@ -2021,22 +2206,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
         ENDIF.
         mo_toolbar->set_button_info( EXPORTING fcode = 'DEPTH' text = |Depth { m_hist_depth }| ).
 
-      WHEN 'HIST'.
-        m_history = m_history BIT-XOR c_mask.
-        IF m_history IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'HIST' icon = CONV #( icon_red_xcircle ) text = 'History OFF' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'HIST' icon = CONV #( icon_graduate ) text = 'History ON' ).
-        ENDIF.
-
-      WHEN 'VARHIST'.
-        m_varhist = m_varhist BIT-XOR c_mask.
-        IF m_varhist IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'VARHIST' icon = CONV #( icon_red_xcircle ) text = 'Vars History OFF' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode =  'VARHIST' icon = CONV #( icon_graduate ) text = 'Vars History ON' ).
-        ENDIF.
-
       WHEN 'DIAGRAM'.
         DATA(o_mermaid) = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type =  'DIAG' ).
 
@@ -2055,37 +2224,15 @@ CLASS zcl_smd_window IMPLEMENTATION.
         show_coverage( ).
         mo_debugger->show_step( ).
 
-      WHEN 'CODE'.
-        m_zcode = m_zcode BIT-XOR c_mask.
-        IF m_zcode IS INITIAL.
-          mo_toolbar->set_button_info( EXPORTING fcode = 'CODE' text = 'Z & Standard' ).
-        ELSE.
-          mo_toolbar->set_button_info( EXPORTING fcode = 'CODE' text = 'Only Z code' ).
-        ENDIF.
-
-      WHEN 'CLEARVAR'.
-        CLEAR: mo_debugger->mt_selected_var.
-
-        DATA(nodes) = mo_debugger->mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
-        LOOP AT nodes INTO DATA(node).
-          node-node->set_row_style( if_salv_c_tree_style=>default ).
-        ENDLOOP.
-        mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
-        mo_debugger->mo_tree_local->display( ).
+      WHEN 'CLEARVAR'. "no button left on this toolbar - kept for the fcode
+        clear_selected_vars( ).
         RETURN.
-      WHEN 'DEBUG'."activate break_points
-        mo_debugger->m_debug = mo_debugger->m_debug BIT-XOR c_mask.
-
       WHEN 'INFO'.
         DATA(url) = 'https://ysychov.wordpress.com/2020/07/27/abap-simple-debugger-data-explorer/'.
         CALL FUNCTION 'CALL_BROWSER' EXPORTING url = url.
 
         url = 'https://github.com/ysichov/Smart-Debugger'.
         CALL FUNCTION 'CALL_BROWSER' EXPORTING url = url.
-      WHEN 'STEPS'.
-
-        zcl_smd_appl=>open_int_table( i_name = 'Steps' it_tab = mo_debugger->mt_steps io_window = mo_debugger->mo_window ).
-
       WHEN 'HISTHELP'.
         "built-in help page for the variables history search
         DATA(help_html) =
@@ -2139,39 +2286,18 @@ CLASS zcl_smd_window IMPLEMENTATION.
       WHEN 'HISTSRCH'.
         "a dynpro (POPUP_GET_VALUES) cannot be opened from this handler - the
         "toolbar events are system events and the script has no screen of its
-        "own - so the criteria are collected in a control window
-        mo_hist_search = NEW zcl_smd_hist_search( mo_debugger ).
+        "own - so the criteria live in a strip right under the toolbar,
+        "built once and then only shown/hidden
+        IF m_search_open IS INITIAL.
+          open_search( ).
+        ELSE.
+          mo_splitter->set_row_height( id = 2 height = 0 ).
+          mo_splitter->set_row_height( id = 3 height = c_code_height ).
+          mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
+          mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+          CLEAR m_search_open.
+        ENDIF.
         RETURN.
-
-      WHEN 'HISTORY'.
-        DATA: vars_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.
-        LOOP AT  mo_debugger->mt_vars_hist INTO DATA(vars).
-          APPEND INITIAL LINE TO vars_hist ASSIGNING FIELD-SYMBOL(<hist>).
-          MOVE-CORRESPONDING vars TO <hist>.
-          READ TABLE mo_debugger->mt_steps INTO DATA(step_info)
-            WITH KEY step = vars-step.
-          IF sy-subrc = 0.
-            <hist>-line = step_info-line.
-          ENDIF.
-
-          IF vars-ref IS BOUND.
-            DATA(o_descr) = cl_abap_typedescr=>describe_by_data_ref( vars-ref ).
-
-            IF o_descr->type_kind = cl_abap_typedescr=>typekind_table.
-              <hist>-value = 'Table'.
-            ELSEIF o_descr->type_kind = cl_abap_typedescr=>typekind_struct1."structure
-              <hist>-value = 'Structure'.
-            ELSEIF o_descr->type_kind = cl_abap_typedescr=>typekind_struct2."deep structure
-              <hist>-value = 'Deep Structure'.
-            ELSE.
-              ASSIGN vars-ref->* TO <any>.
-              IF sy-subrc = 0.
-                <hist>-value = <any>.
-              ENDIF.
-            ENDIF.
-          ENDIF.
-        ENDLOOP.
-        zcl_smd_appl=>open_int_table( i_name = |mt_vars_hist - History({ lines( vars_hist ) })| it_tab = vars_hist io_window = mo_debugger->mo_window ).
 
     ENDCASE.
 
@@ -2610,12 +2736,14 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
           ENDTRY.
         ENDIF.
       WHEN 'STEP'.
-        CHECK mo_window IS BOUND.
-        MOVE-CORRESPONDING <row> TO mo_window->m_prg.
-        MOVE-CORRESPONDING <row> TO mo_window->mo_debugger->ms_stack.
-
-        mo_window->show_coverage( ).
-        mo_window->mo_debugger->show_step( ).
+        "jump to the recorded step - source line AND the complete variable
+        "state of that step. Works for Steps, History and the search hits,
+        "they all carry a STEP column.
+        CHECK mo_window IS BOUND AND mo_window->mo_debugger IS BOUND.
+        CHECK <val> IS ASSIGNED.
+        DATA lv_hist_step TYPE i.
+        lv_hist_step = <val>.
+        mo_window->mo_debugger->goto_hist_step( lv_hist_step ).
       WHEN OTHERS. "check if it is an embedded table.
         TRY.
             o_table_descr ?= cl_tpda_script_data_descr=>factory( |{ m_additional_name }[ { es_row_no-row_id } ]-{ e_column-fieldname }| ).
@@ -3544,6 +3672,140 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
       APPEND source TO io_debugger->mo_window->mt_source.
 
     ENDIF.
+
+  ENDMETHOD.
+ENDCLASS.
+
+CLASS zcl_smd_settings IMPLEMENTATION.
+  METHOD constructor.
+
+    super->constructor( ).
+    mo_window = io_window.
+
+    mo_box = create( i_name  = 'Smart Debugger settings'
+                     i_width = 760
+                     i_hight = 240 ).
+    IF mo_box IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    "close together with the main debugger window
+    APPEND INITIAL LINE TO zcl_smd_appl=>mt_popups ASSIGNING FIELD-SYMBOL(<popup>).
+    <popup>-parent = io_window->mo_box.
+    <popup>-child  = mo_box.
+
+    CREATE OBJECT mo_splitter
+      EXPORTING
+        parent  = mo_box
+        rows    = 1
+        columns = 1
+      EXCEPTIONS
+        OTHERS  = 1.
+
+    mo_splitter->get_container(
+      EXPORTING
+        row       = 1
+        column    = 1
+      RECEIVING
+        container = mo_variables_container ).
+
+    SET HANDLER on_box_close FOR mo_box.
+
+    mt_set = VALUE #(
+      ( id   = 'VIS'
+        name = 'Visualization'
+        flag = boolc( io_window->m_visualization IS NOT INITIAL )
+        info = 'Follow the execution line by line during long runs' )
+      ( id   = 'HIST'
+        name = 'Stack history'
+        flag = boolc( io_window->m_history IS NOT INITIAL )
+        info = 'Record the executed steps - needed to step backwards' )
+      ( id   = 'VARHIST'
+        name = 'Variables history'
+        flag = boolc( io_window->m_varhist IS NOT INITIAL )
+        info = 'Record every variable change - needed for the history search' )
+      ( id   = 'CODE'
+        name = 'Only Z code'
+        flag = boolc( io_window->m_zcode IS NOT INITIAL )
+        info = 'Off: standard SAP code is recorded as well - far more data' )
+      ( id   = 'ENGINE'
+        name = 'Beta engine'
+        flag = boolc( io_window->m_version IS NOT INITIAL )
+        info = 'Slower, more precise: re-reads the variables on every step' )
+      ( id   = 'DEBUG'
+        name = 'Script breakpoints'
+        flag = boolc( io_window->mo_debugger->m_debug IS NOT INITIAL )
+        info = 'Stop inside the debugger script itself - for developing it' ) ).
+
+    mo_alv = NEW #( i_parent = mo_variables_container ).
+
+    DATA(lt_fcat) = VALUE lvc_t_fcat(
+      ( fieldname = 'ID'   tech = abap_true )
+      ( fieldname = 'NAME' coltext = 'Setting' outputlen = 22 )
+      ( fieldname = 'FLAG' coltext = 'On' checkbox = abap_true edit = abap_true outputlen = 3 )
+      ( fieldname = 'INFO' coltext = 'Meaning' outputlen = 60 ) ).
+
+    DATA(ls_layout) = VALUE lvc_s_layo( no_toolbar = abap_true
+                                        cwidth_opt = abap_true ).
+
+    mo_alv->register_edit_event( cl_gui_alv_grid=>mc_evt_modified ).
+    SET HANDLER on_data_changed_finished FOR mo_alv.
+
+    CALL METHOD mo_alv->set_table_for_first_display
+      EXPORTING
+        is_layout       = ls_layout
+      CHANGING
+        it_outtab       = mt_set
+        it_fieldcatalog = lt_fcat.
+
+    cl_gui_cfw=>flush( ).
+
+  ENDMETHOD.
+  METHOD on_data_changed_finished.
+
+    "the grid has already written the ticked cells into mt_set
+    IF e_modified = abap_true.
+      apply( ).
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD apply.
+
+    DATA lv_on TYPE x LENGTH 1.
+
+    LOOP AT mt_set INTO DATA(ls_set).
+
+      IF ls_set-flag = abap_true.
+        lv_on = '01'.
+      ELSE.
+        lv_on = '00'.
+      ENDIF.
+
+      CASE ls_set-id.
+        WHEN 'VIS'.
+          mo_window->m_visualization = lv_on.
+        WHEN 'HIST'.
+          mo_window->m_history = lv_on.
+        WHEN 'VARHIST'.
+          mo_window->m_varhist = lv_on.
+        WHEN 'CODE'.
+          mo_window->m_zcode = lv_on.
+        WHEN 'ENGINE'.
+          mo_window->m_version = lv_on.
+        WHEN 'DEBUG'.
+          mo_window->mo_debugger->m_debug = lv_on.
+      ENDCASE.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD on_box_close.
+
+    "drop the window's reference, otherwise the button cannot reopen it
+    IF mo_window IS BOUND.
+      CLEAR mo_window->mo_settings.
+    ENDIF.
+    super->on_box_close( sender ).
 
   ENDMETHOD.
 ENDCLASS.
@@ -5061,6 +5323,13 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         APPEND INITIAL LINE TO mo_debugger->mt_selected_var ASSIGNING FIELD-SYMBOL(<sel>).
         <sel>-name = <fullname>.
         <sel>-is_sel = abap_true.
+
+        "the picked variable becomes the criteria of the search strip, which
+        "is also the watchpoint of the live run - open the strip if needed
+        mo_debugger->mo_window->open_search( ).
+        IF mo_debugger->mo_window->mo_hist_search IS BOUND.
+          mo_debugger->mo_window->mo_hist_search->set_variable( CONV string( <fullname> ) ).
+        ENDIF.
       ENDIF.
 
       CASE <kind>.
@@ -5984,59 +6253,37 @@ ENDCLASS.
 CLASS zcl_smd_hist_search IMPLEMENTATION.
   METHOD constructor.
 
-    super->constructor( ).
     mo_debugger = io_debugger.
 
-    mo_box = create( i_name  = 'Search variables history'
-                     i_width = 900
-                     i_hight = 160 ).
-    IF mo_box IS NOT BOUND.
-      RETURN.
+    "---------------------------------------------------------------- criteria
+    mo_alv = NEW #( i_parent = io_container ).
+
+    mt_crit = st_crit.
+    IF mt_crit IS INITIAL.
+      APPEND VALUE #( op = 'CHG' ) TO mt_crit.
     ENDIF.
-
-    "close together with the main debugger window
-    APPEND INITIAL LINE TO zcl_smd_appl=>mt_popups ASSIGNING FIELD-SYMBOL(<popup>).
-    <popup>-parent = io_debugger->mo_window->mo_box.
-    <popup>-child  = mo_box.
-
-    CREATE OBJECT mo_splitter
-      EXPORTING
-        parent  = mo_box
-        rows    = 1
-        columns = 1
-      EXCEPTIONS
-        OTHERS  = 1.
-
-    mo_splitter->get_container(
-      EXPORTING
-        row       = 1
-        column    = 1
-      RECEIVING
-        container = mo_variables_container ).
-
-    SET HANDLER on_box_close FOR mo_box.
-
-    mo_alv = NEW #( i_parent = mo_variables_container ).
-
-    IF ss_crit-op IS INITIAL.
-      ss_crit-op = 'CHG'.
-    ENDIF.
-    APPEND ss_crit TO mt_crit.
 
     DATA(lt_fcat) = VALUE lvc_t_fcat(
+      ( fieldname = 'SIGN'     coltext = 'I/E' outputlen = 3 )
       ( fieldname = 'VARIABLE' coltext = 'Variable (* + allowed)' edit = abap_true
-        lowercase = abap_true outputlen = 30 )
+        lowercase = abap_true outputlen = 26 )
       ( fieldname = 'FIELD'    coltext = 'Field / row: NETWR, [5], [5]-NETWR' edit = abap_true
-        lowercase = abap_true outputlen = 30 )
-      ( fieldname = 'OP'       coltext = 'CHG EQ NE LT LE GT GE CP NP' edit = abap_true
-        outputlen = 10 )
+        lowercase = abap_true outputlen = 26 )
+      ( fieldname = 'OP'       coltext = 'Condition' outputlen = 10
+        style = cl_gui_alv_grid=>mc_style_button )
       ( fieldname = 'VALUE'    coltext = 'Value' edit = abap_true
-        lowercase = abap_true outputlen = 30 ) ).
+        lowercase = abap_true outputlen = 22 )
+      ( fieldname = 'HIGH'     coltext = 'To value (BT/NB)' edit = abap_true
+        lowercase = abap_true outputlen = 22 ) ).
 
+    "small title: the strip is only a few lines high, the default large
+    "font would eat the row the criteria are typed into
+    ms_layout-smalltitle = abap_true.
     ms_layout-grid_title = 'Fill in the criteria and press Search'.
 
     SET HANDLER handle_toolbar
-                handle_user_command FOR mo_alv.
+                handle_user_command
+                handle_button_click FOR mo_alv.
 
     CALL METHOD mo_alv->set_table_for_first_display
       EXPORTING
@@ -6046,6 +6293,31 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
         it_fieldcatalog = lt_fcat.
 
     mo_alv->set_toolbar_interactive( ).
+
+    "-------------------------------------------------------------- hit list
+    mo_hits_alv = NEW #( i_parent = io_hits_container ).
+
+    DATA(lt_hits_fcat) = VALUE lvc_t_fcat(
+      ( fieldname = 'STEP'  coltext = 'Step'  outputlen = 6 )
+      ( fieldname = 'WHAT'  coltext = 'Field' outputlen = 26 )
+      ( fieldname = 'VALUE' coltext = 'Value' outputlen = 20 ) ).
+
+    "narrow column - the standard ALV toolbar would only be in the way,
+    "the full hit table with all columns is one button away
+    DATA(ls_hits_layout) = VALUE lvc_s_layo( no_toolbar = abap_true
+                                             cwidth_opt = abap_true
+                                             smalltitle = abap_true
+                                             grid_title = 'Hits' ).
+
+    SET HANDLER handle_hit_click FOR mo_hits_alv.
+
+    CALL METHOD mo_hits_alv->set_table_for_first_display
+      EXPORTING
+        is_layout       = ls_hits_layout
+      CHANGING
+        it_outtab       = mt_hits_disp
+        it_fieldcatalog = lt_hits_fcat.
+
     cl_gui_cfw=>flush( ).
 
   ENDMETHOD.
@@ -6054,52 +6326,323 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     e_object->mt_toolbar[] = VALUE #(
      ( function  = 'DO_SEARCH' butn_type = 0 icon = icon_search text = 'Search'
        quickinfo = 'Search the variables history' )
-     ( butn_type = 3 ) ).
+     ( butn_type = 3 )
+     ( function  = 'PREV_HIT' butn_type = 0 icon = icon_arrow_left
+       quickinfo = 'Previous hit' )
+     ( function  = 'NEXT_HIT' butn_type = 0 icon = icon_arrow_right
+       quickinfo = 'Next hit' )
+     ( butn_type = 3 )
+     ( function  = 'HIT_LIST' butn_type = 0 icon = icon_list
+       quickinfo = 'All hits as a table' )
+     ( butn_type = 3 )
+     ( function  = 'STEPS' butn_type = 0 icon = icon_next_step text = 'Steps'
+       quickinfo = 'Recorded steps as a table' )
+     ( function  = 'HISTORY' butn_type = 0 icon = icon_history text = 'History'
+       quickinfo = 'Recorded variable changes as a table' )
+     ( butn_type = 3 )
+     ( function  = 'CLEARVAR' butn_type = 0 icon = icon_select_detail text = 'Clear vars'
+       quickinfo = 'Drop all criteria, the tree selection and the watchpoint' ) ).
 
   ENDMETHOD.
   METHOD handle_user_command.
 
-    IF e_ucomm = 'DO_SEARCH'.
-      do_search( ).
+    CASE e_ucomm.
+      WHEN 'DO_SEARCH'.
+        do_search( ).
+      WHEN 'PREV_HIT'.
+        show_hit( m_hit - 1 ).
+      WHEN 'NEXT_HIT'.
+        show_hit( m_hit + 1 ).
+      WHEN 'HIT_LIST'.
+        IF mt_hits IS NOT INITIAL.
+          zcl_smd_appl=>open_int_table( i_name    = m_hits_title
+                                        it_tab    = mt_hits
+                                        io_window = mo_debugger->mo_window ).
+        ENDIF.
+      WHEN 'STEPS'.
+        show_steps( ).
+      WHEN 'HISTORY'.
+        show_history( ).
+      WHEN 'CLEARVAR'.
+        clear_criteria( ).
+    ENDCASE.
+
+  ENDMETHOD.
+  METHOD handle_button_click.
+
+    DATA: lv_opts   TYPE rsoptions,
+          lv_sign   TYPE raldb_sign,
+          lv_option TYPE raldb_opti.
+
+    CHECK es_col_id-fieldname = 'OP'.
+
+    READ TABLE mt_crit INDEX es_row_no-row_id ASSIGNING FIELD-SYMBOL(<crit>).
+    IF sy-subrc <> 0.
+      RETURN. "click outside of a data row
     ENDIF.
+
+    lv_opts = VALUE #( eq = 'X' ne = 'X' lt = 'X' le = 'X' gt = 'X' ge = 'X'
+                       cp = 'X' np = 'X' bt = 'X' nb = 'X' ).
+
+    CALL FUNCTION 'SELECT_OPTION_OPTIONS'
+      EXPORTING
+        selctext     = 'Condition'
+        option_list  = lv_opts
+      IMPORTING
+        sign         = lv_sign
+        option       = lv_option
+      EXCEPTIONS
+        delete_line  = 1
+        not_executed = 2
+        illegal_sign = 3
+        OTHERS       = 4.
+
+    CASE sy-subrc.
+      WHEN 0.
+        <crit>-sign = lv_sign. "I include / E exclude, as in select-options
+        <crit>-op   = lv_option.
+
+      WHEN 1.
+        CLEAR <crit>-sign.
+        <crit>-op = 'CHG'. "deleted - back to "every change"
+
+      WHEN OTHERS.
+        RETURN.
+    ENDCASE.
+
+    st_crit = mt_crit.
+    zcl_smd_common=>refresh( mo_alv ).
+
+  ENDMETHOD.
+  METHOD handle_hit_click.
+
+    "e_row-index is lvc_index, i_index is i - an IMPORTING parameter is
+    "passed by reference, so it has to be converted, not just assigned
+    show_hit( CONV i( e_row-index ) ).
 
   ENDMETHOD.
   METHOD do_search.
 
+    DATA lt_crit TYPE zcl_smd_debugger_base=>tt_hist_crit.
+
     "pull what was typed into the cells back into mt_crit
     mo_alv->check_changed_data( ).
+    st_crit = mt_crit.
 
-    READ TABLE mt_crit INDEX 1 INTO DATA(ls_crit).
-    IF sy-subrc <> 0.
+    "every filled row is one criterion - all of them are searched and all of
+    "them are armed as watchpoints
+    LOOP AT mt_crit INTO DATA(ls_crit).
+      IF ls_crit-variable IS INITIAL AND ls_crit-field IS INITIAL AND ls_crit-value IS INITIAL.
+        CONTINUE.
+      ENDIF.
+      APPEND VALUE #( sign     = ls_crit-sign
+                      variable = condense( CONV string( ls_crit-variable ) )
+                      field    = condense( CONV string( ls_crit-field ) )
+                      op       = condense( CONV string( ls_crit-op ) )
+                      value    = condense( CONV string( ls_crit-value ) )
+                      high     = condense( CONV string( ls_crit-high ) ) ) TO lt_crit.
+    ENDLOOP.
+
+    CLEAR: mt_hits, mt_hits_disp, m_hit, m_hits_title.
+
+    IF lt_crit IS INITIAL.
+      zcl_smd_common=>refresh( mo_hits_alv ).
+      set_status( 'Fill in at least a variable, a field or a value' ).
       RETURN.
     ENDIF.
-    ss_crit = ls_crit.
+
+    "the same criteria become the watchpoint of the live run
+    mo_debugger->arm_live_search( lt_crit ).
 
     IF mo_debugger->mt_vars_hist IS INITIAL.
-      set_status( 'Variables history is empty - switch Vars History on and debug first' ).
+      zcl_smd_common=>refresh( mo_hits_alv ).
+      set_status( 'History is empty - the criteria are armed for the next run' ).
       RETURN.
     ENDIF.
 
-    DATA(lv_var)   = condense( CONV string( ls_crit-variable ) ).
-    DATA(lv_field) = condense( CONV string( ls_crit-field ) ).
-    DATA(lv_op)    = condense( CONV string( ls_crit-op ) ).
-    DATA(lv_value) = condense( CONV string( ls_crit-value ) ).
+    "all lines at once - only then can the E lines veto the I lines
+    mt_hits = mo_debugger->search_hist( lt_crit ).
 
-    DATA(lt_hits) = mo_debugger->search_hist( i_variable = lv_var
-                                              i_field    = lv_field
-                                              i_operator = lv_op
-                                              i_value    = lv_value ).
-    IF lt_hits IS INITIAL.
+    LOOP AT mt_hits INTO DATA(ls_hit).
+      APPEND VALUE #( step  = ls_hit-step
+                      what  = hit_text( ls_hit )
+                      value = ls_hit-value ) TO mt_hits_disp.
+    ENDLOOP.
+
+    zcl_smd_common=>refresh( mo_hits_alv ).
+
+    IF mt_hits IS INITIAL.
       set_status( 'Nothing found in the variables history' ).
       RETURN.
     ENDIF.
 
-    set_status( CONV #( |{ lines( lt_hits ) } hit(s) - see the result window| ) ).
+    m_hits_title = |History search - { lines( lt_crit ) } criteria, { lines( mt_hits ) } hits|.
 
-    zcl_smd_appl=>open_int_table(
-      i_name    = |History search { lv_var } { lv_field } { lv_op } { lv_value } ({ lines( lt_hits ) })|
-      it_tab    = lt_hits
-      io_window = mo_debugger->mo_window ).
+    show_hit( 1 ).
+
+  ENDMETHOD.
+  METHOD refresh_live_hits.
+
+    DATA(lv_added) = 0.
+
+    LOOP AT mo_debugger->mt_live_hits INTO DATA(ls_hit).
+      APPEND ls_hit TO mt_hits.
+      APPEND VALUE #( step  = ls_hit-step
+                      what  = hit_text( ls_hit )
+                      value = ls_hit-value ) TO mt_hits_disp.
+      lv_added = lv_added + 1.
+    ENDLOOP.
+    CLEAR mo_debugger->mt_live_hits. "taken over
+
+    IF lv_added = 0.
+      RETURN.
+    ENDIF.
+
+    "stand on the newest hit, it is the one the run stopped at
+    m_hit = lines( mt_hits ).
+    zcl_smd_common=>refresh( mo_hits_alv ).
+    IF mo_hits_alv IS BOUND.
+      mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
+    ENDIF.
+
+    READ TABLE mt_hits INTO DATA(ls_last) INDEX m_hit.
+    set_status( CONV lvc_title( |Stopped at step { ls_last-step }: | &&
+                                |{ hit_text( ls_last ) } = { ls_last-value }| ) ).
+
+  ENDMETHOD.
+  METHOD clear_criteria.
+
+    CLEAR: mt_crit, st_crit, mt_hits, mt_hits_disp, m_hit, m_hits_title.
+    APPEND VALUE #( op = 'CHG' ) TO mt_crit.
+    st_crit = mt_crit.
+
+    "tree selection, watchpoint and redisplay are the window's job
+    mo_debugger->mo_window->clear_selected_vars( ).
+
+    zcl_smd_common=>refresh( mo_alv ).
+    zcl_smd_common=>refresh( mo_hits_alv ).
+    set_status( 'Criteria cleared' ).
+
+  ENDMETHOD.
+  METHOD show_steps.
+
+    zcl_smd_appl=>open_int_table( i_name    = 'Steps'
+                                  it_tab    = mo_debugger->mt_steps
+                                  io_window = mo_debugger->mo_window ).
+
+  ENDMETHOD.
+  METHOD show_history.
+
+    "moved here from the main toolbar: one row per recorded variable change,
+    "tables and structures are only marked as such
+    DATA lt_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.
+    FIELD-SYMBOLS <any> TYPE any.
+
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_vars).
+      APPEND INITIAL LINE TO lt_hist ASSIGNING FIELD-SYMBOL(<hist>).
+      MOVE-CORRESPONDING ls_vars TO <hist>.
+
+      READ TABLE mo_debugger->mt_steps INTO DATA(ls_step) WITH KEY step = ls_vars-step.
+      IF sy-subrc = 0.
+        <hist>-line = ls_step-line.
+      ENDIF.
+
+      IF ls_vars-ref IS BOUND.
+        DATA(o_descr) = cl_abap_typedescr=>describe_by_data_ref( ls_vars-ref ).
+
+        IF o_descr->type_kind = cl_abap_typedescr=>typekind_table.
+          <hist>-value = 'Table'.
+        ELSEIF o_descr->type_kind = cl_abap_typedescr=>typekind_struct1. "structure
+          <hist>-value = 'Structure'.
+        ELSEIF o_descr->type_kind = cl_abap_typedescr=>typekind_struct2. "deep structure
+          <hist>-value = 'Deep Structure'.
+        ELSE.
+          ASSIGN ls_vars-ref->* TO <any>.
+          IF sy-subrc = 0.
+            <hist>-value = <any>.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+    ENDLOOP.
+
+    zcl_smd_appl=>open_int_table( i_name    = |mt_vars_hist - History({ lines( lt_hist ) })|
+                                  it_tab    = lt_hist
+                                  io_window = mo_debugger->mo_window ).
+
+  ENDMETHOD.
+  METHOD show_hit.
+
+    IF i_index < 1 OR i_index > lines( mt_hits ).
+      RETURN.
+    ENDIF.
+
+    m_hit = i_index.
+    READ TABLE mt_hits INTO DATA(ls_hit) INDEX m_hit.
+
+    "the hit's step is the step whose statement WROTE the value, and the
+    "history shows a step before its own statement ran - so stop one step
+    "later, where the new value is actually visible in the trees
+    IF mo_debugger->goto_hist_step( ls_hit-step + 1 ) IS INITIAL.
+      mo_debugger->goto_hist_step( ls_hit-step ). "the hit is the last step
+    ENDIF.
+
+    IF mo_hits_alv IS BOUND.
+      mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
+    ENDIF.
+
+    set_status( CONV lvc_title( |Hit { m_hit } of { lines( mt_hits ) } - step { ls_hit-step }, | &&
+                                |{ hit_text( ls_hit ) } = { ls_hit-value }| ) ).
+
+  ENDMETHOD.
+  METHOD hit_text.
+
+    r_text = is_hit-variable.
+    IF is_hit-field IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    "a leaf path of a table already starts with its row - LT_ITEMS + [1]-POSNR
+    "reads as LT_ITEMS[1]-POSNR; a structure field needs the separator
+    IF is_hit-field(1) = '['.
+      r_text = |{ r_text }{ is_hit-field }|.
+    ELSE.
+      r_text = |{ r_text }-{ is_hit-field }|.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD set_variable.
+
+    DATA(lv_name) = to_upper( i_name ).
+
+    "keep whatever was typed so far
+    mo_alv->check_changed_data( ).
+
+    "double-click toggles, the same way it toggles the selection in the tree
+    READ TABLE mt_crit TRANSPORTING NO FIELDS WITH KEY variable = lv_name.
+    IF sy-subrc = 0.
+      DELETE mt_crit WHERE variable = lv_name.
+    ELSE.
+      "reuse an empty row before adding one
+      READ TABLE mt_crit ASSIGNING FIELD-SYMBOL(<crit>)
+        WITH KEY variable = space.
+      IF sy-subrc <> 0.
+        APPEND INITIAL LINE TO mt_crit ASSIGNING <crit>.
+      ENDIF.
+      <crit>-variable = lv_name.
+      IF <crit>-op IS INITIAL.
+        <crit>-op = 'CHG'.
+      ENDIF.
+    ENDIF.
+
+    "always leave one empty row to type into
+    READ TABLE mt_crit TRANSPORTING NO FIELDS WITH KEY variable = space.
+    IF sy-subrc <> 0.
+      APPEND VALUE #( op = 'CHG' ) TO mt_crit.
+    ENDIF.
+
+    st_crit = mt_crit.
+    zcl_smd_common=>refresh( mo_alv ).
+    set_status( CONV lvc_title( |{ lines( mt_crit ) - 1 } variable(s) - press Search| ) ).
 
   ENDMETHOD.
   METHOD set_status.
@@ -7238,7 +7781,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDLOOP.
 
         DELETE lr_names WHERE low = 'CORRESPONDING'. "to refactor
-        IF sy-subrc = 0.
+
+        "restrict the snapshot to the variables the parser reports as
+        "calculated on that line - but only when it actually found some.
+        "This used to test the sy-subrc of the DELETE above, so the whole
+        "optimization fired only for lines containing CORRESPONDING and was
+        "silently skipped everywhere else. An empty list must never filter:
+        "it would delete every variable and record nothing at all.
+        IF lr_names IS NOT INITIAL.
           DELETE globals WHERE name NOT IN lr_names.
           DELETE locals WHERE name NOT IN lr_names.
         ENDIF.
@@ -7500,6 +8050,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     DATA(nodes) = mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
     LOOP AT nodes INTO DATA(node).
       DATA(name) = node-node->get_text( ).
+
+      "the variable that stopped the run wins over a plain selection
+      READ TABLE mt_stop_cause TRANSPORTING NO FIELDS WITH KEY table_line = name.
+      IF sy-subrc = 0.
+        node-node->set_row_style( if_salv_c_tree_style=>emphasized_negative ).
+        CONTINUE.
+      ENDIF.
+
       READ TABLE mt_selected_var WITH KEY name = name TRANSPORTING NO FIELDS.
       IF sy-subrc = 0.
         node-node->set_row_style( if_salv_c_tree_style=>emphasized_b ).
@@ -7704,6 +8262,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     DATA: stop    TYPE xfeld,
           lv_ops  TYPE i.
 
+    CLEAR mt_stop_cause. "a new run - the previous stop reason is history
+
     READ TABLE mo_window->mt_stack INDEX 1 INTO DATA(stack).
     IF mo_window->m_debug_button = 'F6' AND mo_window->m_history IS NOT INITIAL.
       m_f6_level = stack-stacklevel.
@@ -7792,6 +8352,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
     mo_window->raise_navigated( ). "let open table popups refresh their content
     maybe_show_live_graph( ).
+
+    "the armed search stopped the run: hand what it found to the strip
+    IF mt_live_hits IS NOT INITIAL AND mo_window->mo_hist_search IS BOUND.
+      mo_window->mo_hist_search->refresh_live_hits( ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -8179,9 +8744,20 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                              CHANGING  cs_hist = hist_entry ).
           ENDIF.
           INSERT hist_entry INTO mt_vars_hist INDEX 1.
-          READ TABLE mt_selected_var WITH KEY name = <state>-name TRANSPORTING NO FIELDS.
-          IF sy-subrc = 0.
-            m_is_find = abap_true.
+
+          "stop condition of the live run: with armed search criteria the
+          "search itself is the watchpoint - it stops only when the value
+          "just written matches them; otherwise the old behaviour applies
+          "and any change of a selected variable stops the run
+          IF m_live_srch_on = abap_true.
+            IF live_srch_matches( <state> ) = abap_true.
+              m_is_find = abap_true.
+            ENDIF.
+          ELSE.
+            READ TABLE mt_selected_var WITH KEY name = <state>-name TRANSPORTING NO FIELDS.
+            IF sy-subrc = 0.
+              m_is_find = abap_true.
+            ENDIF.
           ENDIF.
         ENDIF.
 
@@ -8247,10 +8823,19 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
     TRY.
+        DATA(o_old_type) = cl_abap_typedescr=>describe_by_data_ref( ir_old ).
+        DATA(o_new_type) = cl_abap_typedescr=>describe_by_data_ref( ir_new ).
+
         "different actual types = different variable incarnation = changed;
-        "never compare the values themselves in that case (dump!)
-        IF cl_abap_typedescr=>describe_by_data_ref( ir_old )->absolute_name
-        <> cl_abap_typedescr=>describe_by_data_ref( ir_new )->absolute_name.
+        "never compare the values themselves in that case (dump!).
+        "Internal tables are the exception: elem_clone( ) builds its own
+        "anonymous type (%_T...) for every snapshot, so two snapshots of the
+        "SAME table never share an absolute_name. Comparing the names there
+        "reported a change on every single step and filled the history with
+        "identical copies - for tables compare the contents instead.
+        IF o_old_type->kind <> o_new_type->kind
+          OR ( o_old_type->kind <> cl_abap_typedescr=>kind_table
+               AND o_old_type->absolute_name <> o_new_type->absolute_name ).
           r_changed = abap_true.
           RETURN.
         ENDIF.
@@ -8421,6 +9006,206 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD normalize_crit.
+
+    LOOP AT it_crit INTO DATA(ls_crit).
+
+      DATA(ls_out) = VALUE t_hist_crit(
+        sign     = to_upper( condense( CONV string( ls_crit-sign ) ) )
+        variable = to_upper( condense( ls_crit-variable ) )
+        field    = to_upper( condense( ls_crit-field ) )
+        op       = to_upper( condense( ls_crit-op ) )
+        value    = condense( ls_crit-value )
+        high     = condense( ls_crit-high ) ).
+
+      IF ls_out-variable IS INITIAL.
+        ls_out-variable = `*`.
+      ENDIF.
+      IF ls_out-sign <> `E`.
+        ls_out-sign = `I`.
+      ENDIF.
+      CASE ls_out-op.
+        WHEN ``.           ls_out-op = `CHG`.
+        WHEN `=` OR `==`.  ls_out-op = `EQ`.
+        WHEN `<>` OR `!=`. ls_out-op = `NE`.
+        WHEN `<`.          ls_out-op = `LT`.
+        WHEN `<=`.         ls_out-op = `LE`.
+        WHEN `>`.          ls_out-op = `GT`.
+        WHEN `>=`.         ls_out-op = `GE`.
+      ENDCASE.
+      IF ls_out-op = `BT` OR ls_out-op = `NB`.
+        IF ls_out-high IS INITIAL. "no upper bound - a range of one value
+          ls_out-high = ls_out-value.
+        ENDIF.
+      ENDIF.
+
+      APPEND ls_out TO rt_crit.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD crit_cond_matches.
+
+    CASE is_crit-op.
+      WHEN `CHG`.
+        r_match = abap_true. "the caller only asks for changed values
+
+      WHEN `BT` OR `NB`.
+        DATA(lv_in) = boolc( hist_leaf_matches( is_leaf    = is_leaf
+                                                i_operator = `GE`
+                                                i_value    = is_crit-value ) = abap_true
+                         AND hist_leaf_matches( is_leaf    = is_leaf
+                                                i_operator = `LE`
+                                                i_value    = is_crit-high ) = abap_true ).
+        r_match = COND #( WHEN is_crit-op = `BT` THEN lv_in
+                          ELSE boolc( lv_in IS INITIAL ) ).
+
+      WHEN OTHERS.
+        r_match = hist_leaf_matches( is_leaf    = is_leaf
+                                     i_operator = is_crit-op
+                                     i_value    = is_crit-value ).
+    ENDCASE.
+
+  ENDMETHOD.
+  METHOD leaf_matches_crit.
+
+    DATA: lv_has_include TYPE xfeld,
+          lv_included    TYPE xfeld.
+
+    LOOP AT it_crit INTO DATA(ls_crit).
+      DATA(lv_hit) = crit_cond_matches( is_leaf = is_leaf is_crit = ls_crit ).
+
+      IF ls_crit-sign = `E`.
+        IF lv_hit = abap_true.
+          RETURN. "excluded - no match whatever the include lines say
+        ENDIF.
+      ELSE.
+        lv_has_include = abap_true.
+        IF lv_hit = abap_true.
+          lv_included = abap_true.
+        ENDIF.
+      ENDIF.
+    ENDLOOP.
+
+    "only exclusions given = everything that is not excluded matches
+    r_match = boolc( lv_has_include IS INITIAL OR lv_included = abap_true ).
+
+  ENDMETHOD.
+  METHOD arm_live_search.
+
+    mt_live_srch   = normalize_crit( it_crit ).
+    m_live_srch_on = boolc( mt_live_srch IS NOT INITIAL ).
+
+  ENDMETHOD.
+  METHOD disarm_live_search.
+
+    CLEAR: mt_live_srch, m_live_srch_on, mt_live_hits, mt_stop_cause.
+
+  ENDMETHOD.
+  METHOD live_srch_matches.
+
+    DATA: lt_leaves   TYPE tt_hist_leaves,
+          lt_var_crit TYPE tt_hist_crit,
+          lt_appl     TYPE tt_hist_crit.
+
+    IF is_state-ref IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    "the criteria lines that address this variable
+    LOOP AT mt_live_srch INTO DATA(ls_crit).
+      IF hist_text_matches( i_text = CONV string( is_state-name ) i_pattern = ls_crit-variable ) IS INITIAL
+     AND hist_text_matches( i_text = is_state-path i_pattern = ls_crit-variable ) IS INITIAL
+     AND hist_text_matches( i_text = is_state-short i_pattern = ls_crit-variable ) IS INITIAL.
+        CONTINUE.
+      ENDIF.
+      APPEND ls_crit TO lt_var_crit.
+    ENDLOOP.
+    IF lt_var_crit IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        collect_hist_leaves( EXPORTING ir_data   = is_state-ref
+                                       i_path    = ``
+                             CHANGING  ct_leaves = lt_leaves ).
+      CATCH cx_root.
+        RETURN.
+    ENDTRY.
+
+    LOOP AT lt_leaves INTO DATA(ls_leaf).
+
+      "of those, the ones that address this leaf
+      CLEAR lt_appl.
+      LOOP AT lt_var_crit INTO ls_crit.
+        IF ls_crit-field IS NOT INITIAL
+       AND hist_text_matches( i_text     = ls_leaf-path
+                              i_pattern  = ls_crit-field
+                              i_is_field = abap_true ) IS INITIAL.
+          CONTINUE.
+        ENDIF.
+        APPEND ls_crit TO lt_appl.
+      ENDLOOP.
+      IF lt_appl IS INITIAL.
+        CONTINUE.
+      ENDIF.
+
+        "save_hist only gets here when the value really changed, so a CHG
+        "line needs no further check
+        IF leaf_matches_crit( is_leaf = ls_leaf it_crit = lt_appl ) = abap_true.
+          r_match = abap_true.
+
+          "remember what stopped the run: the strip adds it to the hit list,
+          "the tree paints the variable
+          READ TABLE mt_steps INTO DATA(ls_step) WITH KEY step = is_state-step.
+          APPEND VALUE #( step     = is_state-step
+                          line     = ls_step-line
+                          program  = COND #( WHEN ls_step-program IS NOT INITIAL THEN ls_step-program
+                                             ELSE CONV tpda_program( is_state-program ) )
+                          include  = ls_step-include
+                          event    = condense( |{ is_state-eventtype } { is_state-eventname }| )
+                          variable = condense( CONV string( is_state-name ) )
+                          field    = ls_leaf-path
+                          value    = ls_leaf-value ) TO mt_live_hits.
+
+          APPEND condense( CONV string( is_state-name ) ) TO mt_stop_cause.
+          IF is_state-short IS NOT INITIAL.
+            APPEND condense( is_state-short ) TO mt_stop_cause. "tree shows the short name
+          ENDIF.
+          RETURN.
+        ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD goto_hist_step.
+
+    READ TABLE mt_steps INTO DATA(ls_step) WITH KEY step = i_step.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    "continue stepping from here when the user presses F5/F8 afterwards
+    m_hist_step = i_step.
+    MOVE-CORRESPONDING ls_step TO mo_window->m_prg.
+    MOVE-CORRESPONDING ls_step TO ms_stack.
+
+    "rebuilds the complete variable state of that step and fills the trees
+    run_script_hist( i_step ).
+
+    mo_window->set_program( ls_step-include ).
+    mo_window->set_program_line( ls_step-line ).
+
+    IF mo_window->mt_coverage IS NOT INITIAL.
+      mo_window->show_coverage( ). "keep the painted lines on the new include
+    ENDIF.
+
+    mo_tree_imp->display( ).
+    mo_tree_local->display( ).
+    mo_tree_exp->display( ).
+    mo_window->raise_navigated( ). "open table popups follow the jump
+
+    r_done = abap_true.
+
+  ENDMETHOD.
   METHOD search_hist.
 
     CONSTANTS c_max_hits TYPE i VALUE 2000.
@@ -8442,21 +9227,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           lv_oldm   TYPE xfeld,
           ls_step   TYPE zcl_smd_appl=>t_step_counter.
 
-    DATA(lv_var)   = to_upper( condense( i_variable ) ).
-    DATA(lv_field) = to_upper( condense( i_field ) ).
-    DATA(lv_value) = condense( i_value ).
-    DATA(lv_op)    = to_upper( condense( i_operator ) ).
-    CASE lv_op.
-      WHEN ``.          lv_op = `CHG`.
-      WHEN `=` OR `==`. lv_op = `EQ`.
-      WHEN `<>` OR `!=`. lv_op = `NE`.
-      WHEN `<`.         lv_op = `LT`.
-      WHEN `<=`.        lv_op = `LE`.
-      WHEN `>`.         lv_op = `GT`.
-      WHEN `>=`.        lv_op = `GE`.
-    ENDCASE.
-    IF lv_var IS INITIAL.
-      lv_var = `*`.
+    DATA: lt_var_crit TYPE tt_hist_crit,
+          lt_appl     TYPE tt_hist_crit.
+
+    DATA(lt_crit) = normalize_crit( it_crit ).
+    IF lt_crit IS INITIAL.
+      RETURN.
     ENDIF.
 
     "mt_vars_hist is newest first - replay from the oldest entry
@@ -8467,9 +9243,17 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF ls_hist-del IS NOT INITIAL OR ls_hist-ref IS NOT BOUND.
         CONTINUE.
       ENDIF.
-      IF hist_text_matches( i_text = CONV string( ls_hist-name ) i_pattern = lv_var ) IS INITIAL
-     AND hist_text_matches( i_text = ls_hist-path i_pattern = lv_var ) IS INITIAL
-     AND hist_text_matches( i_text = ls_hist-short i_pattern = lv_var ) IS INITIAL.
+      "the criteria lines that address this variable
+      CLEAR lt_var_crit.
+      LOOP AT lt_crit INTO DATA(ls_crit).
+        IF hist_text_matches( i_text = CONV string( ls_hist-name ) i_pattern = ls_crit-variable ) IS INITIAL
+       AND hist_text_matches( i_text = ls_hist-path i_pattern = ls_crit-variable ) IS INITIAL
+       AND hist_text_matches( i_text = ls_hist-short i_pattern = ls_crit-variable ) IS INITIAL.
+          CONTINUE.
+        ENDIF.
+        APPEND ls_crit TO lt_var_crit.
+      ENDLOOP.
+      IF lt_var_crit IS INITIAL.
         CONTINUE.
       ENDIF.
 
@@ -8498,10 +9282,28 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
 
       LOOP AT lt_leaves INTO DATA(ls_leaf).
-        IF lv_field IS NOT INITIAL
-       AND hist_text_matches( i_text = ls_leaf-path i_pattern = lv_field i_is_field = abap_true ) IS INITIAL.
+
+        "of those, the lines that address this leaf
+        CLEAR lt_appl.
+        LOOP AT lt_var_crit INTO ls_crit.
+          IF ls_crit-field IS NOT INITIAL
+         AND hist_text_matches( i_text     = ls_leaf-path
+                                i_pattern  = ls_crit-field
+                                i_is_field = abap_true ) IS INITIAL.
+            CONTINUE.
+          ENDIF.
+          APPEND ls_crit TO lt_appl.
+        ENDLOOP.
+        IF lt_appl IS INITIAL.
           CONTINUE.
         ENDIF.
+
+        "nothing but CHG lines = report every change of the leaf
+        DATA(lv_all_chg) = abap_true.
+        LOOP AT lt_appl INTO ls_crit WHERE op <> `CHG`.
+          CLEAR lv_all_chg.
+          EXIT.
+        ENDLOOP.
 
         DATA(lv_key) = lv_varkey && '/' && ls_leaf-path.
         READ TABLE lt_track WITH TABLE KEY key = lv_key ASSIGNING FIELD-SYMBOL(<track>).
@@ -8514,11 +9316,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         lv_old  = <track>-value.
         lv_oldm = <track>-match.
 
-        IF lv_op = `CHG`.
+        IF lv_all_chg = abap_true.
           lv_match = abap_true.
           lv_hit = boolc( lv_known = abap_false OR lv_old <> ls_leaf-value ).
         ELSE.
-          lv_match = hist_leaf_matches( is_leaf = ls_leaf i_operator = lv_op i_value = lv_value ).
+          lv_match = leaf_matches_crit( is_leaf = ls_leaf it_crit = lt_appl ).
           "report every write of a matching value: first match or changed value
           lv_hit = boolc( lv_match = abap_true
                       AND ( lv_known = abap_false OR lv_oldm = abap_false OR lv_old <> ls_leaf-value ) ).
@@ -9552,8 +10354,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-01T19:07:33.699Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-01T19:07:33.699Z`.
+* abapmerge 0.16.7 - 2026-12-02T06:41:33.129Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-02T06:41:33.129Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

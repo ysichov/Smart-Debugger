@@ -185,6 +185,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       add_toolbar_buttons,
       "show the history-search strip and the hit list, building them once
       open_search,
+      "drop the tree selection and disarm the search watchpoint
+      clear_selected_vars,
       hnd_toolbar FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode,
       on_stack_double_click FOR EVENT double_click OF cl_salv_events_table IMPORTING row column,
       set_program IMPORTING i_program TYPE program,
@@ -391,6 +393,22 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD clear_selected_vars.
+
+    CLEAR mo_debugger->mt_selected_var.
+    mo_debugger->disarm_live_search( ). "the search stops being a watchpoint
+
+    DATA(nodes) = mo_debugger->mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
+    LOOP AT nodes INTO DATA(node).
+      node-node->set_row_style( if_salv_c_tree_style=>default ).
+    ENDLOOP.
+
+    mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
+    mo_debugger->mo_tree_local->display( ).
+
+  ENDMETHOD.
+
+
   METHOD open_search.
 
     CHECK m_search_open IS INITIAL.
@@ -431,7 +449,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'DIRECTION' icon = CONV #( icon_column_right ) quickinfo = 'Forward' text = 'Forward' )
      ( butn_type = 3  )
      ( function = 'DEPTH' icon = CONV #( icon_next_hierarchy_level ) quickinfo = 'History depth level' text = |Depth { m_hist_depth }| )
-     ( function = 'CLEARVAR' icon = CONV #( icon_select_detail ) quickinfo = 'Clear all selected variables' text = 'Clear vars' )
      ( butn_type = 3  )
      ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
       THEN VALUE #( function = 'DIAGRAM' icon = CONV #( icon_workflow_process ) quickinfo = ' Calls Flow' text = 'Diagram' ) ) )
@@ -1137,16 +1154,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
         show_coverage( ).
         mo_debugger->show_step( ).
 
-      WHEN 'CLEARVAR'.
-        CLEAR: mo_debugger->mt_selected_var.
-        mo_debugger->disarm_live_search( ). "the search stops being a watchpoint
-
-        DATA(nodes) = mo_debugger->mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
-        LOOP AT nodes INTO DATA(node).
-          node-node->set_row_style( if_salv_c_tree_style=>default ).
-        ENDLOOP.
-        mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
-        mo_debugger->mo_tree_local->display( ).
+      WHEN 'CLEARVAR'. "no button left on this toolbar - kept for the fcode
+        clear_selected_vars( ).
         RETURN.
       WHEN 'INFO'.
         DATA(url) = 'https://ysychov.wordpress.com/2020/07/27/abap-simple-debugger-data-explorer/'.
