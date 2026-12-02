@@ -784,6 +784,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
             ELSE.
               IF ( <new_value> IS INITIAL AND mo_Debugger->m_hide IS NOT INITIAL ).
                 me->del_variable( CONV #( is_var-name )  ).
+              ELSE.
+                "unchanged - the node is already in the tree. Without this
+                "return the flow fell through to add_node and the table was
+                "re-added on every step (traverse_elem has had it all along)
+                RETURN.
               ENDIF.
             ENDIF.
           ENDIF.
