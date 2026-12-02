@@ -396,14 +396,28 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD paint_var.
 
+    DATA ls_row TYPE ts_table.
+
     DATA(lv_key) = find_var_node( i_name ).
     CHECK lv_key IS NOT INITIAL.
+
+    "i_outtab_line is mandatory even when only the style changes, so the row
+    "is read back and handed over unchanged
+    CALL METHOD m_tree->get_outtab_line
+      EXPORTING
+        i_node_key    = lv_key
+      IMPORTING
+        e_outtab_line = ls_row
+      EXCEPTIONS
+        OTHERS        = 1.
+    CHECK sy-subrc = 0.
 
     "LVC_S_LACN, not LVC_S_LAYN: change_node needs the update flags that say
     "which attributes of the layout are to be applied
     CALL METHOD m_tree->change_node
       EXPORTING
         i_node_key     = lv_key
+        i_outtab_line  = ls_row
         is_node_layout = VALUE lvc_s_lacn( style = i_style u_style = abap_true )
       EXCEPTIONS
         OTHERS         = 1.
@@ -417,10 +431,23 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD reset_styles.
 
+    DATA ls_row TYPE ts_table.
+
     LOOP AT mt_vars INTO DATA(var) WHERE key IS NOT INITIAL.
+
+      CALL METHOD m_tree->get_outtab_line
+        EXPORTING
+          i_node_key    = var-key
+        IMPORTING
+          e_outtab_line = ls_row
+        EXCEPTIONS
+          OTHERS        = 1.
+      CHECK sy-subrc = 0.
+
       CALL METHOD m_tree->change_node
         EXPORTING
           i_node_key     = var-key
+          i_outtab_line  = ls_row
           is_node_layout = VALUE lvc_s_lacn( style   = cl_gui_column_tree=>style_default
                                              u_style = abap_true )
         EXCEPTIONS
@@ -1044,7 +1071,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     READ TABLE mo_debugger->mt_state WITH KEY name = i_full_name ASSIGNING FIELD-SYMBOL(<var>).
     IF sy-subrc = 0.
 
-      DATA(lv_key) = CONV lvc_nkey( <var>-key ).
+      DATA(lv_key) = <var>-key. "salv_de_node_key and lvc_nkey are both CHAR 12
 
       DELETE mt_vars WHERE name = i_full_name.
       DELETE mt_classes_leaf WHERE name = i_full_name.
