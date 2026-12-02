@@ -134,6 +134,13 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC. " INHERITING FROM
     "from mt_vars/mt_classes_leaf so no stale node keys are left behind
     METHODS purge_node IMPORTING io_node TYPE REF TO cl_salv_node.
 
+    "! Node of a variable by its name. mt_vars carries the node key and
+    "! purge_node keeps it clean, so the node is fetched directly instead of
+    "! walking every node of the tree and reading its data row - that walk
+    "! ran once per variable per step and did not depend on the data size.
+    METHODS find_var_node IMPORTING i_name         TYPE clike
+                          RETURNING VALUE(ro_node) TYPE REF TO cl_salv_node.
+
     METHODS: hndl_double_click FOR EVENT double_click OF cl_salv_events_tree IMPORTING node_key,
       hndl_user_command FOR EVENT added_function OF cl_salv_events IMPORTING e_salv_function.
 
@@ -359,16 +366,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     IF  ( i_struc_name IS SUPPLIED AND i_struc_name IS NOT INITIAL ) OR i_struc_name IS NOT SUPPLIED.
       IF text IS NOT INITIAL.
 
-        DATA(nodes) = m_tree->get_nodes( )->get_all_nodes( ).
-        LOOP AT nodes INTO DATA(node).
-          DATA(lr_row) = node-node->get_data_row( ).
-          FIELD-SYMBOLS <row> TYPE ts_table.
-          ASSIGN lr_row->* TO <row>.
-          IF <row>-fullname = is_var-name.
-            DATA(o_node) = node-node.
-            EXIT.
-          ENDIF.
-        ENDLOOP.
+        DATA(o_node) = find_var_node( is_var-name ).
 
         IF o_node IS NOT INITIAL.
           READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
@@ -517,17 +515,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       rel = i_rel.
     ENDIF.
 
-    DATA(nodes) = m_tree->get_nodes( )->get_all_nodes( ).
-    LOOP AT nodes INTO DATA(node).
-      DATA(name) = node-node->get_text( ).
-      DATA(lr_row) = node-node->get_data_row( ).
-      FIELD-SYMBOLS <row> TYPE ts_table.
-      ASSIGN lr_row->* TO <row>.
-      IF <row>-fullname = is_var-name.
-        DATA(o_node) = node-node.
-        EXIT.
-      ENDIF.
-    ENDLOOP.
+    DATA(o_node) = find_var_node( is_var-name ).
 
     IF mo_debugger->m_debug IS NOT INITIAL. BREAK-POINT. ENDIF.
 
@@ -764,16 +752,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     IF mo_debugger->m_debug IS NOT INITIAL. BREAK-POINT. ENDIF.
 
     READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
-    DATA(nodes) = m_tree->get_nodes( )->get_all_nodes( ).
-    LOOP AT nodes INTO DATA(node).
-      DATA(lr_row) = node-node->get_data_row( ).
-      FIELD-SYMBOLS <row> TYPE ts_table.
-      ASSIGN lr_row->* TO <row>.
-      IF <row>-fullname = is_var-name.
-        DATA(o_node) = node-node.
-        EXIT.
-      ENDIF.
-    ENDLOOP.
+    DATA(o_node) = find_var_node( is_var-name ).
 
     IF o_node IS NOT INITIAL.
       TRY.
@@ -979,6 +958,34 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     DELETE mt_classes_leaf WHERE key = i_key.
 
   ENDMETHOD.
+
+  METHOD find_var_node.
+
+    READ TABLE mt_vars WITH KEY name = i_name INTO DATA(var).
+    IF sy-subrc = 0 AND var-key IS NOT INITIAL.
+      TRY.
+          ro_node = m_tree->get_nodes( )->get_node( var-key ).
+        CATCH cx_salv_msg.
+          CLEAR ro_node. "stale key - fall back to the scan below
+      ENDTRY.
+      IF ro_node IS NOT INITIAL.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    DATA(nodes) = m_tree->get_nodes( )->get_all_nodes( ).
+    LOOP AT nodes INTO DATA(node).
+      DATA(lr_row) = node-node->get_data_row( ).
+      FIELD-SYMBOLS <row> TYPE ts_table.
+      ASSIGN lr_row->* TO <row>.
+      IF sy-subrc = 0 AND <row>-fullname = i_name.
+        ro_node = node-node.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
 
   METHOD purge_node.
 
