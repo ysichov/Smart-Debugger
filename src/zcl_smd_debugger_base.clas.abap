@@ -1138,11 +1138,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                 CLEAR <hist>-done.
               ENDIF.
             ENDIF.
-          ELSE.
-            IF m_debug IS NOT INITIAL. BREAK-POINT. ENDIF.
-            mo_tree_local->clear( ).
-            mo_tree_exp->clear( ).
-            mo_tree_imp->clear( ).
           ENDIF.
         ENDLOOP.
       ENDLOOP.
@@ -1167,12 +1162,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
 
 
-      IF vars_history IS NOT INITIAL.
-        show_variables( CHANGING it_var = vars_history ).
-
-        set_selected_vars( ).
-        CLEAR m_refresh.
-      ENDIF.
+      show_variables( CHANGING it_var = vars_history ).
+      set_selected_vars( ).
+      CLEAR m_refresh.
 
     ENDIF.
 
@@ -1530,10 +1522,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
-    LOOP AT mt_state ASSIGNING FIELD-SYMBOL(<state>).
-      CLEAR <state>-done.
-    ENDLOOP.
-
     "check dependents variables.
     IF mt_selected_var IS NOT INITIAL.
       READ TABLE source-t_keytokens WITH KEY line = ms_stack_prev-line INTO DATA(keyword).
@@ -1560,29 +1548,29 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           o_tree  TYPE REF TO  zcl_smd_rtti_tree,
           var     TYPE zcl_smd_appl=>var_table,
           is_skip TYPE xfeld.
+    IF mv_recurse = 0.
+      "A history jump can remove variables that were visible at the previous stop.
+      DATA lt_visible TYPE HASHED TABLE OF zcl_smd_appl=>var_table
+                      WITH UNIQUE KEY leaf name.
+      LOOP AT it_var ASSIGNING FIELD-SYMBOL(<reset>).
+        CLEAR <reset>-done.
+        INSERT <reset> INTO TABLE lt_visible.
+      ENDLOOP.
+
+      DATA lt_trees TYPE STANDARD TABLE OF REF TO zcl_smd_rtti_tree WITH EMPTY KEY.
+      lt_trees = VALUE #( ( mo_tree_local ) ( mo_tree_exp ) ( mo_tree_imp ) ).
+      LOOP AT lt_trees INTO DATA(lo_tree).
+        DATA(lt_nodes) = lo_tree->mt_vars.
+        LOOP AT lt_nodes INTO DATA(ls_node).
+          READ TABLE lt_visible WITH TABLE KEY leaf = ls_node-leaf name = ls_node-name
+            TRANSPORTING NO FIELDS.
+          IF sy-subrc <> 0.
+            lo_tree->delete_node( ls_node-key ).
+          ENDIF.
+        ENDLOOP.
+      ENDLOOP.
+    ENDIF.
     ADD 1 TO mv_recurse.
-
-    " Always rebuild the variable trees from scratch instead of diffing
-    " against previously added nodes. The old incremental path looked up
-    " an existing node by name and re-inserted the changed value as its
-    " NEXT_SIBLING using the OLD node's key as related_node. If that key
-    " had already gone stale (tree rebuilt again before the ALV control
-    " fully settled - routine during fast automated AI-agent stepping),
-    " CL_ALV_TREE_BASE=>TREE_ADD_NODE raises a classic (non-class-based)
-    " exception via RAISE that TRY/CATCH cannot intercept, dumping the
-    " whole debug session. A full clear+rebuild never references an old
-    " node key, so that race is structurally impossible.
-    mo_tree_local->clear( ).
-    mo_tree_exp->clear( ).
-    mo_tree_imp->clear( ).
-    CLEAR mo_tree_local->m_clear.
-
-    " Since the trees are now empty, every variable must be retraversed -
-    " reset the incremental "already added" marker on all of them so the
-    " loop below picks everything up again.
-    LOOP AT it_var ASSIGNING FIELD-SYMBOL(<reset>).
-      CLEAR <reset>-done.
-    ENDLOOP.
 
     mo_tree_imp->m_leaf =  'IMP'.
     mo_tree_exp->m_leaf =  'EXP'.
@@ -1634,6 +1622,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             mo_tree_local->m_leaf =  'SYST'.
             IF mo_tree_local->m_syst_key IS INITIAL.
               mo_tree_local->add_node( i_name = 'System variables' i_icon = CONV #( icon_life_events ) ).
+             ELSE.
+               mo_tree_local->main_node_key = mo_tree_local->m_syst_key.
             ENDIF.
           ELSE.
             CONTINUE.
@@ -1643,6 +1633,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             mo_tree_local->m_leaf =  'CLASS'.
             IF mo_tree_local->m_class_key IS INITIAL.
               mo_tree_local->add_node( i_name = 'Class-data global variables' i_icon = CONV #( icon_life_events ) ).
+             ELSE.
+               mo_tree_local->main_node_key = mo_tree_local->m_class_key.
             ENDIF.
           ELSE.
             CONTINUE.
@@ -1722,6 +1714,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       set_selected_vars( ).
     ENDIF.
+    SUBTRACT 1 FROM mv_recurse.
   ENDMETHOD.
 
   METHOD set_selected_vars.

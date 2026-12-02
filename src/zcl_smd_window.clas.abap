@@ -240,8 +240,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     mv_ai_provider = ls_ai_config-provider.
     mv_ai_model    = ls_ai_config-model.
     mv_ai_apikey   = ls_ai_config-apikey.
-    m_history = m_zcode = '01'.
-    CLEAR m_varhist. "The variable tree Refresh button enables recording.
+    m_history = m_zcode = m_varhist = '01'.
     m_hist_depth = 9.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer beta v. 0.9' i_width = 1400 i_hight = 400 ).

@@ -41,9 +41,7 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
     DATA: main_node_key   TYPE lvc_nkey,
           "something was added, removed or changed since the last display( )
           m_dirty         TYPE xfeld,
-          m_refresh       TYPE xfeld,
           m_leaf          TYPE string,
-          m_clear         TYPE flag,
           m_locals        TYPE x,
           m_globals       TYPE x,
           m_syst          TYPE x,
@@ -151,6 +149,7 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
 
     "the control keeps a reference to it, so it has to be an attribute
     DATA mt_outtab TYPE tt_table.
+    DATA mt_expand TYPE lvc_t_nkey.
     "cl_gui_alv_tree has no toolbar object of its own, so the buttons get
     "their own control above the tree - the same way the main window does it
     DATA mo_splitter TYPE REF TO cl_gui_splitter_container.
@@ -395,6 +394,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD delete_node.
 
+    READ TABLE mt_vars WITH KEY key = i_key TRANSPORTING NO FIELDS.
+    CHECK sy-subrc = 0.
     purge_node( i_key ).
 
   ENDMETHOD.
@@ -405,13 +406,15 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     m_dirty = abap_true.
     m_tree->delete_all_nodes( EXCEPTIONS OTHERS = 1 ).
 
-    CLEAR: m_globals_key,
+    CLEAR: main_node_key,
+           m_globals_key,
            m_locals_key,
            m_syst_key,
            m_ldb_key,
            m_class_key,
            mt_vars,
-           mt_classes_leaf.
+           mt_classes_leaf,
+           mt_expand.
 
   ENDMETHOD.
 
@@ -488,16 +491,15 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    "first level open; the expanded state survives an update
-    IF m_locals_key IS NOT INITIAL.
-      m_tree->expand_node( EXPORTING i_node_key = m_locals_key EXCEPTIONS OTHERS = 1 ).
-    ENDIF.
-    IF m_globals_key IS NOT INITIAL.
-      m_tree->expand_node( EXPORTING i_node_key = m_globals_key EXCEPTIONS OTHERS = 1 ).
-    ENDIF.
+    LOOP AT mt_expand INTO DATA(lv_key).
+      m_tree->expand_node( EXPORTING i_node_key = lv_key EXCEPTIONS OTHERS = 1 ).
+    ENDLOOP.
+    CLEAR mt_expand.
 
     m_tree->frontend_update( EXCEPTIONS OTHERS = 1 ).
-    CLEAR m_dirty.
+    IF sy-subrc = 0.
+      CLEAR m_dirty.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -506,7 +508,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
     ASSIGN ir_up->* TO FIELD-SYMBOL(<new>).
     IF <new> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
-      me->del_variable( CONV #( is_var-name ) ).
+      purge_node( find_var_node( is_var-name ) ).
       RETURN.
     ENDIF.
 
@@ -601,11 +603,6 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
           IF is_var-type = var-type.
             RETURN. "same structure, its components report themselves
           ENDIF.
-          "another type behind the same name - the components differ, so the
-          "node is really replaced
-          key = var-key.
-          rel = if_salv_c_node_relation=>next_sibling.
-          DELETE mt_vars WHERE name = is_var-name.
         ENDIF.
       ENDIF.
 
@@ -615,7 +612,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
                                 i_text   = text
                                 i_icon   = icon ).
       IF e_root_key IS INITIAL.
-        "stale sibling key - retry straight under the parent
+        "Retry without the optional class branch.
         e_root_key = insert_node( i_parent = i_parent_key
                                   i_rel    = map_rel( i_rel )
                                   is_row   = tree
@@ -642,7 +639,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       <vars>-type      = o_struct_descr->absolute_name.
     ENDIF.
 
-    IF rel = if_salv_c_node_relation=>next_sibling AND lv_node IS NOT INITIAL.
+    IF e_root_key IS NOT INITIAL AND lv_node IS NOT INITIAL.
       purge_node( lv_node ).
     ENDIF.
 
@@ -734,14 +731,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
                     RETURN.
                   ENDIF.
                 ENDIF.
-              ELSE.
-                key = var-key.
-                rel = if_salv_c_node_relation=>next_sibling.
-                DELETE mt_vars WHERE name = is_var-name.
               ENDIF.
             ENDIF.
           CATCH cx_root.
-            DELETE mt_vars WHERE name = is_var-name.
+            "The previous value cannot be compared with this type.
         ENDTRY.
       ENDIF.
     ENDIF.
@@ -770,7 +763,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     <new_var>-type      = o_elem_descr->absolute_name.
     <new_var>-path      = is_var-path.
 
-    IF rel = if_salv_c_node_relation=>next_sibling AND lv_node IS NOT INITIAL.
+    IF lv_node IS NOT INITIAL.
       purge_node( lv_node ).
     ENDIF.
 
@@ -789,12 +782,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
     DATA(lv_node) = COND lvc_nkey( WHEN sy-subrc = 0 THEN var-key ).
 
-    IF lv_node IS NOT INITIAL AND var-ref = ir_up.
+    IF lv_node IS NOT INITIAL AND var-ref = ir_up AND var-instance = is_var-instance.
       RETURN. "same instance - nothing to do
     ENDIF.
-    IF lv_node IS INITIAL.
-      rel = i_rel.
-    ENDIF.
+    rel = i_rel.
 
     icon          = icon_oo_object.
     text          = is_var-short.
@@ -853,6 +844,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     <vars>-name      = is_var-name.
     <vars>-short     = is_var-short.
     <vars>-key       = e_root_key.
+    <vars>-ref       = ir_up.
+    <vars>-instance  = is_var-instance.
     <vars>-cl_leaf   = is_var-cl_leaf.
     <vars>-path      = is_var-path.
 
@@ -917,7 +910,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
     IF lv_node IS NOT INITIAL.
       TRY.
-          FIELD-SYMBOLS <old_value> TYPE any.
+          FIELD-SYMBOLS <old_value> TYPE any table.
           ASSIGN var-ref->* TO <old_value>.
           IF sy-subrc = 0.
             "no type comparison: every elem_clone( ) builds its own anonymous
@@ -935,7 +928,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
               RETURN.
             ELSE.
               IF <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
-                me->del_variable( CONV #( is_var-name ) ).
+                purge_node( lv_node ).
+                RETURN.
               ELSE.
                 RETURN. "unchanged - the node is already there
               ENDIF.
@@ -943,11 +937,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
           ENDIF.
 
           IF <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
-            me->del_variable( CONV #( is_var-name ) ).
+            purge_node( lv_node ).
             RETURN.
           ENDIF.
         CATCH cx_root.
-          me->del_variable( CONV #( is_var-name ) ).
+          "The previous value cannot be compared with this table type.
       ENDTRY.
     ELSE.
       IF <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
@@ -966,7 +960,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     ENDIF.
 
     READ TABLE mt_vars WITH KEY name = i_parent_calculated TRANSPORTING NO FIELDS.
-    IF sy-subrc NE 0.
+    IF sy-subrc NE 0 OR lv_node IS NOT INITIAL.
 
       e_root_key = insert_node( i_parent = key
                                 i_rel    = map_rel( i_rel )
@@ -1001,7 +995,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       <vars>-path      = is_var-path.
       <vars>-type      = o_table_descr->absolute_name.
 
-      IF rel = if_salv_c_node_relation=>next_sibling AND lv_node IS NOT INITIAL.
+      IF lv_node IS NOT INITIAL.
         purge_node( lv_node ).
       ENDIF.
     ENDIF.
@@ -1023,8 +1017,12 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     CHECK main_node_key IS NOT INITIAL.
 
     CASE i_name.
-      WHEN 'Locals'.                        m_locals_key  = main_node_key.
-      WHEN 'Globals'.                       m_globals_key = main_node_key.
+      WHEN 'Locals'.
+        m_locals_key = main_node_key.
+        APPEND main_node_key TO mt_expand.
+      WHEN 'Globals'.
+        m_globals_key = main_node_key.
+        APPEND main_node_key TO mt_expand.
       WHEN 'LDB'.                           m_ldb_key     = main_node_key.
       WHEN 'Class-data global variables'.   m_class_key   = main_node_key.
       WHEN 'System variables'.              m_syst_key    = main_node_key.
@@ -1090,10 +1088,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       ENDIF.
     ENDLOOP.
 
-    READ TABLE mo_debugger->mt_state WITH KEY name = i_full_name ASSIGNING FIELD-SYMBOL(<var>).
+    READ TABLE mo_debugger->mt_state WITH KEY name = i_full_name TRANSPORTING NO FIELDS.
     IF sy-subrc = 0.
 
-      DATA(lv_key) = <var>-key. "salv_de_node_key and lvc_nkey are both CHAR 12
+      purge_node( find_var_node( i_full_name ) ).
 
       DELETE mt_vars WHERE name = i_full_name.
       DELETE mt_classes_leaf WHERE name = i_full_name.
@@ -1107,8 +1105,6 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       IF i_state = abap_true.
         DELETE mo_debugger->mt_state WHERE name CS nam.
       ENDIF.
-
-      purge_node( lv_key ).
     ENDIF.
 
   ENDMETHOD.
@@ -1169,31 +1165,28 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     CASE fcode.
 
       WHEN 'REFRESH'.
-        IF mo_debugger->mo_window->m_varhist IS INITIAL.
+        IF mo_debugger->mo_window->m_varhist IS INITIAL OR mo_debugger->is_history IS INITIAL.
           mo_debugger->mo_window->hnd_toolbar( fcode = 'LOADVARS' ).
           RETURN.
         ENDIF.
-        m_refresh = abap_true.
         mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
         mo_debugger->mo_tree_local->display( i_force = abap_true ).
+        mo_debugger->mo_tree_imp->display( ).
+        mo_debugger->mo_tree_exp->display( ).
         mo_debugger->mo_window->raise_navigated( ).
         RETURN.
 
       WHEN 'INITIALS'.
         mo_debugger->m_hide = mo_debugger->m_hide BIT-XOR c_mask.
-        m_clear = abap_true.
 
       WHEN 'LOCALS'.
         m_locals = m_locals BIT-XOR c_mask.
-        m_refresh = abap_true.
 
       WHEN 'GLOBALS'.
         m_globals = m_globals BIT-XOR c_mask.
-        m_refresh = abap_true.
 
       WHEN 'SYST'.
         m_syst = m_syst BIT-XOR c_mask.
-        m_refresh = abap_true.
 
       WHEN 'CLASS_DATA'.
         m_class_data = m_class_data BIT-XOR c_mask.
@@ -1206,13 +1199,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         RETURN.
     ENDCASE.
 
-    m_refresh = abap_true.
     mo_debugger->mo_tree_local->clear( ).
     mo_debugger->mo_tree_exp->clear( ).
     mo_debugger->mo_tree_imp->clear( ).
 
     mo_debugger->m_update = abap_true.
-    mo_debugger->mo_tree_local->display( ).
 
     CLEAR mo_debugger->mo_window->m_debug_button.
     IF mo_debugger->m_hist_step = mo_debugger->m_step.
@@ -1220,11 +1211,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     ENDIF.
 
     IF mo_debugger->is_history = abap_true.
-      mo_debugger->run_script_hist( ).
-    ELSE.
-      mo_debugger->run_script( ).
-      mo_debugger->hndl_script_buttons( mo_debugger->mv_stack_changed ).
+      mo_debugger->goto_hist_step( mo_debugger->m_hist_step ).
+      RETURN.
     ENDIF.
+    mo_debugger->run_script( ).
+    mo_debugger->hndl_script_buttons( mo_debugger->mv_stack_changed ).
     mo_debugger->show_step( ).
 
   ENDMETHOD.
