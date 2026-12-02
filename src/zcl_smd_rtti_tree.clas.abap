@@ -1106,6 +1106,13 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         APPEND INITIAL LINE TO mo_debugger->mt_selected_var ASSIGNING FIELD-SYMBOL(<sel>).
         <sel>-name = <fullname>.
         <sel>-is_sel = abap_true.
+
+        "the picked variable becomes the criteria of the search strip, which
+        "is also the watchpoint of the live run - open the strip if needed
+        mo_debugger->mo_window->open_search( ).
+        IF mo_debugger->mo_window->mo_hist_search IS BOUND.
+          mo_debugger->mo_window->mo_hist_search->set_variable( CONV string( <fullname> ) ).
+        ENDIF.
       ENDIF.
 
       CASE <kind>.

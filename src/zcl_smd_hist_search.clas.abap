@@ -38,6 +38,10 @@ CLASS zcl_smd_hist_search DEFINITION
       FOR EVENT double_click OF cl_gui_alv_grid
       IMPORTING
         e_row .
+    "double-click in a variable tree feeds the criteria from there
+    METHODS set_variable
+      IMPORTING
+        i_name TYPE string .
 
   PROTECTED SECTION.
   PRIVATE SECTION.
@@ -59,13 +63,30 @@ CLASS zcl_smd_hist_search DEFINITION
     DATA ms_layout TYPE lvc_s_layo .
     DATA mt_hits TYPE zcl_smd_debugger_base=>tt_hist_hits .
     DATA m_hits_title TYPE string .
+
+    "what the narrow hit list shows - the raw hit has the variable and the
+    "leaf path in separate fields, which says nothing on its own
+    TYPES: BEGIN OF t_hit_disp,
+             step  TYPE i,
+             what  TYPE c LENGTH 60,
+             value TYPE c LENGTH 60,
+           END OF t_hit_disp.
+    DATA mt_hits_disp TYPE STANDARD TABLE OF t_hit_disp WITH EMPTY KEY .
     "position in mt_hits the window currently stands on
     DATA m_hit TYPE i .
 
     METHODS do_search .
+    METHODS show_steps .
+    METHODS show_history .
     METHODS show_hit
       IMPORTING
         i_index TYPE i .
+    "LT_ITEMS + [1]-POSNR -> LT_ITEMS[1]-POSNR, LS_HEAD + STATUS -> LS_HEAD-STATUS
+    METHODS hit_text
+      IMPORTING
+        is_hit         TYPE zcl_smd_debugger_base=>t_hist_hit
+      RETURNING
+        VALUE(r_text)  TYPE string .
     METHODS set_status
       IMPORTING
         i_text TYPE lvc_title .
@@ -120,6 +141,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     DATA(lt_hits_fcat) = VALUE lvc_t_fcat(
       ( fieldname = 'STEP'  coltext = 'Step'  outputlen = 6 )
+      ( fieldname = 'WHAT'  coltext = 'Field' outputlen = 26 )
       ( fieldname = 'VALUE' coltext = 'Value' outputlen = 20 ) ).
 
     "narrow column - the standard ALV toolbar would only be in the way,
@@ -135,7 +157,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       EXPORTING
         is_layout       = ls_hits_layout
       CHANGING
-        it_outtab       = mt_hits
+        it_outtab       = mt_hits_disp
         it_fieldcatalog = lt_hits_fcat.
 
     cl_gui_cfw=>flush( ).
@@ -155,7 +177,12 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
        quickinfo = 'Next hit' )
      ( butn_type = 3 )
      ( function  = 'HIT_LIST' butn_type = 0 icon = icon_list
-       quickinfo = 'All hits as a table' ) ).
+       quickinfo = 'All hits as a table' )
+     ( butn_type = 3 )
+     ( function  = 'STEPS' butn_type = 0 icon = icon_next_step text = 'Steps'
+       quickinfo = 'Recorded steps as a table' )
+     ( function  = 'HISTORY' butn_type = 0 icon = icon_history text = 'History'
+       quickinfo = 'Recorded variable changes as a table' ) ).
 
   ENDMETHOD.
 
@@ -175,6 +202,10 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
                                         it_tab    = mt_hits
                                         io_window = mo_debugger->mo_window ).
         ENDIF.
+      WHEN 'STEPS'.
+        show_steps( ).
+      WHEN 'HISTORY'.
+        show_history( ).
     ENDCASE.
 
   ENDMETHOD.
@@ -200,7 +231,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     ENDIF.
     ss_crit = ls_crit.
 
-    CLEAR: mt_hits, m_hit, m_hits_title.
+    CLEAR: mt_hits, mt_hits_disp, m_hit, m_hits_title.
 
     IF mo_debugger->mt_vars_hist IS INITIAL.
       zcl_smd_common=>refresh( mo_hits_alv ).
@@ -218,6 +249,18 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
                                         i_operator = lv_op
                                         i_value    = lv_value ).
 
+    "the same criteria become the watchpoint of the live run
+    mo_debugger->arm_live_search( i_variable = lv_var
+                                  i_field    = lv_field
+                                  i_operator = lv_op
+                                  i_value    = lv_value ).
+
+    LOOP AT mt_hits INTO DATA(ls_hit).
+      APPEND VALUE #( step  = ls_hit-step
+                      what  = hit_text( ls_hit )
+                      value = ls_hit-value ) TO mt_hits_disp.
+    ENDLOOP.
+
     zcl_smd_common=>refresh( mo_hits_alv ).
 
     IF mt_hits IS INITIAL.
@@ -228,6 +271,56 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     m_hits_title = |History search { lv_var } { lv_field } { lv_op } { lv_value } ({ lines( mt_hits ) })|.
 
     show_hit( 1 ).
+
+  ENDMETHOD.
+
+
+  METHOD show_steps.
+
+    zcl_smd_appl=>open_int_table( i_name    = 'Steps'
+                                  it_tab    = mo_debugger->mt_steps
+                                  io_window = mo_debugger->mo_window ).
+
+  ENDMETHOD.
+
+
+  METHOD show_history.
+
+    "moved here from the main toolbar: one row per recorded variable change,
+    "tables and structures are only marked as such
+    DATA lt_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.
+    FIELD-SYMBOLS <any> TYPE any.
+
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_vars).
+      APPEND INITIAL LINE TO lt_hist ASSIGNING FIELD-SYMBOL(<hist>).
+      MOVE-CORRESPONDING ls_vars TO <hist>.
+
+      READ TABLE mo_debugger->mt_steps INTO DATA(ls_step) WITH KEY step = ls_vars-step.
+      IF sy-subrc = 0.
+        <hist>-line = ls_step-line.
+      ENDIF.
+
+      IF ls_vars-ref IS BOUND.
+        DATA(o_descr) = cl_abap_typedescr=>describe_by_data_ref( ls_vars-ref ).
+
+        IF o_descr->type_kind = cl_abap_typedescr=>typekind_table.
+          <hist>-value = 'Table'.
+        ELSEIF o_descr->type_kind = cl_abap_typedescr=>typekind_struct1. "structure
+          <hist>-value = 'Structure'.
+        ELSEIF o_descr->type_kind = cl_abap_typedescr=>typekind_struct2. "deep structure
+          <hist>-value = 'Deep Structure'.
+        ELSE.
+          ASSIGN ls_vars-ref->* TO <any>.
+          IF sy-subrc = 0.
+            <hist>-value = <any>.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+    ENDLOOP.
+
+    zcl_smd_appl=>open_int_table( i_name    = |mt_vars_hist - History({ lines( lt_hist ) })|
+                                  it_tab    = lt_hist
+                                  io_window = mo_debugger->mo_window ).
 
   ENDMETHOD.
 
@@ -252,13 +345,43 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
     ENDIF.
 
-    DATA(lv_what) = ls_hit-variable.
-    IF ls_hit-field IS NOT INITIAL.
-      lv_what = |{ lv_what }-{ ls_hit-field }|.
+    set_status( CONV lvc_title( |Hit { m_hit } of { lines( mt_hits ) } - step { ls_hit-step }, | &&
+                                |{ hit_text( ls_hit ) } = { ls_hit-value }| ) ).
+
+  ENDMETHOD.
+
+
+  METHOD hit_text.
+
+    r_text = is_hit-variable.
+    IF is_hit-field IS INITIAL.
+      RETURN.
     ENDIF.
 
-    set_status( CONV lvc_title( |Hit { m_hit } of { lines( mt_hits ) } - | &&
-                                |step { ls_hit-step }, { lv_what } = { ls_hit-value }| ) ).
+    "a leaf path of a table already starts with its row - LT_ITEMS + [1]-POSNR
+    "reads as LT_ITEMS[1]-POSNR; a structure field needs the separator
+    IF is_hit-field(1) = '['.
+      r_text = |{ r_text }{ is_hit-field }|.
+    ELSE.
+      r_text = |{ r_text }-{ is_hit-field }|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD set_variable.
+
+    READ TABLE mt_crit INDEX 1 ASSIGNING FIELD-SYMBOL(<crit>).
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    <crit>-variable = i_name.
+    CLEAR <crit>-field.
+    ss_crit = <crit>.
+
+    zcl_smd_common=>refresh( mo_alv ).
+    set_status( CONV lvc_title( |{ i_name } - press Search| ) ).
 
   ENDMETHOD.
 

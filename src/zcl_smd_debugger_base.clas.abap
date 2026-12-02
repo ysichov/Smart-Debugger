@@ -27,6 +27,15 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
            END OF t_hist_hit,
            tt_hist_hits TYPE STANDARD TABLE OF t_hist_hit WITH EMPTY KEY,
 
+           "criteria of the history search; when they are armed the search
+           "doubles as a conditional watchpoint for the live run
+           BEGIN OF t_hist_crit,
+             variable TYPE string,
+             field    TYPE string,
+             op       TYPE string,
+             value    TYPE string,
+           END OF t_hist_crit,
+
            BEGIN OF t_hist_leaf,
              path   TYPE string, "e.g. NETWR, [5]-NETWR, ITEMS[2]-QTY, [3]
              value  TYPE string,
@@ -136,7 +145,15 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       "there - not only the value that was searched for. Returns blank when
       "there is no such step in the recording.
       goto_hist_step IMPORTING i_step        TYPE i
-                     RETURNING VALUE(r_done) TYPE xfeld.
+                     RETURNING VALUE(r_done) TYPE xfeld,
+      "Arm the search criteria as a watchpoint: from now on the live run
+      "stops at the step where a recorded value matches them. Same syntax
+      "as search_hist, CHG = stop on every change of the variable.
+      arm_live_search IMPORTING i_variable TYPE string
+                                i_field    TYPE string OPTIONAL
+                                i_operator TYPE string DEFAULT 'CHG'
+                                i_value    TYPE string OPTIONAL,
+      disarm_live_search.
 
   PRIVATE SECTION.
 
@@ -152,7 +169,15 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       hist_text_matches IMPORTING i_text         TYPE string
                                   i_pattern      TYPE string
                                   i_is_field     TYPE xfeld OPTIONAL
+                        RETURNING VALUE(r_match) TYPE xfeld,
+
+      "evaluates the armed search criteria against a value that was just
+      "recorded - this is what turns the search into a watchpoint
+      live_srch_matches IMPORTING is_state       TYPE zcl_smd_appl=>var_table
                         RETURNING VALUE(r_match) TYPE xfeld.
+
+    DATA: ms_live_srch   TYPE t_hist_crit,
+          m_live_srch_on TYPE xfeld.
 
     CONSTANTS: BEGIN OF c_kind,
                  struct LIKE cl_abap_typedescr=>kind_struct VALUE cl_abap_typedescr=>kind_struct,
@@ -2336,9 +2361,20 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                              CHANGING  cs_hist = hist_entry ).
           ENDIF.
           INSERT hist_entry INTO mt_vars_hist INDEX 1.
-          READ TABLE mt_selected_var WITH KEY name = <state>-name TRANSPORTING NO FIELDS.
-          IF sy-subrc = 0.
-            m_is_find = abap_true.
+
+          "stop condition of the live run: with armed search criteria the
+          "search itself is the watchpoint - it stops only when the value
+          "just written matches them; otherwise the old behaviour applies
+          "and any change of a selected variable stops the run
+          IF m_live_srch_on = abap_true.
+            IF live_srch_matches( <state> ) = abap_true.
+              m_is_find = abap_true.
+            ENDIF.
+          ELSE.
+            READ TABLE mt_selected_var WITH KEY name = <state>-name TRANSPORTING NO FIELDS.
+            IF sy-subrc = 0.
+              m_is_find = abap_true.
+            ENDIF.
           ENDIF.
         ENDIF.
 
@@ -2586,6 +2622,82 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDTRY.
 
   ENDMETHOD.
+
+  METHOD arm_live_search.
+
+    ms_live_srch-variable = to_upper( condense( i_variable ) ).
+    ms_live_srch-field    = to_upper( condense( i_field ) ).
+    ms_live_srch-op       = to_upper( condense( i_operator ) ).
+    ms_live_srch-value    = condense( i_value ).
+
+    IF ms_live_srch-variable IS INITIAL.
+      ms_live_srch-variable = `*`.
+    ENDIF.
+    CASE ms_live_srch-op.
+      WHEN ``.           ms_live_srch-op = `CHG`.
+      WHEN `=` OR `==`.  ms_live_srch-op = `EQ`.
+      WHEN `<>` OR `!=`. ms_live_srch-op = `NE`.
+      WHEN `<`.          ms_live_srch-op = `LT`.
+      WHEN `<=`.         ms_live_srch-op = `LE`.
+      WHEN `>`.          ms_live_srch-op = `GT`.
+      WHEN `>=`.         ms_live_srch-op = `GE`.
+    ENDCASE.
+
+    m_live_srch_on = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD disarm_live_search.
+
+    CLEAR: ms_live_srch, m_live_srch_on.
+
+  ENDMETHOD.
+
+
+  METHOD live_srch_matches.
+
+    DATA lt_leaves TYPE tt_hist_leaves.
+
+    IF is_state-ref IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    IF hist_text_matches( i_text = CONV string( is_state-name ) i_pattern = ms_live_srch-variable ) IS INITIAL
+   AND hist_text_matches( i_text = is_state-path i_pattern = ms_live_srch-variable ) IS INITIAL
+   AND hist_text_matches( i_text = is_state-short i_pattern = ms_live_srch-variable ) IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        collect_hist_leaves( EXPORTING ir_data   = is_state-ref
+                                       i_path    = ``
+                             CHANGING  ct_leaves = lt_leaves ).
+      CATCH cx_root.
+        RETURN.
+    ENDTRY.
+
+    LOOP AT lt_leaves INTO DATA(ls_leaf).
+      IF ms_live_srch-field IS NOT INITIAL
+     AND hist_text_matches( i_text     = ls_leaf-path
+                            i_pattern  = ms_live_srch-field
+                            i_is_field = abap_true ) IS INITIAL.
+        CONTINUE.
+      ENDIF.
+
+      "save_hist only gets here when the value really changed, so CHG needs
+      "no further check
+      IF ms_live_srch-op = `CHG`
+      OR hist_leaf_matches( is_leaf    = ls_leaf
+                            i_operator = ms_live_srch-op
+                            i_value    = ms_live_srch-value ) = abap_true.
+        r_match = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
 
   METHOD goto_hist_step.
 

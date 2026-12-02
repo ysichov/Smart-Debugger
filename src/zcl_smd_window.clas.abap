@@ -183,6 +183,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
     METHODS: constructor IMPORTING i_debugger TYPE REF TO zcl_smd_debugger_base i_additional_name TYPE string OPTIONAL,
       raise_navigated,
       add_toolbar_buttons,
+      "show the history-search strip and the hit list, building them once
+      open_search,
       hnd_toolbar FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode,
       on_stack_double_click FOR EVENT double_click OF cl_salv_events_table IMPORTING row column,
       set_program IMPORTING i_program TYPE program,
@@ -388,6 +390,27 @@ CLASS zcl_smd_window IMPLEMENTATION.
     RAISE EVENT navigated.
   ENDMETHOD.
 
+
+  METHOD open_search.
+
+    CHECK m_search_open IS INITIAL.
+
+    "criteria strip on top, hit list left of the source
+    mo_splitter->set_row_height( id = 2 height = c_search_height ).
+    mo_splitter->set_row_height( id = 3 height = c_code_small ).
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_hits_width ).
+    mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_narrow ).
+
+    IF mo_hist_search IS NOT BOUND.
+      mo_hist_search = NEW zcl_smd_hist_search( io_debugger       = mo_debugger
+                                                io_container      = mo_search_container
+                                                io_hits_container = mo_hits_container ).
+    ENDIF.
+
+    m_search_open = abap_true.
+
+  ENDMETHOD.
+
   METHOD add_toolbar_buttons.
 
     DATA: button TYPE ttb_button,
@@ -417,8 +440,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'SMART' icon = CONV #( icon_wizard ) quickinfo = 'Calculations sequence' text = 'Calculations Flow' )
      ( function = 'COVERAGE' icon = CONV #( icon_wizard ) quickinfo = 'Coverage ' text = 'Coverage' )
      ( butn_type = 3  )
-     ( function = 'STEPS' icon = CONV #( icon_next_step ) quickinfo = 'Steps table' text = 'Steps' )
-     ( function = 'HISTORY' icon = CONV #( icon_history ) quickinfo = 'History table' text = 'History' )
      ( function = 'HISTSRCH' icon = CONV #( icon_search ) quickinfo = 'Search variables history: when was a value / field / table cell written' text = 'Search' )
      ( function = 'HISTHELP' icon = CONV #( icon_information ) quickinfo = 'How to search the variables history' text = '' )
      ( butn_type = 3  )
@@ -1036,7 +1057,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
   METHOD hnd_toolbar.
 
     CONSTANTS: c_mask TYPE x VALUE '01'.
-    FIELD-SYMBOLS: <any> TYPE any.
     m_debug_button = fcode.
     READ TABLE mt_stack INDEX 1 INTO DATA(stack).
     "snapshot step counter / stack at command start so the debugger can tell
@@ -1119,6 +1139,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
       WHEN 'CLEARVAR'.
         CLEAR: mo_debugger->mt_selected_var.
+        mo_debugger->disarm_live_search( ). "the search stops being a watchpoint
 
         DATA(nodes) = mo_debugger->mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
         LOOP AT nodes INTO DATA(node).
@@ -1134,10 +1155,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
         url = 'https://github.com/ysichov/Smart-Debugger'.
         CALL FUNCTION 'CALL_BROWSER' EXPORTING url = url.
 
-
-      WHEN 'STEPS'.
-
-        zcl_smd_appl=>open_int_table( i_name = 'Steps' it_tab = mo_debugger->mt_steps io_window = mo_debugger->mo_window ).
 
       WHEN 'HISTHELP'.
         "built-in help page for the variables history search
@@ -1195,17 +1212,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
         "own - so the criteria live in a strip right under the toolbar,
         "built once and then only shown/hidden
         IF m_search_open IS INITIAL.
-          "criteria strip on top, hit list left of the source
-          mo_splitter->set_row_height( id = 2 height = c_search_height ).
-          mo_splitter->set_row_height( id = 3 height = c_code_small ).
-          mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_hits_width ).
-          mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_narrow ).
-          IF mo_hist_search IS NOT BOUND.
-            mo_hist_search = NEW zcl_smd_hist_search( io_debugger       = mo_debugger
-                                                      io_container      = mo_search_container
-                                                      io_hits_container = mo_hits_container ).
-          ENDIF.
-          m_search_open = abap_true.
+          open_search( ).
         ELSE.
           mo_splitter->set_row_height( id = 2 height = 0 ).
           mo_splitter->set_row_height( id = 3 height = c_code_height ).
@@ -1214,36 +1221,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
           CLEAR m_search_open.
         ENDIF.
         RETURN.
-
-      WHEN 'HISTORY'.
-        DATA: vars_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.
-        LOOP AT  mo_debugger->mt_vars_hist INTO DATA(vars).
-          APPEND INITIAL LINE TO vars_hist ASSIGNING FIELD-SYMBOL(<hist>).
-          MOVE-CORRESPONDING vars TO <hist>.
-          READ TABLE mo_debugger->mt_steps INTO DATA(step_info)
-            WITH KEY step = vars-step.
-          IF sy-subrc = 0.
-            <hist>-line = step_info-line.
-          ENDIF.
-
-          IF vars-ref IS BOUND.
-            DATA(o_descr) = cl_abap_typedescr=>describe_by_data_ref( vars-ref ).
-
-            IF o_descr->type_kind = cl_abap_typedescr=>typekind_table.
-              <hist>-value = 'Table'.
-            ELSEIF o_descr->type_kind = cl_abap_typedescr=>typekind_struct1."structure
-              <hist>-value = 'Structure'.
-            ELSEIF o_descr->type_kind = cl_abap_typedescr=>typekind_struct2."deep structure
-              <hist>-value = 'Deep Structure'.
-            ELSE.
-              ASSIGN vars-ref->* TO <any>.
-              IF sy-subrc = 0.
-                <hist>-value = <any>.
-              ENDIF.
-            ENDIF.
-          ENDIF.
-        ENDLOOP.
-        zcl_smd_appl=>open_int_table( i_name = |mt_vars_hist - History({ lines( vars_hist ) })| it_tab = vars_hist io_window = mo_debugger->mo_window ).
 
     ENDCASE.
 
