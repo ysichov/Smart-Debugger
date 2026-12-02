@@ -403,6 +403,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     LOOP AT nodes INTO DATA(node).
       node-node->set_row_style( if_salv_c_tree_style=>default ).
     ENDLOOP.
+    mo_debugger->mo_tree_local->m_dirty = abap_true. "repainted
 
     mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
     mo_debugger->mo_tree_local->display( ).

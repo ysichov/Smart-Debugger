@@ -78,6 +78,9 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mt_live_hits      TYPE tt_hist_hits,
           "variables that caused the current stop - painted in the tree
           mt_stop_cause     TYPE string_table,
+          "class attributes already read for this block; the CLASS-DATA
+          "toggle clears it so they are read again
+          mv_class_read     TYPE xfeld,
           mt_state          TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mv_recurse        TYPE i,
           mt_classes_types  TYPE TABLE OF zcl_smd_appl=>t_classes_types,
@@ -1242,6 +1245,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                  mt_ret_exp.
 
           mv_stack_changed = abap_true.
+          CLEAR mv_class_read. "another block - its class attributes again
 
           DATA: step TYPE i.
           step = m_step - 1.
@@ -1309,8 +1313,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             OTHERS       = 2.
       ENDIF.
 
-      IF mv_stack_changed = abap_true.
-        IF mo_tree_local->m_locals IS NOT INITIAL.
+      "The variable lists of a block used to be determined on a stack change
+      "only. Switching Locals/Globals on later, or just stepping without them
+      "ever having been collected, then left the tree empty for good - there
+      "is no second stack change in the same block. So they are also
+      "determined whenever they are still missing; mt_locals_set /
+      "mt_globals_set make the repeated entry cheap.
+      IF mv_stack_changed = abap_true OR mt_locals IS INITIAL OR mt_globals IS INITIAL.
+        IF mo_tree_local->m_locals IS NOT INITIAL
+       AND ( mv_stack_changed = abap_true OR mt_locals IS INITIAL ).
           READ TABLE mo_window->mt_locals_set WITH KEY program = ms_stack-program
                                                        eventname = ms_stack-eventname
                                                        eventtype = ms_stack-eventtype
@@ -1398,7 +1409,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
-        IF ( mo_tree_local->m_globals IS NOT INITIAL OR  mo_tree_local->m_ldb IS NOT INITIAL ) AND ms_stack_prev-program <> ms_stack-program.
+        IF ( mo_tree_local->m_globals IS NOT INITIAL OR  mo_tree_local->m_ldb IS NOT INITIAL )
+       AND ( ms_stack_prev-program <> ms_stack-program OR mt_globals IS INITIAL ).
 
           READ TABLE mo_window->mt_globals_set WITH KEY program = ms_stack-program INTO DATA(global_set).
 
@@ -1423,8 +1435,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
-        IF mo_tree_local->m_class_data IS NOT INITIAL.
+        "re-reading the class attributes is expensive, so it happens on a
+        "stack change and once after CLASS-DATA was switched on - the toggle
+        "clears mv_class_read
+        IF mo_tree_local->m_class_data IS NOT INITIAL
+       AND ( mv_stack_changed = abap_true OR mv_class_read IS INITIAL ).
           read_class_globals( ).
+          mv_class_read = abap_true.
         ENDIF.
 
       ENDIF.
@@ -1717,12 +1734,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       READ TABLE mt_stop_cause TRANSPORTING NO FIELDS WITH KEY table_line = name.
       IF sy-subrc = 0.
         node-node->set_row_style( if_salv_c_tree_style=>emphasized_negative ).
+        mo_tree_local->m_dirty = abap_true. "repainted - display( ) must run
         CONTINUE.
       ENDIF.
 
       READ TABLE mt_selected_var WITH KEY name = name TRANSPORTING NO FIELDS.
       IF sy-subrc = 0.
         node-node->set_row_style( if_salv_c_tree_style=>emphasized_b ).
+        mo_tree_local->m_dirty = abap_true.
       ENDIF.
     ENDLOOP.
 

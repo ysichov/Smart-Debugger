@@ -22,6 +22,10 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC. " INHERITING FROM
           WITH NON-UNIQUE DEFAULT KEY.
 
     DATA: main_node_key   TYPE salv_de_node_key,
+          "something was added, replaced, removed or repainted since the last
+          "display( ). Without it the whole tree was re-sent to the frontend
+          "on every step, even when no variable had changed.
+          m_dirty         TYPE xfeld,
           m_refresh       TYPE xfeld,
           m_leaf          TYPE string,
           "m_hide          TYPE x,
@@ -64,7 +68,10 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC. " INHERITING FROM
       RETURNING VALUE(e_root_key) TYPE salv_de_node_key.
 
     METHODS delete_node IMPORTING i_key TYPE salv_de_node_key.
-    METHODS display IMPORTING io_debugger TYPE REF TO zcl_smd_debugger_base OPTIONAL.
+    "i_force: re-send the tree even when nothing changed - for the Refresh
+    "button, where the user expects to see something happen
+    METHODS display IMPORTING io_debugger TYPE REF TO zcl_smd_debugger_base OPTIONAL
+                              i_force     TYPE xfeld OPTIONAL.
 
     METHODS traverse
       IMPORTING
@@ -251,6 +258,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD clear.
 
+    m_dirty = abap_true.
     m_tree->get_nodes( )->delete_all( ).
 
     CLEAR: m_globals_key,
@@ -394,6 +402,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       ENDIF.
 
       TRY.
+          m_dirty = abap_true. "a node is added - the tree has to be re-sent
           e_root_key = m_tree->get_nodes( )->add_node(
                  related_node   = key
                  relationship   = rel
@@ -407,6 +416,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
           "node directly under the parent instead of dumping the whole debug session
           rel = i_rel.
           TRY.
+              m_dirty = abap_true. "a node is added - the tree has to be re-sent
               e_root_key = m_tree->get_nodes( )->add_node(
                      related_node   = i_parent_key
                      relationship   = rel
@@ -656,6 +666,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     ENDIF.
 
     TRY.
+        m_dirty = abap_true. "a node is added - the tree has to be re-sent
         e_root_key = m_tree->get_nodes( )->add_node(
          related_node   = key
          relationship   = rel
@@ -668,6 +679,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         "stale sibling/parent key (tree rebuilt too fast between steps) - retry
         "as a fresh node directly under the parent instead of dumping the session
         TRY.
+            m_dirty = abap_true. "a node is added - the tree has to be re-sent
             e_root_key = m_tree->get_nodes( )->add_node(
              related_node   = i_parent_key
              relationship   = i_rel
@@ -808,6 +820,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       tree-fullname = is_var-name.
 
       TRY.
+          m_dirty = abap_true. "a node is added - the tree has to be re-sent
           e_root_key =
             m_tree->get_nodes( )->add_node(
               related_node   = key
@@ -822,6 +835,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
           "stale sibling/parent key (tree rebuilt too fast between steps) - retry
           "as a fresh node directly under the parent instead of dumping the session
           TRY.
+              m_dirty = abap_true. "a node is added - the tree has to be re-sent
               e_root_key =
                 m_tree->get_nodes( )->add_node(
                   related_node   = i_parent_key
@@ -862,6 +876,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD add_node.
     TRY.
+        m_dirty = abap_true. "a node is added - the tree has to be re-sent
         main_node_key =
               m_tree->get_nodes( )->add_node(
                 related_node   = ''
@@ -922,6 +937,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       READ TABLE mt_vars WITH KEY path = is_var-parent INTO DATA(var).
 
       TRY.
+          m_dirty = abap_true. "a node is added - the tree has to be re-sent
           node_key =
             m_tree->get_nodes( )->add_node(
               related_node   = var-key
@@ -990,6 +1006,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
   METHOD purge_node.
 
     CHECK io_node IS NOT INITIAL.
+    m_dirty = abap_true. "a node disappears - the tree has to be re-sent
     TRY.
         DATA(subtree) = io_node->get_subtree( ).
         LOOP AT subtree INTO DATA(sub).
@@ -1009,25 +1026,31 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD display.
 
+    "nothing was added, replaced, removed or repainted since the last call:
+    "the control already shows the current state. Re-sending the whole tree
+    "to the frontend on every step was the bulk of the per-step cost.
+    IF m_dirty IS INITIAL AND i_force IS INITIAL.
+      RETURN.
+    ENDIF.
+
     DATA(o_columns) = m_tree->get_columns( ).
     o_columns->get_column( 'KIND' )->set_visible( abap_false ).
 
-    DATA(o_nodes) = m_tree->get_nodes( ).
-    DATA(nodes) =  o_nodes->get_all_nodes( ).
-
-
-    DATA sub TYPE salv_t_nodes.
+    "expand the first level. The expanded state of a node survives display( ),
+    "so asking for the parent is enough - the former version walked every
+    "node and called get_subtree( ) on each, searching a growing table.
+    DATA(nodes) = m_tree->get_nodes( )->get_all_nodes( ).
     LOOP AT nodes INTO DATA(node).
-      READ TABLE sub WITH KEY node = node-node TRANSPORTING NO FIELDS. "expanding only first level nodes.
-      IF sy-subrc NE 0.
-        TRY.
+      TRY.
+          IF node-node->get_parent( ) IS INITIAL.
             node-node->expand( ).
-            sub = node-node->get_subtree( ).
-          CATCH cx_root.
-        ENDTRY.
-      ENDIF.
+          ENDIF.
+        CATCH cx_root.
+      ENDTRY.
     ENDLOOP.
+
     m_tree->display( ).
+    CLEAR m_dirty.
 
   ENDMETHOD.
 
@@ -1045,7 +1068,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         ENDIF.
         m_refresh = abap_true.
         mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
-        mo_debugger->mo_tree_local->display( ).
+        mo_debugger->mo_tree_local->display( i_force = abap_true ).
         mo_debugger->mo_window->raise_navigated( ). "refresh open table popups too
         RETURN.
 
@@ -1064,6 +1087,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         m_refresh = abap_true.
       WHEN 'CLASS_DATA'."Show/hide CLASS-DATA variables (globals)
         m_class_data = m_class_data BIT-XOR c_mask.
+        CLEAR mo_debugger->mv_class_read. "switched on later - read them now
 
       WHEN 'LDB'."Show/hide LDB variables (globals)
         m_ldb = m_ldb BIT-XOR c_mask.
@@ -1115,6 +1139,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     ASSIGN COMPONENT 'PATH' OF STRUCTURE <row> TO FIELD-SYMBOL(<path>).
 
     IF <fullname> IS NOT INITIAL.
+      m_dirty = abap_true. "the row style changes - it has to be repainted
       READ TABLE mo_debugger->mt_selected_var WITH KEY name =  <fullname> TRANSPORTING NO FIELDS.
       IF sy-subrc = 0.
         DELETE mo_debugger->mt_selected_var WHERE name = <fullname>.
