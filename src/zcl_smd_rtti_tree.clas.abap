@@ -1025,6 +1025,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     CASE e_salv_function.
 
       WHEN 'REFRESH'."
+        IF mo_debugger->mo_window->m_varhist IS INITIAL.
+          "First refresh loads the current values and enables subsequent recording.
+          mo_debugger->mo_window->hnd_toolbar( fcode = 'LOADVARS' ).
+          RETURN.
+        ENDIF.
         m_refresh = abap_true.
         mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
         mo_debugger->mo_tree_local->display( ).
