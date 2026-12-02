@@ -2743,14 +2743,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         r_match = abap_true. "the caller only asks for changed values
 
       WHEN `BT` OR `NB`.
-        DATA(lv_in) = boolc( hist_leaf_matches( is_leaf    = is_leaf
-                                                i_operator = `GE`
-                                                i_value    = is_crit-value ) = abap_true
-                         AND hist_leaf_matches( is_leaf    = is_leaf
-                                                i_operator = `LE`
-                                                i_value    = is_crit-high ) = abap_true ).
+        "xsdbool, not boolc: boolc returns a STRING, and a blank string is
+        "not INITIAL - the NB branch below would never have matched
+        DATA(lv_in) = xsdbool( hist_leaf_matches( is_leaf    = is_leaf
+                                                  i_operator = `GE`
+                                                  i_value    = is_crit-value ) = abap_true
+                           AND hist_leaf_matches( is_leaf    = is_leaf
+                                                  i_operator = `LE`
+                                                  i_value    = is_crit-high ) = abap_true ).
         r_match = COND #( WHEN is_crit-op = `BT` THEN lv_in
-                          ELSE boolc( lv_in IS INITIAL ) ).
+                          ELSE xsdbool( lv_in IS INITIAL ) ).
 
       WHEN OTHERS.
         r_match = hist_leaf_matches( is_leaf    = is_leaf
