@@ -274,8 +274,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       ( function = 'LDB' icon = CONV #( icon_biw_report_view ) text = 'LDB' quickinfo = 'Show/hide logical database variables' ) ).
     mo_toolbar->add_button_group( lt_buttons ).
 
-    DATA(lt_events) = VALUE cntl_simple_events(
-      ( eventid = cl_gui_toolbar=>m_id_function_selected appl_event = space ) ).
+    DATA: lt_events TYPE cntl_simple_events,
+          ls_event  LIKE LINE OF lt_events.
+    ls_event-eventid = cl_gui_toolbar=>m_id_function_selected.
+    ls_event-appl_event = space.
+    APPEND ls_event TO lt_events.
     mo_toolbar->set_registered_events( events = lt_events ).
     SET HANDLER hndl_user_command FOR mo_toolbar.
 
