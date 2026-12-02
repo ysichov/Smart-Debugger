@@ -240,7 +240,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     mv_ai_provider = ls_ai_config-provider.
     mv_ai_model    = ls_ai_config-model.
     mv_ai_apikey   = ls_ai_config-apikey.
-    m_history = m_varhist = m_zcode = '01'.
+    m_history = m_zcode = '01'.
+    CLEAR m_varhist. "Variable recording is explicitly enabled in Settings.
     m_hist_depth = 9.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer beta v. 0.9' i_width = 1400 i_hight = 400 ).
@@ -439,6 +440,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     "the script breakpoints - live in the settings popup, not here
     button  = VALUE #(
      ( function = 'SETTINGS' icon = CONV #( icon_tools ) quickinfo = 'Recording and engine settings' text = 'Settings' )
+     ( function = 'LOADVARS' icon = CONV #( icon_refresh ) quickinfo = 'Read variables at the current stop; enable continuous recording in Settings' text = 'Load variables' )
      ( function = 'AI' icon = CONV #( icon_wizard ) quickinfo = 'AI debugger agent' text = 'AI' )
      ( function = 'AI_LOG' icon = CONV #( icon_list ) quickinfo = 'AI call/action log' text = 'AI Log' )
      ( butn_type = 3  )
@@ -1083,6 +1085,25 @@ CLASS zcl_smd_window IMPLEMENTATION.
       mo_debugger->m_action_start_stack = stack-stacklevel.
     ENDIF.
     CASE fcode.
+
+      WHEN 'LOADVARS'.
+        DATA(lv_varhist) = m_varhist.
+        DATA(lt_stack) = mt_stack.
+        m_varhist = '01'.
+        "Force discovery of locals and globals even at the same stop.
+        CLEAR mt_stack.
+        CLEAR mo_debugger->mo_tree_local->m_prg_info.
+        TRY.
+            mo_debugger->run_script( ).
+            mo_debugger->show_step( ).
+          CATCH cx_root INTO DATA(lx_variables).
+            DATA(lv_error) = lx_variables->get_text( ).
+            MESSAGE lv_error TYPE 'I' DISPLAY LIKE 'E'.
+        ENDTRY.
+        m_varhist = lv_varhist.
+        mt_stack = lt_stack.
+        CLEAR m_debug_button.
+        RETURN.
 
 *      WHEN 'AI'.
 *
