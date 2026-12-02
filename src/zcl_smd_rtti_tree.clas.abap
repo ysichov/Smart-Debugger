@@ -344,11 +344,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     DATA(lt_children) = VALUE lvc_t_nkey( ).
     CALL METHOD m_tree->get_subtree
       EXPORTING
-        i_node_key   = i_key
+        i_node_key       = i_key
       IMPORTING
-        et_subtree   = lt_children
+        et_subtree_nodes = lt_children
       EXCEPTIONS
-        OTHERS       = 1.
+        OTHERS           = 1.
 
     IF sy-subrc = 0.
       LOOP AT lt_children INTO DATA(lv_child).
@@ -399,10 +399,12 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     DATA(lv_key) = find_var_node( i_name ).
     CHECK lv_key IS NOT INITIAL.
 
+    "LVC_S_LACN, not LVC_S_LAYN: change_node needs the update flags that say
+    "which attributes of the layout are to be applied
     CALL METHOD m_tree->change_node
       EXPORTING
         i_node_key     = lv_key
-        is_node_layout = VALUE lvc_s_layn( style = i_style )
+        is_node_layout = VALUE lvc_s_lacn( style = i_style u_style = abap_true )
       EXCEPTIONS
         OTHERS         = 1.
 
@@ -419,7 +421,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       CALL METHOD m_tree->change_node
         EXPORTING
           i_node_key     = var-key
-          is_node_layout = VALUE lvc_s_layn( style = cl_gui_column_tree=>style_default )
+          is_node_layout = VALUE lvc_s_lacn( style   = cl_gui_column_tree=>style_default
+                                             u_style = abap_true )
         EXCEPTIONS
           OTHERS         = 1.
     ENDLOOP.
