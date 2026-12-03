@@ -616,14 +616,16 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
                                 i_rel    = map_rel( rel )
                                 is_row   = tree
                                 i_text   = text
-                                i_icon   = icon ).
+                                i_icon   = icon
+                                i_folder = abap_true ).
       IF e_root_key IS INITIAL.
         "Retry without the optional class branch.
         e_root_key = insert_node( i_parent = i_parent_key
                                   i_rel    = map_rel( i_rel )
                                   is_row   = tree
                                   i_text   = text
-                                  i_icon   = icon ).
+                                  i_icon   = icon
+                                  i_folder = abap_true ).
         IF e_root_key IS INITIAL.
           RETURN.
         ENDIF.
@@ -749,7 +751,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
                               i_rel    = map_rel( rel )
                               is_row   = tree
                               i_text   = text
-                              i_icon   = icon ).
+                              i_icon   = icon
+                              i_folder = abap_true ).
     IF e_root_key IS INITIAL.
       RETURN.
     ENDIF.
@@ -830,7 +833,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
                                 i_rel    = map_rel( i_rel )
                                 is_row   = tree
                                 i_text   = text
-                                i_icon   = icon ).
+                                i_icon   = icon
+                                i_folder = abap_true ).
       IF e_root_key IS INITIAL.
         RETURN.
       ENDIF.
@@ -965,8 +969,9 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       key = i_parent_key.
     ENDIF.
 
-    READ TABLE mt_vars WITH KEY name = i_parent_calculated TRANSPORTING NO FIELDS.
-    IF sy-subrc NE 0 OR lv_node IS NOT INITIAL.
+    "The parent is normally present: that is where this table belongs.
+    "Only a missing parent prevents the caller from inserting this node.
+    IF key IS NOT INITIAL.
 
       e_root_key = insert_node( i_parent = key
                                 i_rel    = map_rel( i_rel )

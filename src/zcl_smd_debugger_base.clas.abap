@@ -3352,6 +3352,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         lr_new_struc = ir_up.
       ELSE.
         ASSIGN COMPONENT comp_descronent-name OF STRUCTURE <up> TO FIELD-SYMBOL(<new>).
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
         GET REFERENCE OF <new> INTO lr_new_struc.
       ENDIF.
 
@@ -3411,6 +3414,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                   i_instance     = i_instance
                   i_suffix       = suffix ).
       ENDIF.
+      CLEAR quick.
     ENDLOOP.
 
   ENDMETHOD.
