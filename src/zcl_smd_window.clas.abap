@@ -537,6 +537,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'DEPTH' icon = CONV #( icon_next_hierarchy_level ) quickinfo = 'History depth level' text = |Depth { m_hist_depth }| )
      ( function = 'VARS' text = 'Variables' quickinfo = 'Show or hide all variable areas' )
      ( function = 'VSTACK' text = 'Stack' quickinfo = 'Show or hide the call stack' )
+     ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
+       THEN VALUE #( function = 'LIVEDBG' icon = icon_workflow_process text = 'Debug History' ) ) )
      ( butn_type = 3  )
      ( function = 'HISTSRCH' icon = CONV #( icon_search ) quickinfo = 'Search variables history: when was a value / field / table cell written' text = 'Search' )
      ( function = 'HISTHELP' icon = CONV #( icon_information ) quickinfo = 'How to search the variables history' text = '' )

@@ -14,6 +14,9 @@ CLASS zcl_smd_mermaid DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUB
           mv_detail       TYPE abap_bool,
           mv_detail_include TYPE program,
           mv_detail_line TYPE i,
+          mv_detail_depth TYPE i VALUE 2,
+          mv_detail_logic TYPE abap_bool,
+          mv_replay_started TYPE abap_bool,
           mt_live_names   TYPE string_table,
           mt_steps        TYPE zcl_smd_appl=>tt_steps.
 
@@ -69,7 +72,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         ELSE.
           lv_loc = |{ ls-program }:{ ls-eventname }|.
         ENDIF.
-        text = |Live calls graph - step { mo_debugger->m_step }, stack { ls-stacklevel }, { lv_loc }|.
+        text = |Debug History - step { mo_debugger->m_step }, stack { ls-stacklevel }, { lv_loc }|.
         lv_width = 1200.
         lv_hight = 600.
     ENDCASE.
@@ -404,8 +407,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     ENDLOOP.
 
     DATA(lv_source_json) = /ui2/cl_json=>serialize( data = mv_live_source ).
+    DATA(lv_initial) = COND string( WHEN mv_replay_started = abap_true THEN '1' ELSE '0' ).
+    mv_replay_started = abap_true.
     DATA(lv_script) = '<input id="smd-step" type="range" min="0" max="'
-      && |{ lines( mo_debugger->mt_steps ) }| && '" value="0"'
+      && |{ lines( mo_debugger->mt_steps ) }| && '" value="'
+      && |{ lines( mo_debugger->mt_steps ) }| && '"'
       && ' style="position:fixed;top:8px;right:200px;width:300px;z-index:9999" title="Recorded step">'
       && '<span id="smd-position" style="position:fixed;top:10px;right:120px;z-index:9999">0 / '
       && |{ lines( mo_debugger->mt_steps ) }| && '</span>'
@@ -416,7 +422,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       && ' <span id="smd-depth-value"></span></div>'
       && '<button id="smd-stop" style="position:fixed;top:8px;right:60px;z-index:9999">Stop</button>'
       && '<button id="smd-run" style="position:fixed;top:8px;right:8px;z-index:9999">Run</button>'
-      && '<script>(function(){var graphSource=' && lv_source_json && ';var rawIds=[' && lv_sequence && '],rawSteps=[' && lv_numbers
+      && '<script>(function(){var restoreState=' && lv_initial && ';var graphSource=' && lv_source_json && ';var rawIds=[' && lv_sequence && '],rawSteps=[' && lv_numbers
       && '],rawLevels=[' && lv_levels && '],ids=[],steps=[],levels=[],totals=[],seen={},'
       && 'rawToGroup=[],groupEnd=[];'
       && 'rawIds.forEach(function(id,i){if(id)seen[id]=(seen[id]||0)+1;'
@@ -442,7 +448,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       && 'var from=document.getElementById("smd-from"),to=document.getElementById("smd-to");'
       && 'from.max=to.max=rawIds.length;to.value=rawIds.length;'
       && 'var depth=document.getElementById("smd-depth"),depthValue=document.getElementById("smd-depth-value");'
-      && 'var saved=null;try{saved=JSON.parse(sessionStorage.getItem("smd-live-state")||"null");}catch(e){}'
+      && 'var saved=null;try{if(restoreState)saved=JSON.parse(sessionStorage.getItem("smd-live-state")||"null");}catch(e){}'
       && 'function saveState(){try{sessionStorage.setItem("smd-live-state",JSON.stringify({'
       && 'from:from.value,to:to.value,depth:depth.value,step:slider.value}));}catch(e){}}'
       && 'function depthBounds(){var min=Infinity,max=-Infinity;'
@@ -528,6 +534,16 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD hnd_node_click.
+    IF mv_detail = abap_true AND action CP 'SMDDEPTH_*'.
+      mv_detail_depth = CONV i( action+9 ).
+      magic_search( ).
+      RETURN.
+    ENDIF.
+    IF mv_detail = abap_true AND action = 'SMDLOGIC'.
+      mv_detail_logic = xsdbool( mv_detail_logic IS INITIAL ).
+      magic_search( ).
+      RETURN.
+    ENDIF.
     IF mv_type = 'LIVE' AND action = 'SMDBACK'.
       CLEAR mv_detail.
       open_mermaid( mv_live_source ).
@@ -595,7 +611,9 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       it_kw     = ls_src-t_keytokens
       io_scan   = ls_src-scan
       i_title   = CONV string( ls_src-include )
-      i_line    = mv_detail_line ).
+      i_line    = mv_detail_line
+      i_depth   = mv_detail_depth
+      i_logic   = mv_detail_logic ).
 
     IF lv_mm IS INITIAL.
       MESSAGE 'No method or form found at this position' TYPE 'I'.
@@ -612,9 +630,26 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     IF mv_type = 'LIVE' AND mv_detail = abap_true.
       DATA lv_detail_html TYPE string.
       CALL METHOD mo_diagram->('GET_CURRENT_HTML_STRING') RECEIVING result = lv_detail_html.
-      DATA(lv_back_html) = '<form action="sapevent:SMDBACK" method="post" '
-        && 'style="position:fixed;top:8px;right:8px;z-index:9999">'
-        && '<button type="submit">Back</button></form></body>'.
+      DATA(lv_code_json) = /ui2/cl_json=>serialize( data = ls_src-source->lines ).
+      DATA(lv_back_html) = '<div style="position:fixed;top:8px;right:8px;z-index:9999;background:white">'
+        && |Depth <input type="range" min="1" max="12" value="{ mv_detail_depth }" |
+        && 'onchange="location.href=String.fromCharCode(115,97,112,101,118,101,110,116,58)+''SMDDEPTH_''+this.value">'
+        && '<a href="sapevent:SMDLOGIC">Logic only</a>'
+        && '<button onclick="smdView(false)">Code</button><button onclick="smdView(true)">Diagram</button>'
+        && '<button onclick="smdFit()">Fit</button><input id="smd-zoom" type="range" min="20" max="200" value="100">'
+        && '<form action="sapevent:SMDBACK" method="post" style="display:inline">'
+        && '<button type="submit">Back</button></form></div>'
+        && '<pre id="smd-code" style="display:none;margin-top:48px"></pre>'
+        && '<script>var smdSource=' && lv_code_json && ';'
+        && 'document.getElementById("smd-code").textContent=smdSource.map(function(s,i){return (i+1)+"  "+s;}).join("\n");'
+        && 'function smdView(diagram){var s=document.querySelector("svg");if(s)s.style.display=diagram?"":"none";'
+        && 'document.getElementById("smd-code").style.display=diagram?"none":"block";}'
+        && 'function smdScale(z){var s=document.querySelector("svg");if(!s)return;'
+        && 'var b=s.viewBox.baseVal;s.style.maxWidth="none";s.style.width=(b.width*z)+"px";s.style.height=(b.height*z)+"px";}'
+        && 'function smdFit(){var s=document.querySelector("svg");if(!s)return;var b=s.viewBox.baseVal;'
+        && 'var z=Math.min(1,(innerWidth-32)/b.width,(innerHeight-64)/b.height);smdScale(z);}'
+        && 'document.getElementById("smd-zoom").oninput=function(){smdScale(Number(this.value)/100);};'
+        && '</script></body>'.
       REPLACE FIRST OCCURRENCE OF '</body>' IN lv_detail_html WITH lv_back_html.
       DATA lt_detail_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
       DATA lv_offset TYPE i.
@@ -764,6 +799,8 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     button  = VALUE #(
      ( function = 'TD' icon = CONV #( icon_view_expand_vertical ) quickinfo = 'Vertical' text = '' )
      ( function = 'LR' icon = CONV #( icon_view_expand_horizontal ) quickinfo = 'Horizontal' text = '' )
+     ( COND #( WHEN mv_type = 'LIVE' THEN VALUE #( function = 'STEPS' icon = icon_next_step text = 'Steps' ) ) )
+     ( COND #( WHEN mv_type = 'LIVE' THEN VALUE #( function = 'HISTORY' icon = icon_history text = 'History' ) ) )
      ( butn_type = 3  )
      ( function = 'TEXT' icon = CONV #( icon_wd_caption ) quickinfo = 'Mermaid Diagram text' text = '' )
                     ).
@@ -781,6 +818,38 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD hnd_toolbar.
+
+    IF fcode = 'STEPS'.
+      zcl_smd_appl=>open_int_table( i_name = 'Steps'
+                                    it_tab = mo_debugger->mt_steps
+                                    io_window = mo_debugger->mo_window ).
+      RETURN.
+    ENDIF.
+    IF fcode = 'HISTORY'.
+      DATA lt_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.
+      FIELD-SYMBOLS <any> TYPE any.
+      LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_vars).
+        APPEND INITIAL LINE TO lt_hist ASSIGNING FIELD-SYMBOL(<hist>).
+        MOVE-CORRESPONDING ls_vars TO <hist>.
+        READ TABLE mo_debugger->mt_steps INTO DATA(ls_step) WITH KEY step = ls_vars-step.
+        IF sy-subrc = 0.
+          <hist>-line = ls_step-line.
+        ENDIF.
+        IF ls_vars-ref IS BOUND.
+          DATA(lo_descr) = cl_abap_typedescr=>describe_by_data_ref( ls_vars-ref ).
+          CASE lo_descr->kind.
+            WHEN cl_abap_typedescr=>kind_table. <hist>-value = 'Table'.
+            WHEN cl_abap_typedescr=>kind_struct. <hist>-value = 'Structure'.
+            WHEN OTHERS.
+              ASSIGN ls_vars-ref->* TO <any>.
+              IF sy-subrc = 0. <hist>-value = <any>. ENDIF.
+          ENDCASE.
+        ENDIF.
+      ENDLOOP.
+      zcl_smd_appl=>open_int_table( i_name = |mt_vars_hist - History({ lines( lt_hist ) })|
+                                    it_tab = lt_hist io_window = mo_debugger->mo_window ).
+      RETURN.
+    ENDIF.
 
     IF fcode = 'TEXT'.
       DATA: mm_string TYPE string,

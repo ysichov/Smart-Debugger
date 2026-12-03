@@ -26,6 +26,8 @@ CLASS zcl_smd_code_scheme DEFINITION
                 io_scan      TYPE REF TO cl_ci_scan OPTIONAL
                 i_title      TYPE string OPTIONAL
                 i_line       TYPE i OPTIONAL
+                i_depth      TYPE i OPTIONAL
+                i_logic      TYPE abap_bool OPTIONAL
       RETURNING VALUE(rv_mm) TYPE string.
 
   PRIVATE SECTION.
@@ -131,6 +133,7 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
              word      TYPE string,
              header    TYPE string,
              seen      TYPE abap_bool,   " first branch already passed
+             has_else  TYPE abap_bool,
              tails     TYPE string_table,
            END OF ts_cond.
     DATA lt_cond TYPE STANDARD TABLE OF ts_cond WITH EMPTY KEY.
@@ -154,8 +157,37 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
         RETURN.
       ENDIF.
       IF lv_first > 0.
-        DELETE lt_lines WHERE line < lv_first OR line > lv_last.
+        LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<outside>) WHERE line < lv_first OR line > lv_last.
+          CLEAR: <outside>-word, <outside>-kind.
+        ENDLOOP.
       ENDIF.
+    ENDIF.
+
+    IF i_depth > 0.
+      DATA lv_base_depth TYPE i.
+      IF lv_first > 0.
+        READ TABLE lt_lines INTO DATA(ls_base) INDEX lv_first.
+        lv_base_depth = ls_base-depth.
+      ENDIF.
+      LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<fold>) WHERE kind = 'O'.
+        IF <fold>-depth - lv_base_depth >= i_depth AND <fold>-all > <fold>-line.
+          DATA(lv_fold_start) = <fold>-line.
+          DATA(lv_fold_end) = <fold>-all.
+          LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<inner>) WHERE line > lv_fold_start AND line <= lv_fold_end.
+            CLEAR: <inner>-kind, <inner>-word.
+          ENDLOOP.
+          <fold>-kind = 'S'.
+          <fold>-text = |{ <fold>-text } (folded)|.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+    IF i_logic = abap_true.
+      LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<plain>) WHERE kind = 'P'.
+        IF <plain>-word <> 'CALL' AND <plain>-word <> 'RETURN' AND <plain>-word <> 'EXIT'
+           AND <plain>-word <> 'CONTINUE' AND <plain>-word <> 'RAISE' AND <plain>-word <> 'LEAVE'.
+          CLEAR <plain>-word.
+        ENDIF.
+      ENDLOOP.
     ENDIF.
 
     " Running count of plain statements, so the number of operations between
@@ -186,6 +218,7 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
     IF lv_root = 0.
       rv_mm = rv_mm && |  start(["{ scheme_label( i_title ) }"])\n|.
       lv_prev_node = |start|.
+      lv_prev_line = 0.
     ENDIF.
 
     LOOP AT lt_lines INTO DATA(ls_line).
@@ -215,6 +248,9 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
           CHECK lv_tail IS NOT INITIAL.
           lv_edges = lv_edges && |  { lv_tail } --> { lv_join }\n|.
         ENDLOOP.
+        IF ls_cond-word = 'IF' AND ls_cond-has_else IS INITIAL.
+          lv_edges = lv_edges && |  { ls_cond-header } -->| && ' |"false"| ' && |{ lv_join }\n|.
+        ENDIF.
         lv_prev_node  = lv_join.
         lv_prev_line  = ls_line-line.
         lv_prev_depth = ls_cond-depth.
@@ -283,6 +319,9 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
           UNASSIGN <ls_br>.
         ENDIF.
         IF <ls_br> IS ASSIGNED.
+          IF ls_line-word = 'ELSE'.
+            <ls_br>-has_else = abap_true.
+          ENDIF.
           " The branch just walked ends here: its trailing statements first,
           " then its tail is kept for the join at the closing statement.
           DATA(lv_tail_node) = ops_node( EXPORTING i_from  = lv_prev_line
@@ -308,6 +347,9 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
           ENDIF.
           <ls_br>-seen = abap_true.
           lv_lbl        = lv_label.
+          IF ls_line-word = 'ELSE'.
+            lv_lbl = 'false'.
+          ENDIF.
           lv_prev_node  = <ls_br>-header.
           lv_prev_line  = ls_line-line.
           lv_prev_depth = ls_line-depth.
@@ -355,11 +397,25 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
                         header    = lv_node ) INTO lt_cond INDEX 1.
       ENDIF.
 
+      IF ls_line-word = 'IF' AND ls_line-kind = 'O'.
+        lv_lbl = 'true'.
+      ENDIF.
+
       lv_prev_node  = lv_node.
       lv_prev_depth = ls_line-depth.
       lv_prev_line  = ls_line-line.
     ENDLOOP.
 
+    IF lv_prev_node IS NOT INITIAL.
+      DATA(lv_final_node) = ops_node( EXPORTING i_from = lv_prev_line
+                                                i_to = lines( lt_lines ) + 1
+                                                i_id = 'lastops'
+                                                i_prev = lv_prev_node
+                                                i_label = lv_lbl
+                                                it_ops = lt_ops
+                                                it_lines = lt_lines
+                                     CHANGING cv_mm = rv_mm cv_edges = lv_edges ).
+    ENDIF.
     WHILE lines( lt_sub ) > 0.
       rv_mm = rv_mm && |  end\n|.
       DELETE lt_sub INDEX 1.
@@ -392,12 +448,22 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
 
     " One entry per statement, in program order — several statements can
     " share a line ("IF x. y. ENDIF." written on one line).
-    LOOP AT it_kw INTO DATA(ls_kw).
-      CHECK ls_kw-line > 0 AND ls_kw-line <= lines( rt_lines ).
-      APPEND VALUE #( index = ls_kw-index
-                      line  = ls_kw-line
-                      word  = to_upper( ls_kw-name ) ) TO lt_stmt.
-    ENDLOOP.
+    IF io_scan IS BOUND.
+      LOOP AT io_scan->statements INTO DATA(ls_statement).
+        DATA(lv_statement_index) = sy-tabix.
+        READ TABLE io_scan->tokens INTO DATA(ls_token) INDEX ls_statement-from.
+        IF sy-subrc = 0 AND ls_token-row > 0 AND ls_token-row <= lines( rt_lines ).
+          APPEND VALUE #( index = lv_statement_index line = ls_token-row
+                          word = to_upper( ls_token-str ) ) TO lt_stmt.
+        ENDIF.
+      ENDLOOP.
+    ELSE.
+      LOOP AT it_kw INTO DATA(ls_kw).
+        CHECK ls_kw-line > 0 AND ls_kw-line <= lines( rt_lines ).
+        APPEND VALUE #( index = ls_kw-index
+                        line = ls_kw-line word = to_upper( ls_kw-name ) ) TO lt_stmt.
+      ENDLOOP.
+    ENDIF.
     SORT lt_stmt BY index.
 
     " The line's own word is the first statement starting on it
@@ -544,34 +610,30 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
 
     r_node = i_prev.
     CHECK i_prev IS NOT INITIAL.
-    CHECK i_from > 0 AND i_to > i_from + 1.
+    CHECK i_from >= 0 AND i_to > i_from + 1.
 
     READ TABLE it_ops INTO DATA(lv_to_cnt) INDEX i_to - 1.
     CHECK sy-subrc = 0.
-    READ TABLE it_ops INTO DATA(lv_fr_cnt) INDEX i_from.
-    CHECK sy-subrc = 0.
+    DATA lv_fr_cnt TYPE i.
+    IF i_from > 0.
+      READ TABLE it_ops INTO lv_fr_cnt INDEX i_from.
+      CHECK sy-subrc = 0.
+    ENDIF.
 
     DATA(lv_ops) = lv_to_cnt - lv_fr_cnt.
     CHECK lv_ops > 0.
 
-    " A single statement is shown in full: hiding one line behind
-    " "1 operation" saves no space and tells the reader less.
-    IF lv_ops = 1.
-      LOOP AT it_lines INTO DATA(ls_op)
-        WHERE line > i_from AND line < i_to
-          AND kind = 'P' AND word IS NOT INITIAL.
-        CHECK c_decls NS | { ls_op-word } |.
-        cv_mm = cv_mm && |  { i_id }("{ scheme_label( ls_op-text ) }")\n|.
-        cv_edges = cv_edges && |  { i_prev }{ arrow( i_label ) }{ i_id }\n|.
-        r_node = i_id.
-        RETURN.
-      ENDLOOP.
-    ENDIF.
-
-    cv_mm = cv_mm && |  { i_id }["{ lv_ops } { COND string(
-      WHEN lv_ops = 1 THEN 'operation' ELSE 'operations' ) }"]\n|.
-    cv_edges = cv_edges && |  { i_prev } --> { i_id }\n|.
-    r_node = i_id.
+    DATA(lv_label) = i_label.
+    LOOP AT it_lines INTO DATA(ls_op)
+      WHERE line > i_from AND line < i_to
+        AND kind = 'P' AND word IS NOT INITIAL.
+      CHECK c_decls NS | { ls_op-word } |.
+      DATA(lv_op_node) = |{ i_id }_{ ls_op-line }|.
+      cv_mm = cv_mm && |  { lv_op_node }("{ scheme_label( ls_op-text ) }")\n|.
+      cv_edges = cv_edges && |  { r_node }{ arrow( lv_label ) }{ lv_op_node }\n|.
+      r_node = lv_op_node.
+      CLEAR lv_label.
+    ENDLOOP.
 
   ENDMETHOD.
 

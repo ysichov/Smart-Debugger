@@ -187,16 +187,9 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
      ( function  = 'DO_SEARCH' butn_type = 0 icon = icon_search text = 'Search'
        quickinfo = 'Search the variables history' )
      ( butn_type = 3 )
-     ( function  = 'STEPS' butn_type = 0 icon = icon_next_step text = 'Steps'
-       quickinfo = 'Recorded steps as a table' )
-     ( function  = 'HISTORY' butn_type = 0 icon = icon_history text = 'History'
-       quickinfo = 'Recorded variable changes as a table' )
-     ( butn_type = 3 )
      ( function  = 'CLEARVAR' butn_type = 0 icon = icon_select_detail text = 'Clear vars'
        quickinfo = 'Drop all criteria, the tree selection and the watchpoint' )
      ( butn_type = 3 )
-     ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
-       THEN VALUE #( function = 'LIVEDBG' icon = icon_workflow_process text = 'Live Debug' ) ) )
      ( function = 'COVERAGE' icon = icon_wizard text = 'Coverage' ) ).
 
   ENDMETHOD.
