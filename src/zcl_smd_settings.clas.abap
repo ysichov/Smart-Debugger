@@ -174,6 +174,8 @@ CLASS zcl_smd_settings IMPLEMENTATION.
 
     ENDLOOP.
 
+    mo_window->update_history_slider( ).
+
   ENDMETHOD.
 
 

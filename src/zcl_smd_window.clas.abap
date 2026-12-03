@@ -405,7 +405,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD update_history_slider.
-    IF ( m_history IS INITIAL AND m_visualization IS INITIAL AND m_varhist IS INITIAL )
+    IF ( m_visualization IS INITIAL AND m_varhist IS INITIAL )
        OR mo_debugger->mt_steps IS INITIAL.
       IF mv_slider_visible = abap_true.
         mo_splitter_var->set_row_height( id = 1 height = 0 ).
