@@ -96,10 +96,10 @@ CLASS zcl_smd_settings IMPLEMENTATION.
         name = 'Variables history'
         flag = boolc( io_window->m_varhist IS NOT INITIAL )
         info = 'Record every variable change - needed for the history search' )
-      ( id   = 'SKIPSTD'
-        name = 'Skip standard object instances'
-        flag = boolc( io_window->m_skip_std_objects IS NOT INITIAL )
-        info = 'Do not record attributes of standard SAP object instances' )
+      ( id   = 'INCLSTD'
+        name = 'Include standard object instances'
+        flag = boolc( io_window->m_include_std_objects IS NOT INITIAL )
+        info = 'Record attributes of standard SAP object instances' )
       ( id   = 'CODE'
         name = 'Only Z code'
         flag = boolc( io_window->m_zcode IS NOT INITIAL )
@@ -168,8 +168,8 @@ CLASS zcl_smd_settings IMPLEMENTATION.
           mo_window->m_history = lv_on.
         WHEN 'VARHIST'.
           mo_window->m_varhist = lv_on.
-        WHEN 'SKIPSTD'.
-          mo_window->m_skip_std_objects = lv_on.
+        WHEN 'INCLSTD'.
+          mo_window->m_include_std_objects = lv_on.
         WHEN 'CODE'.
           mo_window->m_zcode = lv_on.
         WHEN 'ENGINE'.

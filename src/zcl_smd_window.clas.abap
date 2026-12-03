@@ -122,7 +122,9 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           m_history              TYPE x,
           m_visualization        TYPE x,
           m_varhist              TYPE x,
-          m_skip_std_objects     TYPE x,
+          mv_hide_variables      TYPE abap_bool,
+          mv_hide_stack          TYPE abap_bool,
+          m_include_std_objects  TYPE x,
           m_zcode                TYPE x,
           m_direction            TYPE x,
           m_prg                  TYPE tpda_scr_prg_info,
@@ -406,8 +408,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD update_history_slider.
-    IF ( m_visualization IS INITIAL AND m_varhist IS INITIAL )
-       OR mo_debugger->mt_steps IS INITIAL.
+    IF m_visualization IS INITIAL OR mo_debugger->mt_steps IS INITIAL.
       IF mv_slider_visible = abap_true.
         mo_splitter_var->set_row_height( id = 1 height = 0 ).
         CLEAR mv_slider_visible.
@@ -534,6 +535,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'DIRECTION' icon = CONV #( icon_column_right ) quickinfo = 'Forward' text = 'Forward' )
      ( butn_type = 3  )
      ( function = 'DEPTH' icon = CONV #( icon_next_hierarchy_level ) quickinfo = 'History depth level' text = |Depth { m_hist_depth }| )
+     ( function = 'VARS' text = 'Variables' quickinfo = 'Show or hide all variable areas' )
+     ( function = 'VSTACK' text = 'Stack' quickinfo = 'Show or hide the call stack' )
      ( butn_type = 3  )
      ( function = 'HISTSRCH' icon = CONV #( icon_search ) quickinfo = 'Search variables history: when was a value / field / table cell written' text = 'Search' )
      ( function = 'HISTHELP' icon = CONV #( icon_information ) quickinfo = 'How to search the variables history' text = '' )
@@ -1161,6 +1164,37 @@ CLASS zcl_smd_window IMPLEMENTATION.
       mo_debugger->m_action_start_stack = stack-stacklevel.
     ENDIF.
     CASE fcode.
+
+      WHEN 'VARS'.
+        mv_hide_variables = xsdbool( mv_hide_variables IS INITIAL ).
+        IF mv_hide_variables = abap_true.
+          DATA(lv_code_width) = 100.
+          IF m_ai_open IS NOT INITIAL.
+            lv_code_width = lv_code_width - 28.
+          ENDIF.
+          IF m_search_open IS NOT INITIAL.
+            lv_code_width = lv_code_width - c_hits_width.
+          ENDIF.
+          mo_splitter_code->set_column_width( id = 3 width = lv_code_width ).
+        ELSEIF m_search_open IS NOT INITIAL.
+          mo_splitter_code->set_column_width( id = 3 width = c_code_narrow ).
+        ELSEIF m_ai_open IS NOT INITIAL.
+          mo_splitter_code->set_column_width( id = 3 width = 45 ).
+        ELSE.
+          mo_splitter_code->set_column_width( id = 3 width = c_code_width ).
+        ENDIF.
+        CLEAR m_debug_button.
+        RETURN.
+
+      WHEN 'VSTACK'.
+        mv_hide_stack = xsdbool( mv_hide_stack IS INITIAL ).
+        IF mv_hide_stack = abap_true.
+          mo_splitter->set_row_height( id = 3 height = 100 ).
+        ELSE.
+          mo_splitter->set_row_height( id = 3 height = c_code_height ).
+        ENDIF.
+        CLEAR m_debug_button.
+        RETURN.
 
       WHEN 'LOADVARS'.
         DATA(lt_stack) = mt_stack.

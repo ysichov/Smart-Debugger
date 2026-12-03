@@ -82,6 +82,8 @@ CLASS zcl_smd_hist_search DEFINITION
              step  TYPE i,
              what  TYPE c LENGTH 60,
              value TYPE c LENGTH 60,
+             object TYPE c LENGTH 60,
+             line TYPE i,
            END OF t_hit_disp.
     DATA mt_hits_disp TYPE STANDARD TABLE OF t_hit_disp WITH EMPTY KEY .
     "position in mt_hits the window currently stands on
@@ -154,7 +156,9 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     DATA(lt_hits_fcat) = VALUE lvc_t_fcat(
       ( fieldname = 'STEP'  coltext = 'Step'  outputlen = 6 )
       ( fieldname = 'WHAT'  coltext = 'Field' outputlen = 26 )
-      ( fieldname = 'VALUE' coltext = 'Value' outputlen = 20 ) ).
+      ( fieldname = 'VALUE' coltext = 'Value' outputlen = 20 )
+      ( fieldname = 'OBJECT' coltext = 'Object' outputlen = 35 )
+      ( fieldname = 'LINE' coltext = 'Line' outputlen = 6 ) ).
 
     "narrow column - the standard ALV toolbar would only be in the way,
     "the full hit table with all columns is one button away
@@ -335,9 +339,18 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     mt_hits = mo_debugger->search_hist( lt_crit ).
 
     LOOP AT mt_hits INTO DATA(ls_hit).
+      DATA(lv_object) = CONV string( ls_hit-program ).
+      IF lv_object CS '='.
+        SPLIT lv_object AT '=' INTO lv_object DATA(lv_suffix).
+      ENDIF.
+      IF ls_hit-event IS NOT INITIAL.
+        lv_object = |{ lv_object }->{ ls_hit-event }|.
+      ENDIF.
       APPEND VALUE #( step  = ls_hit-step
                       what  = hit_text( ls_hit )
-                      value = ls_hit-value ) TO mt_hits_disp.
+                      value = ls_hit-value
+                      object = lv_object
+                      line = ls_hit-line ) TO mt_hits_disp.
     ENDLOOP.
 
     zcl_smd_common=>refresh( mo_hits_alv ).
@@ -360,9 +373,18 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     LOOP AT mo_debugger->mt_live_hits INTO DATA(ls_hit).
       APPEND ls_hit TO mt_hits.
+      DATA(lv_object) = CONV string( ls_hit-program ).
+      IF lv_object CS '='.
+        SPLIT lv_object AT '=' INTO lv_object DATA(lv_suffix).
+      ENDIF.
+      IF ls_hit-event IS NOT INITIAL.
+        lv_object = |{ lv_object }->{ ls_hit-event }|.
+      ENDIF.
       APPEND VALUE #( step  = ls_hit-step
                       what  = hit_text( ls_hit )
-                      value = ls_hit-value ) TO mt_hits_disp.
+                      value = ls_hit-value
+                      object = lv_object
+                      line = ls_hit-line ) TO mt_hits_disp.
       lv_added = lv_added + 1.
     ENDLOOP.
     CLEAR mo_debugger->mt_live_hits. "taken over

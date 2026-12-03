@@ -932,7 +932,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           o_object ?= o_descr.
 
           DATA(name) = o_object->classname( ).
-          IF mo_window->m_skip_std_objects IS NOT INITIAL.
+          IF mo_window->m_include_std_objects IS INITIAL.
             DATA(lv_class_program) = CONV string( name ).
             IF lv_class_program+0(1) = '\'.
               lv_class_program = ms_stack-program.
@@ -1251,6 +1251,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                   APPEND INITIAL LINE TO mt_steps ASSIGNING FIELD-SYMBOL(<step>).
                   MOVE-CORRESPONDING ms_stack TO <step>.
                   <step>-line = key-line.
+                  <step>-time = sy-uzeit.
                   <step>-step = m_step.
                   ADD 1 TO m_step.
                 ENDIF.
