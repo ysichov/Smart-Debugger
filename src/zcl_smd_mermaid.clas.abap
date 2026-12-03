@@ -9,12 +9,16 @@ CLASS zcl_smd_mermaid DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUB
           mo_diagram      TYPE REF TO object,
           mv_type         TYPE string,
           mv_step         TYPE i,
+          mv_live_source  TYPE string,
+          mv_live_count   TYPE i,
+          mt_live_names   TYPE string_table,
           mt_steps        TYPE zcl_smd_appl=>tt_steps.
 
     METHODS: constructor IMPORTING io_debugger TYPE REF TO zcl_smd_debugger_base
                                    i_type      TYPE string,
 
       steps_flow IMPORTING i_direction TYPE ui_func OPTIONAL,
+      show_live_step,
       refresh,
       hnd_live_close FOR EVENT close OF cl_gui_dialogbox_container,
       magic_search IMPORTING i_direction TYPE ui_func OPTIONAL,
@@ -114,6 +118,14 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       WHEN 'LIVE'.
         "own close handler so the debugger can drop its persistent reference
         SET HANDLER me->hnd_live_close FOR mo_box.
+        "Show the first recorded custom-code frame immediately.
+        mv_step = 0.
+        LOOP AT mo_debugger->mt_steps INTO DATA(ls_initial_step).
+          IF mo_debugger->is_z_or_custom_code( ls_initial_step-program ) = abap_true.
+            mv_step = sy-tabix.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
         steps_flow( ).
     ENDCASE.
 
@@ -122,6 +134,9 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   METHOD refresh.
     "re-render the live graph from the current step trace (frame changed)
     CHECK mo_box IS NOT INITIAL.
+    IF mv_type = 'LIVE'.
+      mv_step = lines( mo_debugger->mt_steps ).
+    ENDIF.
     steps_flow( ).
   ENDMETHOD.
 
@@ -135,6 +150,12 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD steps_flow.
+
+    IF mv_type = 'LIVE' AND mv_live_source IS NOT INITIAL
+      AND mv_live_count = lines( mo_debugger->mt_steps ).
+      show_live_step( ).
+      RETURN.
+    ENDIF.
 
     TYPES: BEGIN OF lty_entity,
              event TYPE string,
@@ -159,19 +180,21 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
     DATA(copy) = mo_debugger->mt_steps.
 
-    "Playback uses only steps already recorded in the debugger history.
-    IF mv_type = 'LIVE' AND mv_step > 0.
-      WHILE lines( copy ) > mv_step.
-        DELETE copy INDEX lines( copy ).
-      ENDWHILE.
-    ENDIF.
-
     "LIVE graph: skip standard SAP classes / function modules - we step straight
     "out of them (F7), so they only clutter the call graph with transient nodes
     IF mv_type = 'LIVE'.
       DATA lt_keep LIKE copy.
       LOOP AT copy INTO DATA(cstep).
         IF mo_debugger->is_z_or_custom_code( cstep-program ) = abap_true.
+          READ TABLE lt_keep INDEX lines( lt_keep ) ASSIGNING FIELD-SYMBOL(<last_kept>).
+          IF sy-subrc = 0
+            AND <last_kept>-program = cstep-program
+            AND <last_kept>-eventname = cstep-eventname
+            AND <last_kept>-eventtype = cstep-eventtype
+            AND <last_kept>-stacklevel = cstep-stacklevel.
+            <last_kept> = cstep.
+            CONTINUE.
+          ENDIF.
           APPEND cstep TO lt_keep.
         ENDIF.
       ENDLOOP.
@@ -209,6 +232,12 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     LOOP AT entities INTO DATA(ls_entity).
       mm_string = |{ mm_string }{ sy-tabix }({ ls_entity-name })\n|.
     ENDLOOP.
+    IF mv_type = 'LIVE'.
+      CLEAR mt_live_names.
+      LOOP AT entities INTO ls_entity.
+        APPEND ls_entity-name TO mt_live_names.
+      ENDLOOP.
+    ENDIF.
 
     "build call edges via a real frame stack so an edge is only drawn from the
     "actual parent frame (one level up); this avoids the spurious "back" arrows
@@ -265,27 +294,57 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     "caption is not redrawn mid-run (only the mermaid HTML refreshes), so the
     "step/stack are shown as a header node inside the graph.
     IF mv_type = 'LIVE'.
-      READ TABLE copy INDEX lines( copy ) INTO DATA(cs).
-
-      "header node with the live step counter (id 'hdr' never collides with the
-      "numeric node ids used for the call nodes)
-      mm_string = |{ mm_string }hdr["Step { cs-step } &#124; stack { cs-stacklevel }"]\n|.
-      mm_string = |{ mm_string }classDef hdrcls fill:#fff3cd,stroke:#856404,color:#000\n|.
-      mm_string = |{ mm_string }class hdr hdrcls\n|.
-
-      "green = the most recent custom-code frame that is actually drawn; the
-      "true stack top may be standard code, which is filtered out of the graph
-      READ TABLE copy INDEX lines( copy ) INTO DATA(last_step).
-      IF sy-subrc = 0.
-        READ TABLE entities WITH KEY name = last_step-eventname TRANSPORTING NO FIELDS.
-        IF sy-subrc = 0.
-          mm_string = |{ mm_string }classDef active fill:#4caf50,stroke:#2e7d32,color:#fff\n|.
-          mm_string = |{ mm_string }class { sy-tabix } active\n|.
-        ENDIF.
-      ENDIF.
+      mv_live_source = mm_string.
+      mv_live_count = lines( mo_debugger->mt_steps ).
+      show_live_step( ).
+    ELSE.
+      open_mermaid( mm_string ).
     ENDIF.
 
-    open_mermaid( mm_string ).
+  ENDMETHOD.
+
+  METHOD show_live_step.
+
+    CHECK mv_live_source IS NOT INITIAL.
+    DATA(lv_source) = mv_live_source.
+    DATA(lv_index) = mv_step.
+    IF lv_index < 1 OR lv_index > lines( mo_debugger->mt_steps ).
+      lv_index = lines( mo_debugger->mt_steps ).
+    ENDIF.
+    READ TABLE mo_debugger->mt_steps INDEX lv_index INTO DATA(ls_step).
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    lv_source = |{ lv_source }hdr["Step { ls_step-step } &#124; stack { ls_step-stacklevel }"]\n|.
+    lv_source = |{ lv_source }classDef hdrcls fill:#fff3cd,stroke:#856404,color:#000\nclass hdr hdrcls\n|.
+
+    "Find the latest custom-code frame up to the playback cursor.
+    WHILE lv_index > 0.
+      READ TABLE mo_debugger->mt_steps INDEX lv_index INTO ls_step.
+      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_true.
+        EXIT.
+      ENDIF.
+      SUBTRACT 1 FROM lv_index.
+    ENDWHILE.
+    IF lv_index > 0.
+      DATA(lv_name) = ||.
+      IF ls_step-eventtype = 'METHOD'.
+        DATA: lv_class TYPE string,
+              lv_rest  TYPE string.
+        SPLIT ls_step-program AT '=' INTO lv_class lv_rest.
+        lv_name = |"{ lv_class }->{ ls_step-eventname }"|.
+      ELSEIF ls_step-eventtype = 'FUNCTION'.
+        lv_name = |"FUNCTION:{ ls_step-eventname }"|.
+      ELSE.
+        lv_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
+      ENDIF.
+      READ TABLE mt_live_names WITH KEY table_line = lv_name TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+        lv_source = |{ lv_source }classDef active fill:#4caf50,stroke:#2e7d32,color:#fff\nclass { sy-tabix } active\n|.
+      ENDIF.
+    ENDIF.
+    open_mermaid( lv_source ).
 
   ENDMETHOD.
 
