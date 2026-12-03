@@ -176,6 +176,10 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         ENDIF.
       ENDLOOP.
       copy = lt_keep.
+      "Do not replace a valid diagram with an empty filtered frame.
+      IF copy IS INITIAL.
+        RETURN.
+      ENDIF.
     ENDIF.
 
     LOOP AT copy ASSIGNING FIELD-SYMBOL(<copy>).
@@ -200,6 +204,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     ELSE.
       mm_string = |graph { i_direction }\n |.
     ENDIF.
+
+    "Declare nodes explicitly: a trace with no call edge must still draw.
+    LOOP AT entities INTO DATA(ls_entity).
+      mm_string = |{ mm_string }{ sy-tabix }({ ls_entity-name })\n|.
+    ENDLOOP.
 
     "build call edges via a real frame stack so an edge is only drawn from the
     "actual parent frame (one level up); this avoids the spurious "back" arrows
@@ -464,9 +473,21 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     "Replay the existing trace without invoking debugger_controller.
     IF fcode = 'LIVERUN'.
       mv_step = 1.
+      DATA: lv_last_program TYPE program,
+            lv_last_event   TYPE string,
+            lv_last_level   TYPE i.
       WHILE mv_step <= lines( mo_debugger->mt_steps ).
-        steps_flow( ).
-        cl_gui_cfw=>flush( ).
+        READ TABLE mo_debugger->mt_steps INDEX mv_step INTO DATA(ls_play_step).
+        IF mv_step = 1 OR mv_step = lines( mo_debugger->mt_steps )
+          OR ls_play_step-program <> lv_last_program
+          OR ls_play_step-eventname <> lv_last_event
+          OR ls_play_step-stacklevel <> lv_last_level.
+          steps_flow( ).
+          cl_gui_cfw=>flush( ).
+        ENDIF.
+        lv_last_program = ls_play_step-program.
+        lv_last_event = ls_play_step-eventname.
+        lv_last_level = ls_play_step-stacklevel.
         ADD 1 TO mv_step.
       ENDWHILE.
       RETURN.
