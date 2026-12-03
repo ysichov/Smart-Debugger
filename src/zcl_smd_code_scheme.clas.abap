@@ -15,6 +15,13 @@ CLASS zcl_smd_code_scheme DEFINITION
 
   PUBLIC SECTION.
 
+    CLASS-METHODS max_depth
+      IMPORTING it_source TYPE STANDARD TABLE
+                it_kw TYPE zcl_smd_window=>tt_kword
+                io_scan TYPE REF TO cl_ci_scan
+                i_line TYPE i
+      RETURNING VALUE(rv_depth) TYPE i.
+
     CLASS-METHODS code_view
       IMPORTING it_source TYPE STANDARD TABLE
                 it_kw TYPE zcl_smd_window=>tt_kword
@@ -117,6 +124,28 @@ ENDCLASS.
 
 
 CLASS zcl_smd_code_scheme IMPLEMENTATION.
+
+  METHOD max_depth.
+    DATA(lt_lines) = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
+    DATA lv_start TYPE i VALUE 1.
+    DATA(lv_end) = lines( lt_lines ).
+    DATA lv_base TYPE i.
+    LOOP AT lt_lines INTO DATA(ls_proc) WHERE kind = 'O'
+      AND ( word = 'METHOD' OR word = 'FORM' OR word = 'MODULE' ).
+      IF ls_proc-line <= i_line AND ls_proc-all + 1 >= i_line.
+        lv_start = ls_proc-line.
+        lv_end = ls_proc-all + 1.
+        lv_base = ls_proc-depth.
+        EXIT.
+      ENDIF.
+    ENDLOOP.
+    rv_depth = 1.
+    LOOP AT lt_lines INTO DATA(ls_line) WHERE line >= lv_start AND line <= lv_end AND kind = 'O'.
+      IF ls_line-depth - lv_base + 1 > rv_depth.
+        rv_depth = ls_line-depth - lv_base + 1.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
 
   METHOD code_view.
     DATA(lt_lines) = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
@@ -524,6 +553,11 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
     LOOP AT lt_stmt INTO DATA(ls_first).
       READ TABLE rt_lines ASSIGNING <ls_line> INDEX ls_first-line.
       CHECK sy-subrc = 0.
+      DATA(lv_text) = <ls_line>-text.
+      SHIFT lv_text LEFT DELETING LEADING space.
+      IF lv_text IS INITIAL OR lv_text+0(1) = '*' OR lv_text+0(1) = '"'.
+        CONTINUE.
+      ENDIF.
       IF <ls_line>-word IS INITIAL. <ls_line>-word = ls_first-word. ENDIF.
     ENDLOOP.
 
@@ -573,21 +607,20 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
     ENDLOOP.
 
     " Branches, attached to the block that encloses them
-    DATA lt_owner TYPE STANDARD TABLE OF string WITH EMPTY KEY.
     LOOP AT rt_lines ASSIGNING <ls_line>.
       DATA(lv_line_no) = sy-tabix.
-      LOOP AT lt_block INTO ls_block WHERE open = lv_line_no.
-        INSERT ls_block-word INTO lt_owner INDEX 1.
-      ENDLOOP.
-      LOOP AT lt_block INTO ls_block WHERE close = lv_line_no.
-        DELETE lt_owner INDEX 1.
-      ENDLOOP.
-
       CHECK <ls_line>-kind = 'P'.
       CHECK <ls_line>-word IS NOT INITIAL.
       CHECK c_branches CS | { <ls_line>-word } |.
-      READ TABLE lt_owner INDEX 1 INTO DATA(lv_owner).
-      CHECK sy-subrc = 0.
+      DATA lv_owner TYPE string.
+      DATA lv_owner_start TYPE i.
+      CLEAR: lv_owner, lv_owner_start.
+      LOOP AT lt_block INTO ls_block WHERE open < lv_line_no AND close > lv_line_no.
+        IF ls_block-open > lv_owner_start.
+          lv_owner_start = ls_block-open.
+          lv_owner = ls_block-word.
+        ENDIF.
+      ENDLOOP.
       " ELSEIF/ELSE belong to IF, WHEN to CASE, CATCH/CLEANUP to TRY
       DATA(lv_ok) = xsdbool(
         (    ( <ls_line>-word = 'ELSEIF' OR <ls_line>-word = 'ELSE' ) AND lv_owner = 'IF' )

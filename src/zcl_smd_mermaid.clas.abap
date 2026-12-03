@@ -413,7 +413,10 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     DATA(lv_source_json) = /ui2/cl_json=>serialize( data = mv_live_source ).
     DATA(lv_initial) = COND string( WHEN mv_replay_started = abap_true THEN '1' ELSE '0' ).
     mv_replay_started = abap_true.
-    DATA(lv_script) = '<input id="smd-step" type="range" min="0" max="'
+    DATA(lv_script) = '<style>.mermaid{padding-top:112px;box-sizing:border-box;}'
+      && '#smd-controls-bg{position:fixed;top:0;left:0;right:0;height:106px;'
+      && 'background:white;z-index:9998}</style><div id="smd-controls-bg"></div>'
+      && '<input id="smd-step" type="range" min="0" max="'
       && |{ lines( mo_debugger->mt_steps ) }| && '" value="'
       && |{ lines( mo_debugger->mt_steps ) }| && '"'
       && ' style="position:fixed;top:8px;right:200px;width:300px;z-index:9999" title="Recorded step">'
@@ -424,6 +427,9 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       && ' To <input id="smd-to" type="number" min="1" style="width:70px">'
       && ' Stack ≤ <input id="smd-depth" type="range" style="width:120px">'
       && ' <span id="smd-depth-value"></span></div>'
+      && '<div style="position:fixed;top:72px;right:8px;z-index:9999;background:white">'
+      && 'Zoom <input id="smd-zoom-live" type="range" min="20" max="300" value="100">'
+      && ' <span id="smd-zoom-value">100%</span> <button id="smd-fit-live">Fit</button></div>'
       && '<button id="smd-stop" style="position:fixed;top:8px;right:60px;z-index:9999">Stop</button>'
       && '<button id="smd-run" style="position:fixed;top:8px;right:8px;z-index:9999">Run</button>'
       && '<script>(function(){var restoreState=' && lv_initial && ';var graphSource=' && lv_source_json && ';var rawIds=[' && lv_sequence && '],rawSteps=[' && lv_numbers
@@ -438,6 +444,13 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       && 'var pos=0,previous=null,timer=null,counts={};'
       && 'var slider=document.getElementById("smd-step");slider.max=rawIds.length;'
       && 'var position=document.getElementById("smd-position");'
+      && 'var zoom=document.getElementById("smd-zoom-live"),zoomValue=document.getElementById("smd-zoom-value");'
+      && 'function zoomGraph(){var svg=document.querySelector(".mermaid svg");if(!svg)return;'
+      && 'var box=svg.viewBox.baseVal,z=Number(zoom.value)/100;svg.style.maxWidth="none";'
+      && 'svg.style.width=(box.width*z)+"px";svg.style.height=(box.height*z)+"px";zoomValue.textContent=zoom.value+"%";}'
+      && 'zoom.oninput=zoomGraph;document.getElementById("smd-fit-live").onclick=function(){'
+      && 'var svg=document.querySelector(".mermaid svg");if(!svg)return;var box=svg.viewBox.baseVal;'
+      && 'zoom.value=Math.max(20,Math.min(300,Math.floor(100*Math.min((innerWidth-32)/box.width,(innerHeight-130)/box.height))));zoomGraph();};'
       && 'function showPosition(){var n=Number(slider.value);'
       && 'position.textContent=(n?rawSteps[n-1]:0)+" / "+rawIds.length;}'
       && 'function node(id){var svg=document.querySelector("svg");'
@@ -620,6 +633,13 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     ENDIF.
     CHECK ls_src-source IS BOUND.
 
+    DATA(lv_max_depth) = zcl_smd_code_scheme=>max_depth(
+      it_source = ls_src-source->lines it_kw = ls_src-t_keytokens
+      io_scan = ls_src-scan i_line = mv_detail_line ).
+    IF mv_detail_depth > lv_max_depth.
+      mv_detail_depth = lv_max_depth.
+    ENDIF.
+
     DATA(lv_mm) = zcl_smd_code_scheme=>build(
       it_source = ls_src-source->lines
       it_kw     = ls_src-t_keytokens
@@ -673,7 +693,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       DATA(lv_covered_json) = /ui2/cl_json=>serialize( data = lt_covered ).
       DATA(lv_coverage_on) = COND string( WHEN mv_show_coverage = abap_true THEN 'true' ELSE 'false' ).
       DATA(lv_back_html) = '<div style="position:fixed;top:8px;right:8px;z-index:9999;background:white">'
-        && |Depth <input type="range" min="1" max="12" value="{ mv_detail_depth }" |
+        && |Depth <input type="range" min="1" max="{ lv_max_depth }" value="{ mv_detail_depth }" |
         && 'oninput="document.getElementById(''smd-detail-depth'').textContent=this.value" '
         && 'onchange="location.href=''sapevent:SMDDEPTH_''+this.value+''_''+'
         && '(document.getElementById(''smd-code'').style.display===''block''?''CODE'':''DIAGRAM'')">'
