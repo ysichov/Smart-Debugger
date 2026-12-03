@@ -184,6 +184,8 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
 
     METHODS hndl_double_click FOR EVENT node_double_click OF cl_gui_alv_tree
       IMPORTING node_key.
+    METHODS hndl_item_double_click FOR EVENT item_double_click OF cl_gui_alv_tree
+      IMPORTING node_key fieldname.
 
     METHODS hndl_user_command FOR EVENT function_selected OF cl_gui_toolbar
       IMPORTING fcode.
@@ -232,7 +234,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
     add_buttons( i_type ).
 
+    m_tree->set_registered_events( events = VALUE #(
+      ( eventid = cl_tree_control_base=>eventid_node_double_click appl_event = space )
+      ( eventid = cl_item_tree_control=>eventid_item_double_click appl_event = space ) ) ).
     SET HANDLER hndl_double_click FOR m_tree.
+    SET HANDLER hndl_item_double_click FOR m_tree.
 
     m_globals = '01'.
 
@@ -1109,6 +1115,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   ENDMETHOD.
 
+
+  METHOD hndl_item_double_click.
+    hndl_double_click( node_key ).
+  ENDMETHOD.
 
   METHOD hndl_double_click.
 

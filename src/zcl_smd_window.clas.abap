@@ -447,13 +447,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDIF.
     DATA(lv_html) = |<html><body style="margin:0;font:12px Arial;white-space:nowrap">|
       && |<input type="range" min="1" max="{ lv_total }" value="{ lv_current }" |
-      && |style="width:68%;vertical-align:middle" |
+      && |style="width:75%;vertical-align:middle" |
       && |oninput="document.getElementById('smd-position').textContent=this.value" |
       && |onchange="var f=document.createElement('form');|
       && |f.method='post';f.action='sapevent:STEP_'+this.value;document.body.appendChild(f);f.submit()">|
       && | <span id="smd-position">{ lv_current }</span> / { lv_total } |
-      && |<button onclick="var f=document.createElement('form');f.method='post';|
-      && |f.action='sapevent:STOP';document.body.appendChild(f);f.submit()">Stop</button>|
       && |<div style="overflow:hidden;text-overflow:ellipsis">{ lv_location }</div>|
       && |</body></html>|.
     DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
@@ -472,10 +470,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD hnd_history_slider.
-    IF action = 'STOP'.
-      mo_debugger->mv_stop_requested = abap_true.
-      RETURN.
-    ENDIF.
     CHECK action CP 'STEP_*'.
     DATA(lv_step) = CONV i( action+5 ).
     READ TABLE mo_debugger->mt_steps INDEX lines( mo_debugger->mt_steps ) INTO DATA(ls_last_step).

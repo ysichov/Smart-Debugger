@@ -99,7 +99,6 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           m_quick           TYPE tpda_scr_quick_info,
           mo_live_graph        TYPE REF TO zcl_smd_mermaid, "live calls-flow graph popup
           mv_suppress_stack    TYPE xfeld, "skip the bottom stack ALV refresh during a multi-step run
-          mv_stop_requested    TYPE xfeld,
           mv_vis_include       TYPE program, "include currently loaded in the code viewer during a visualization run
           mv_live_running      TYPE xfeld, "live_run auto-trace in progress - keep the main window untouched, only the graph updates
           m_action_start_step  TYPE i, "m_step captured when an F6/F8 command starts
@@ -1966,7 +1965,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF mo_window->m_varhist IS INITIAL.
       lv_checkpoint = 10000.
     ENDIF.
-    CLEAR mv_stop_requested.
 
     CLEAR mt_stop_cause. "a new run - the previous stop reason is history
 
@@ -2021,27 +2019,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         RETURN.
       ENDIF.
       run_script( ).
-      IF mv_stop_requested = abap_true.
-        stop = abap_true.
-      ENDIF.
       stop = hndl_script_buttons( mv_stack_changed ).
-      IF mv_stop_requested = abap_true.
-        stop = abap_true.
-      ENDIF.
       READ TABLE mo_window->mt_stack INDEX 1 INTO stack.
 
       "long uninterrupted runs (F6/F8) can spin through huge numbers of
       "statements; pause less often when variable history is disabled
       ADD 1 TO lv_ops.
-      "Deliver the Stop button event during long runs. Visualization already
-      "flushes on each step; without it, poll the frontend every 100 steps.
-      IF stop IS INITIAL AND mo_window->m_visualization IS INITIAL
-        AND lv_ops MOD 100 = 0.
-        cl_gui_cfw=>flush( ).
-        IF mv_stop_requested = abap_true.
-          stop = abap_true.
-        ENDIF.
-      ENDIF.
       IF stop IS INITIAL AND lv_ops MOD lv_checkpoint = 0.
         stop = checkpoint_1000( lv_ops ).
       ENDIF.
