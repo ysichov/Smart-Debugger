@@ -11,6 +11,9 @@ CLASS zcl_smd_mermaid DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUB
           mv_step         TYPE i,
           mv_live_source  TYPE string,
           mv_live_count   TYPE i,
+          mv_detail       TYPE abap_bool,
+          mv_detail_include TYPE program,
+          mv_detail_line TYPE i,
           mt_live_names   TYPE string_table,
           mt_steps        TYPE zcl_smd_appl=>tt_steps.
 
@@ -439,6 +442,9 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       && 'var from=document.getElementById("smd-from"),to=document.getElementById("smd-to");'
       && 'from.max=to.max=rawIds.length;to.value=rawIds.length;'
       && 'var depth=document.getElementById("smd-depth"),depthValue=document.getElementById("smd-depth-value");'
+      && 'var saved=null;try{saved=JSON.parse(sessionStorage.getItem("smd-live-state")||"null");}catch(e){}'
+      && 'function saveState(){try{sessionStorage.setItem("smd-live-state",JSON.stringify({'
+      && 'from:from.value,to:to.value,depth:depth.value,step:slider.value}));}catch(e){}}'
       && 'function depthBounds(){var min=Infinity,max=-Infinity;'
       && 'for(var i=Number(from.value)-1;i<Number(to.value);i++){'
       && 'min=Math.min(min,rawLevels[i]);max=Math.max(max,rawLevels[i]);}'
@@ -478,18 +484,22 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       && 'var id=e.id||(e.querySelector("[id]")||{}).id||"";'
       && 'var m=/(?:L|LS)[-_](\d+)[-_](?:LE[-_])?(\d+)(?:[-_]|$)/.exec(id);'
       && 'if(m)e.style.visibility=counts[m[1]]&&counts[m[2]]?"visible":"hidden";});'
-      && 'previous=rawLevels[end]<=Number(depth.value)?node(rawIds[end]):null;color(previous,true);showPosition();}'
+      && 'previous=rawLevels[end]<=Number(depth.value)?node(rawIds[end]):null;color(previous,true);showPosition();saveState();}'
       && 'function paint(){if(!document.querySelector("svg")){timer=setTimeout(paint,100);return;}'
       && 'var end=Number(slider.value);if(end>=Number(to.value)){timer=null;return;}'
       && 'var group=rawToGroup[end];slider.value=Math.min(Number(to.value),groupEnd[group]+1);'
       && 'update();timer=setTimeout(paint,120);}'
       && 'slider.oninput=function(){if(timer)clearTimeout(timer);timer=null;update();};'
-      && 'depth.oninput=function(){depthValue.textContent=depth.value;};depth.onchange=redraw;'
+      && 'depth.oninput=function(){depthValue.textContent=depth.value;saveState();};depth.onchange=redraw;'
       && 'from.onchange=to.onchange=function(){bounds();depthBounds();redraw();};'
       && 'document.getElementById("smd-run").onclick=function(){'
       && 'if(timer)clearTimeout(timer);timer=null;paint();};'
       && 'document.getElementById("smd-stop").onclick=function(){'
-      && 'if(timer)clearTimeout(timer);timer=null;};bounds();depthBounds();update();'
+      && 'if(timer)clearTimeout(timer);timer=null;};'
+      && 'if(saved){from.value=saved.from;to.value=saved.to;}bounds();depthBounds();'
+      && 'if(saved){depth.value=Math.max(Number(depth.min),Math.min(Number(depth.max),Number(saved.depth)));'
+      && 'slider.value=Math.max(Number(slider.min),Math.min(Number(slider.max),Number(saved.step)));'
+      && 'var restored=slider.value;redraw();slider.value=restored;}else{update();}'
       && 'document.addEventListener("click",function(e){'
       && 'var n=e.target.closest("g.node");if(!n)return;'
       && 'var m=/flowchart-(\d+)-/.exec(n.id);if(!m)return;'
@@ -544,11 +554,10 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
           zcl_smd_source_parser=>parse_tokens(
             i_program = ls_step-include io_debugger = mo_debugger ).
         ENDIF.
-        DATA(ls_current) = mo_debugger->mo_window->m_prg.
-        mo_debugger->mo_window->m_prg-include = ls_step-include.
-        mo_debugger->mo_window->set_program( ls_step-include ).
-        mo_debugger->mo_window->set_program_line( ls_step-line ).
-        mo_debugger->mo_window->m_prg = ls_current.
+        mv_detail_include = ls_step-include.
+        mv_detail_line = ls_step-line.
+        mv_detail = abap_true.
+        magic_search( ).
         EXIT.
       ENDIF.
     ENDLOOP.
@@ -559,9 +568,13 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     " Control-structure scheme of the include on display. The former
     " implementation paired IF/ENDIF and counted nesting by hand; the
     " scanner already carries that information, so it is read from there.
+    DATA(lv_include) = mo_debugger->mo_window->m_prg-include.
+    IF mv_detail = abap_true.
+      lv_include = mv_detail_include.
+    ENDIF.
     READ TABLE mo_debugger->mo_window->mt_source
-      WITH KEY include = mo_debugger->mo_window->m_prg-include INTO DATA(ls_src).
-    IF sy-subrc <> 0.
+      WITH KEY include = lv_include INTO DATA(ls_src).
+    IF sy-subrc <> 0 AND mv_detail IS INITIAL.
       READ TABLE mo_debugger->mo_window->mt_source INDEX 1 INTO ls_src.
     ENDIF.
     CHECK ls_src-source IS BOUND.
@@ -570,9 +583,17 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       it_source = ls_src-source->lines
       it_kw     = ls_src-t_keytokens
       io_scan   = ls_src-scan
-      i_title   = CONV string( ls_src-include ) ).
+      i_title   = CONV string( ls_src-include )
+      i_line    = mv_detail_line ).
 
-    IF i_direction = 'TB'.
+    IF lv_mm IS INITIAL.
+      MESSAGE 'No method or form found at this position' TYPE 'I'.
+      mv_detail = abap_false.
+      replay_live( ).
+      RETURN.
+    ENDIF.
+
+    IF i_direction = 'TB' OR i_direction = 'TD'.
       REPLACE FIRST OCCURRENCE OF 'flowchart LR' IN lv_mm WITH 'flowchart TD'.
     ENDIF.
 
@@ -708,6 +729,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     button  = VALUE #(
      ( function = 'TD' icon = CONV #( icon_view_expand_vertical ) quickinfo = 'Vertical' text = '' )
      ( function = 'LR' icon = CONV #( icon_view_expand_horizontal ) quickinfo = 'Horizontal' text = '' )
+     ( function = 'BACK' icon = CONV #( icon_back ) quickinfo = 'Back to calls graph' text = 'Back' )
      ( butn_type = 3  )
      ( function = 'TEXT' icon = CONV #( icon_wd_caption ) quickinfo = 'Mermaid Diagram text' text = '' )
                     ).
@@ -726,6 +748,15 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
   METHOD hnd_toolbar.
 
+    IF fcode = 'BACK'.
+      IF mv_type = 'LIVE' AND mv_detail = abap_true.
+        CLEAR mv_detail.
+        open_mermaid( mv_live_source ).
+        replay_live( ).
+      ENDIF.
+      RETURN.
+    ENDIF.
+
     IF fcode = 'TEXT'.
       DATA: mm_string TYPE string,
             ref       TYPE REF TO data.
@@ -743,9 +774,13 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         magic_search( fcode ).
       WHEN 'LIVE'.
         IF fcode = 'TD' OR fcode = 'LR'.
-          CLEAR mv_live_source.
-          steps_flow( fcode ).
-          replay_live( ).
+          IF mv_detail = abap_true.
+            magic_search( fcode ).
+          ELSE.
+            CLEAR mv_live_source.
+            steps_flow( fcode ).
+            replay_live( ).
+          ENDIF.
         ENDIF.
 
     ENDCASE.

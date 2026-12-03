@@ -25,6 +25,7 @@ CLASS zcl_smd_code_scheme DEFINITION
                 it_kw        TYPE zcl_smd_window=>tt_kword OPTIONAL
                 io_scan      TYPE REF TO cl_ci_scan OPTIONAL
                 i_title      TYPE string OPTIONAL
+                i_line       TYPE i OPTIONAL
       RETURNING VALUE(rv_mm) TYPE string.
 
   PRIVATE SECTION.
@@ -135,6 +136,23 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
     DATA lt_cond TYPE STANDARD TABLE OF ts_cond WITH EMPTY KEY.
 
     DATA(lt_lines) = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
+
+    IF i_line > 0.
+      DATA lv_first TYPE i.
+      DATA lv_last TYPE i.
+      LOOP AT lt_lines INTO DATA(ls_method)
+        WHERE kind = 'O' AND ( word = 'METHOD' OR word = 'FORM' OR word = 'MODULE' ).
+        IF ls_method-line <= i_line AND ls_method-all + 1 >= i_line.
+          lv_first = ls_method-line.
+          lv_last = ls_method-all + 1.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      IF lv_first = 0.
+        RETURN.
+      ENDIF.
+      DELETE lt_lines WHERE line < lv_first OR line > lv_last.
+    ENDIF.
 
     " Running count of plain statements, so the number of operations between
     " two lines is one subtraction rather than a scan.

@@ -187,14 +187,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
      ( function  = 'DO_SEARCH' butn_type = 0 icon = icon_search text = 'Search'
        quickinfo = 'Search the variables history' )
      ( butn_type = 3 )
-     ( function  = 'PREV_HIT' butn_type = 0 icon = icon_arrow_left
-       quickinfo = 'Previous hit' )
-     ( function  = 'NEXT_HIT' butn_type = 0 icon = icon_arrow_right
-       quickinfo = 'Next hit' )
-     ( butn_type = 3 )
-     ( function  = 'HIT_LIST' butn_type = 0 icon = icon_list
-       quickinfo = 'All hits as a table' )
-     ( butn_type = 3 )
      ( function  = 'STEPS' butn_type = 0 icon = icon_next_step text = 'Steps'
        quickinfo = 'Recorded steps as a table' )
      ( function  = 'HISTORY' butn_type = 0 icon = icon_history text = 'History'
@@ -205,7 +197,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
      ( butn_type = 3 )
      ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
        THEN VALUE #( function = 'LIVEDBG' icon = icon_workflow_process text = 'Live Debug' ) ) )
-     ( function = 'SMART' icon = icon_wizard text = 'Calculations Flow' )
      ( function = 'COVERAGE' icon = icon_wizard text = 'Coverage' ) ).
 
   ENDMETHOD.
@@ -216,16 +207,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     CASE e_ucomm.
       WHEN 'DO_SEARCH'.
         do_search( ).
-      WHEN 'PREV_HIT'.
-        show_hit( m_hit - 1 ).
-      WHEN 'NEXT_HIT'.
-        show_hit( m_hit + 1 ).
-      WHEN 'HIT_LIST'.
-        IF mt_hits IS NOT INITIAL.
-          zcl_smd_appl=>open_int_table( i_name    = m_hits_title
-                                        it_tab    = mt_hits
-                                        io_window = mo_debugger->mo_window ).
-        ENDIF.
       WHEN 'STEPS'.
         show_steps( ).
       WHEN 'HISTORY'.
@@ -482,12 +463,8 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     m_hit = i_index.
     READ TABLE mt_hits INTO DATA(ls_hit) INDEX m_hit.
 
-    "the hit's step is the step whose statement WROTE the value, and the
-    "history shows a step before its own statement ran - so stop one step
-    "later, where the new value is actually visible in the trees
-    IF mo_debugger->goto_hist_step( ls_hit-step + 1 ) IS INITIAL.
-      mo_debugger->goto_hist_step( ls_hit-step ). "the hit is the last step
-    ENDIF.
+    "Navigate to the exact recorded location displayed in the hit list.
+    mo_debugger->goto_hist_step( ls_hit-step ).
 
     IF mo_hits_alv IS BOUND.
       mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
