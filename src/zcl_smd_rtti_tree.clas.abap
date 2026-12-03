@@ -56,6 +56,10 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
           mt_vars         TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mt_classes_leaf TYPE TABLE OF t_classes_leaf,
           m_prg_info      TYPE tpda_scr_prg_info,
+          "DIAGNOSTIC: structure components that ASSIGN COMPONENT could not
+          "reach and that the debugger therefore skipped. Remove with the
+          "other counters.
+          m_e_comp        TYPE i,
           mo_debugger     TYPE REF TO zcl_smd_debugger_base,
           m_tree          TYPE REF TO cl_gui_alv_tree.
 
@@ -520,9 +524,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     "While it is on, the tree is sent every step - remove both together.
     DATA(ls_hdr) = ms_hdr.
     ls_hdr-heading = |{ ms_hdr-heading } a{ m_n_add }/{ m_e_add }| &&
-                     | u{ m_n_upd }/{ m_e_upd } d{ m_n_del }/{ m_e_del }|.
+                     | u{ m_n_upd }/{ m_e_upd } d{ m_n_del }/{ m_e_del }| &&
+                     | c{ m_e_comp }|. "components the debugger could not reach
     m_tree->set_hierarchy_header( is_hierarchy_header = ls_hdr ).
-    CLEAR: m_n_add, m_e_add, m_n_upd, m_e_upd, m_n_del, m_e_del.
+    CLEAR: m_n_add, m_e_add, m_n_upd, m_e_upd, m_n_del, m_e_del, m_e_comp.
 
     "nothing changed since the last call - the control already shows it
     IF m_dirty IS INITIAL AND i_force IS INITIAL.
@@ -534,6 +539,21 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       m_tree->expand_node( EXPORTING i_node_key = lv_key EXCEPTIONS OTHERS = 1 ).
     ENDLOOP.
     CLEAR mt_expand.
+
+    "DIAGNOSTIC: open the folders to the full depth on every display - the
+    "expand list is emptied after the first one, so without this nothing
+    "would open on later steps and the added nodes stay invisible.
+    "Remove together with the counters.
+    IF m_globals_key IS NOT INITIAL.
+      m_tree->expand_node( EXPORTING i_node_key    = m_globals_key
+                                     i_level_count = 99
+                           EXCEPTIONS OTHERS       = 1 ).
+    ENDIF.
+    IF m_locals_key IS NOT INITIAL.
+      m_tree->expand_node( EXPORTING i_node_key    = m_locals_key
+                                     i_level_count = 99
+                           EXCEPTIONS OTHERS       = 1 ).
+    ENDIF.
 
     m_tree->frontend_update( EXCEPTIONS OTHERS = 1 ).
     IF sy-subrc = 0.
