@@ -183,6 +183,27 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
                                   is_row TYPE ts_table
                                   i_text TYPE lvc_value.
 
+    "! The part all three traversals share: resolve the parent, find the
+    "! node of this variable and decide between keeping it, refreshing its
+    "! row and replacing it; then record it in mt_vars.
+    "! What "unchanged" means differs per kind, hence the two switches:
+    "! a structure compares only its type (its components report
+    "! themselves), a table only its content (every clone has a freshly
+    "! generated type name), an element both.
+    METHODS upsert_node
+      IMPORTING is_var        TYPE zcl_smd_appl=>var_table
+                i_parent_key  TYPE lvc_nkey
+                i_rel         TYPE salv_de_node_relation
+                is_row        TYPE ts_table
+                i_text        TYPE lvc_value
+                i_icon        TYPE tv_image OPTIONAL
+                ir_ref        TYPE REF TO data OPTIONAL
+                i_type        TYPE string OPTIONAL
+                i_check_type  TYPE abap_bool DEFAULT abap_true
+                i_check_value TYPE abap_bool DEFAULT abap_true
+                i_folder      TYPE abap_bool DEFAULT abap_true
+      RETURNING VALUE(r_key)  TYPE lvc_nkey.
+
     METHODS build_fcat RETURNING VALUE(rt_fcat) TYPE lvc_t_fcat.
 
     METHODS hndl_double_click FOR EVENT node_double_click OF cl_gui_alv_tree
@@ -361,6 +382,119 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
     IF sy-subrc = 0.
       m_dirty = abap_true.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD upsert_node.
+
+    DATA: lv_parent TYPE lvc_nkey,
+          lv_rel    TYPE salv_de_node_relation.
+
+    lv_rel = i_rel.
+
+    "a class attribute hangs under its Public/Private/Protected node
+    IF is_var-cl_leaf IS NOT INITIAL.
+      add_obj_nodes( is_var = is_var ).
+      READ TABLE mt_classes_leaf WITH KEY name = is_var-parent
+                                          type = is_var-cl_leaf INTO DATA(leaf).
+      IF sy-subrc = 0.
+        lv_parent = leaf-key.
+      ENDIF.
+    ELSE.
+      lv_parent = i_parent_key.
+    ENDIF.
+
+    IF lv_parent IS INITIAL.
+      lv_parent = i_parent_key.
+      lv_rel    = i_rel.
+    ENDIF.
+
+    DATA(lv_node) = find_var_node( is_var-name ).
+
+    IF lv_node IS NOT INITIAL.
+      READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
+      IF sy-subrc = 0.
+
+        IF i_check_type IS INITIAL OR is_var-type = var-type.
+
+          "same variable: refresh the row when the value moved, otherwise
+          "leave the node alone. Either way the caller gets its key - the
+          "components of a structure are attached to it.
+          DATA(lv_changed) = abap_false.
+          IF i_check_value = abap_true.
+            TRY.
+                ASSIGN var-ref->* TO FIELD-SYMBOL(<old>).
+                DATA(lv_old_ok) = xsdbool( sy-subrc = 0 ).
+                ASSIGN ir_ref->* TO FIELD-SYMBOL(<new>).
+                IF lv_old_ok = abap_true AND sy-subrc = 0 AND <old> NE <new>.
+                  lv_changed = abap_true.
+                ENDIF.
+              CATCH cx_root.
+                lv_changed = abap_true. "not comparable - treat as changed
+            ENDTRY.
+          ENDIF.
+
+          IF lv_changed = abap_true.
+            update_node( i_key = lv_node is_row = is_row i_text = i_text ).
+            READ TABLE mt_vars ASSIGNING FIELD-SYMBOL(<upd>) WITH KEY name = is_var-name.
+            IF sy-subrc = 0.
+              <upd>-ref  = ir_ref.
+              <upd>-step = mo_debugger->m_step - mo_debugger->m_step_delta.
+              IF i_type IS NOT INITIAL.
+                <upd>-type = i_type.
+              ENDIF.
+            ENDIF.
+          ENDIF.
+
+          r_key = lv_node.
+          RETURN.
+        ENDIF.
+
+        "another type behind the same name: the node is really replaced
+        lv_parent = var-key.
+        lv_rel    = if_salv_c_node_relation=>next_sibling.
+        DELETE mt_vars WHERE name = is_var-name.
+      ENDIF.
+    ENDIF.
+
+    r_key = insert_node( i_parent = lv_parent
+                         i_rel    = map_rel( lv_rel )
+                         is_row   = is_row
+                         i_text   = i_text
+                         i_icon   = i_icon
+                         i_folder = i_folder ).
+    IF r_key IS INITIAL.
+      "stale sibling or parent key - retry straight under the parent
+      r_key = insert_node( i_parent = i_parent_key
+                           i_rel    = map_rel( i_rel )
+                           is_row   = is_row
+                           i_text   = i_text
+                           i_icon   = i_icon
+                           i_folder = i_folder ).
+      IF r_key IS INITIAL.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<vars>).
+    <vars>-key       = r_key.
+    <vars>-stack     = mo_debugger->ms_stack-stacklevel.
+    <vars>-step      = mo_debugger->m_step - mo_debugger->m_step_delta.
+    <vars>-program   = mo_debugger->mo_window->m_prg-program.
+    <vars>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
+    <vars>-eventname = mo_debugger->mo_window->m_prg-eventname.
+    <vars>-leaf      = m_leaf.
+    <vars>-name      = is_var-name.
+    <vars>-short     = is_var-short.
+    <vars>-ref       = ir_ref.
+    <vars>-cl_leaf   = is_var-cl_leaf.
+    <vars>-path      = is_var-path.
+    <vars>-type      = i_type.
+
+    IF lv_rel = if_salv_c_node_relation=>next_sibling AND lv_node IS NOT INITIAL.
+      purge_node( lv_node ).
     ENDIF.
 
   ENDMETHOD.
@@ -676,12 +810,9 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     DATA: o_elem_descr TYPE REF TO cl_abap_elemdescr,
           tree         TYPE ts_table,
           text         TYPE lvc_value,
-          icon         TYPE tv_image,
-          key          TYPE lvc_nkey,
-          rel          TYPE salv_de_node_relation.
+          icon         TYPE tv_image.
 
     o_elem_descr ?= io_type_descr.
-    rel = i_rel.
 
     IF is_var-instance NE '{A:initial}'.
       tree-typename = o_elem_descr->absolute_name.
@@ -714,85 +845,17 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     tree-fullname = is_var-name.
     tree-path     = is_var-path.
 
-    IF is_var-cl_leaf IS NOT INITIAL.
-      add_obj_nodes( is_var = is_var ).
-      READ TABLE mt_classes_leaf WITH KEY name = is_var-parent type = is_var-cl_leaf INTO DATA(leaf).
-      IF sy-subrc = 0.
-        key = leaf-key.
-      ENDIF.
-    ELSE.
-      key = i_parent_key.
-    ENDIF.
-
-    IF key IS INITIAL.
-      key = i_parent_key.
-      rel = i_rel.
-    ENDIF.
-
-    DATA(lv_node) = find_var_node( is_var-name ).
-
-    IF lv_node IS NOT INITIAL.
-      READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
-      IF sy-subrc = 0.
-        TRY.
-            FIELD-SYMBOLS <old_value> TYPE any.
-            ASSIGN var-ref->* TO <old_value>.
-            IF sy-subrc = 0.
-              IF is_var-type = var-type.
-                IF <old_value> NE <new_value>.
-                  "the value changed - refresh this row, nothing structural
-                  update_node( i_key = lv_node is_row = tree i_text = text ).
-                  READ TABLE mt_vars ASSIGNING FIELD-SYMBOL(<upd>) WITH KEY name = is_var-name.
-                  IF sy-subrc = 0.
-                    <upd>-ref  = is_var-ref.
-                    <upd>-step = mo_debugger->m_step - mo_debugger->m_step_delta.
-                  ENDIF.
-                  e_root_key = lv_node.
-                  RETURN.
-                ELSE.
-                  IF <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
-                    "falls through: the variable has to disappear
-                  ELSE.
-                    e_root_key = lv_node. "unchanged - hand the key back
-                    RETURN.
-                  ENDIF.
-                ENDIF.
-              ENDIF.
-            ENDIF.
-          CATCH cx_root.
-            "The previous value cannot be compared with this type.
-        ENDTRY.
-      ENDIF.
-    ENDIF.
-
-    e_root_key = insert_node( i_parent = key
-                              i_rel    = map_rel( rel )
-                              is_row   = tree
-                              i_text   = text
-                              i_icon   = icon
-                              i_folder = abap_true ).
-    IF e_root_key IS INITIAL.
-      RETURN.
-    ENDIF.
-
-    APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<new_var>).
-    <new_var>-stack     = mo_debugger->ms_stack-stacklevel.
-    <new_var>-step      = mo_debugger->m_step - mo_debugger->m_step_delta.
-    <new_var>-program   = mo_debugger->mo_window->m_prg-program.
-    <new_var>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
-    <new_var>-eventname = mo_debugger->mo_window->m_prg-eventname.
-    <new_var>-leaf      = m_leaf.
-    <new_var>-name      = is_var-name.
-    <new_var>-short     = is_var-short.
-    <new_var>-key       = e_root_key.
-    <new_var>-ref       = is_var-ref.
-    <new_var>-cl_leaf   = is_var-cl_leaf.
-    <new_var>-type      = o_elem_descr->absolute_name.
-    <new_var>-path      = is_var-path.
-
-    IF lv_node IS NOT INITIAL.
-      purge_node( lv_node ).
-    ENDIF.
+    "an element is unchanged when neither its type nor its value moved
+    e_root_key = upsert_node( is_var        = is_var
+                              i_parent_key  = i_parent_key
+                              i_rel         = i_rel
+                              is_row        = tree
+                              i_text        = text
+                              i_icon        = icon
+                              ir_ref        = is_var-ref
+                              i_type        = CONV string( o_elem_descr->absolute_name )
+                              i_check_type  = abap_true
+                              i_check_value = abap_true ).
 
   ENDMETHOD.
 
