@@ -122,6 +122,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           m_history              TYPE x,
           m_visualization        TYPE x,
           m_varhist              TYPE x,
+          m_skip_std_objects     TYPE x,
           m_zcode                TYPE x,
           m_direction            TYPE x,
           m_prg                  TYPE tpda_scr_prg_info,

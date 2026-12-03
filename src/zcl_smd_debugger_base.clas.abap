@@ -931,11 +931,24 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           o_descr = cl_tpda_script_data_descr=>factory( <symobjref>-instancename ).
           o_object ?= o_descr.
 
+          DATA(name) = o_object->classname( ).
+          IF mo_window->m_skip_std_objects IS NOT INITIAL.
+            DATA(lv_class_program) = CONV string( name ).
+            IF lv_class_program+0(1) = '\'.
+              lv_class_program = ms_stack-program.
+            ELSEIF lv_class_program+0(1) = '/'.
+              lv_class_program = lv_class_program && '='.
+            ENDIF.
+            IF is_z_or_custom_code( lv_class_program ) = abap_false.
+              DELETE mt_active_objects WHERE table_line = <symobjref>-instancename.
+              RETURN.
+            ENDIF.
+          ENDIF.
+
           attributes = o_object->attributes( ).
           DELETE attributes WHERE instantiation = 1.
           SORT attributes BY acckind name.
 
-          DATA(name) = o_object->classname( ).
           DATA(obj_ind) =  get_obj_index( <symobjref>-instancename ).
 
           READ TABLE mt_classes_types WITH KEY full = obj_ind TRANSPORTING NO FIELDS.
