@@ -528,6 +528,12 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD hnd_node_click.
+    IF mv_type = 'LIVE' AND action = 'SMDBACK'.
+      CLEAR mv_detail.
+      open_mermaid( mv_live_source ).
+      replay_live( ).
+      RETURN.
+    ENDIF.
     CHECK mv_type = 'LIVE' AND action CP 'SMDNODE_*'.
     DATA(lv_id) = CONV i( action+8 ).
     READ TABLE mt_live_names INDEX lv_id INTO DATA(lv_name).
@@ -598,6 +604,30 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     ENDIF.
 
     open_mermaid( lv_mm ).
+    IF mv_type = 'LIVE' AND mv_detail = abap_true.
+      DATA lv_detail_html TYPE string.
+      CALL METHOD mo_diagram->('GET_CURRENT_HTML_STRING') RECEIVING result = lv_detail_html.
+      DATA(lv_back_html) = '<form action="sapevent:SMDBACK" method="post" '
+        && 'style="position:fixed;top:8px;right:8px;z-index:9999">'
+        && '<button type="submit">Back</button></form></body>'.
+      REPLACE FIRST OCCURRENCE OF '</body>' IN lv_detail_html WITH lv_back_html.
+      DATA lt_detail_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
+      DATA lv_offset TYPE i.
+      WHILE lv_offset < strlen( lv_detail_html ).
+        DATA(lv_length) = strlen( lv_detail_html ) - lv_offset.
+        IF lv_length > 255.
+          lv_length = 255.
+        ENDIF.
+        APPEND lv_detail_html+lv_offset(lv_length) TO lt_detail_html.
+        ADD lv_length TO lv_offset.
+      ENDWHILE.
+      DATA lo_viewer TYPE REF TO cl_gui_html_viewer.
+      CALL METHOD mo_diagram->('GET_HTML_VIEWER') RECEIVING result = lo_viewer.
+      SET HANDLER me->hnd_node_click FOR lo_viewer.
+      DATA lv_url TYPE cnht_url.
+      lo_viewer->load_data( IMPORTING assigned_url = lv_url CHANGING data_table = lt_detail_html ).
+      lo_viewer->show_data( url = lv_url ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD parse_call.
@@ -729,7 +759,6 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     button  = VALUE #(
      ( function = 'TD' icon = CONV #( icon_view_expand_vertical ) quickinfo = 'Vertical' text = '' )
      ( function = 'LR' icon = CONV #( icon_view_expand_horizontal ) quickinfo = 'Horizontal' text = '' )
-     ( function = 'BACK' icon = CONV #( icon_back ) quickinfo = 'Back to calls graph' text = 'Back' )
      ( butn_type = 3  )
      ( function = 'TEXT' icon = CONV #( icon_wd_caption ) quickinfo = 'Mermaid Diagram text' text = '' )
                     ).
@@ -747,15 +776,6 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD hnd_toolbar.
-
-    IF fcode = 'BACK'.
-      IF mv_type = 'LIVE' AND mv_detail = abap_true.
-        CLEAR mv_detail.
-        open_mermaid( mv_live_source ).
-        replay_live( ).
-      ENDIF.
-      RETURN.
-    ENDIF.
 
     IF fcode = 'TEXT'.
       DATA: mm_string TYPE string,
