@@ -411,6 +411,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     mo_splitter_var->set_row_height( id = 1 height = 5 ).
     IF mo_history_slider IS INITIAL.
       CREATE OBJECT mo_history_slider EXPORTING parent = mo_slider_container.
+      mo_history_slider->set_registered_events(
+        VALUE #( ( eventid = mo_history_slider->m_id_sapevent ) ) ).
       SET HANDLER me->hnd_history_slider FOR mo_history_slider.
     ENDIF.
     READ TABLE mo_debugger->mt_steps INDEX lines( mo_debugger->mt_steps ) INTO DATA(ls_last_step).
@@ -421,9 +423,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDIF.
     DATA(lv_html) = |<html><body style="margin:0;font:12px Arial;white-space:nowrap">|
       && |<input type="range" min="1" max="{ lv_total }" value="{ lv_current }" |
-      && |style="width:75%;vertical-align:middle" onchange="var f=document.createElement('form');|
+      && |style="width:75%;vertical-align:middle" |
+      && |oninput="document.getElementById('smd-position').textContent=this.value" |
+      && |onchange="var f=document.createElement('form');|
       && |f.method='post';f.action='sapevent:STEP_'+this.value;document.body.appendChild(f);f.submit()">|
-      && | { lv_current } / { lv_total }</body></html>|.
+      && | <span id="smd-position">{ lv_current }</span> / { lv_total }</body></html>|.
     DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
     DATA lv_offset TYPE i VALUE 0.
     WHILE lv_offset < strlen( lv_html ).
