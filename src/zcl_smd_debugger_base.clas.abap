@@ -885,12 +885,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD create_reference.
 
-    "The caller records the reference itself. Expanding any object here while
-    "F8 is running can walk a large GUI object graph and block the frontend.
-    IF mo_window->m_debug_button = 'F8'.
-      RETURN.
-    ENDIF.
-
     DATA: obj        LIKE LINE OF mt_obj,
           lr_struc   TYPE REF TO data,
           o_object   TYPE REF TO cl_tpda_script_objectdescr,
