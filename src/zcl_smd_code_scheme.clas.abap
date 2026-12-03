@@ -222,10 +222,24 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
       ENDLOOP.
     ENDIF.
     IF i_logic = abap_true.
-      LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<plain>) WHERE kind = 'P'.
-        IF <plain>-word <> 'CALL' AND <plain>-word <> 'RETURN' AND <plain>-word <> 'EXIT'
-           AND <plain>-word <> 'CONTINUE' AND <plain>-word <> 'RAISE' AND <plain>-word <> 'LEAVE'.
+      DATA lv_run_start TYPE i.
+      DATA lv_run_count TYPE i.
+      LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<plain>).
+        IF <plain>-kind = 'P' AND <plain>-word IS NOT INITIAL
+           AND c_decls NS | { <plain>-word } |
+           AND <plain>-word <> 'CALL' AND <plain>-word <> 'RETURN' AND <plain>-word <> 'EXIT'
+           AND <plain>-word <> 'CONTINUE' AND <plain>-word <> 'RAISE' AND <plain>-word <> 'LEAVE'
+           AND <plain>-text NS '->' AND <plain>-text NS '=>'.
+          IF lv_run_start = 0.
+            lv_run_start = sy-tabix.
+          ENDIF.
+          ADD 1 TO lv_run_count.
           CLEAR <plain>-word.
+          READ TABLE lt_lines ASSIGNING FIELD-SYMBOL(<run_start>) INDEX lv_run_start.
+          <run_start>-word = 'SMDOPS'.
+          <run_start>-text = |{ lv_run_count } operations|.
+        ELSEIF <plain>-word IS NOT INITIAL OR <plain>-kind <> 'P'.
+          CLEAR: lv_run_start, lv_run_count.
         ENDIF.
       ENDLOOP.
     ENDIF.
