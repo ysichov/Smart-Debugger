@@ -151,6 +151,8 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
     DATA mt_outtab TYPE tt_table.
 
     DATA ms_hdr TYPE treev_hhdr.
+    "folders to open at the next display - filled when they are created
+    DATA mt_expand TYPE lvc_t_nkey.
     "cl_gui_alv_tree has no toolbar object of its own, so the buttons get
     "their own control above the tree - the same way the main window does it
     DATA mo_splitter TYPE REF TO cl_gui_splitter_container.
@@ -421,7 +423,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
            m_ldb_key,
            m_class_key,
            mt_vars,
-           mt_classes_leaf.
+           mt_classes_leaf,
+           mt_expand.
 
   ENDMETHOD.
 
@@ -493,13 +496,17 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD display.
 
-    "nothing changed since the last call - the control already shows it
-    IF m_dirty IS INITIAL AND i_force IS INITIAL.
-      RETURN.
-    ENDIF.
+    "No skipping on m_dirty here. Gating the update on it was my own
+    "optimization and it is what left the tree empty: the flag does not
+    "cover every path that changes the control, and a missed update means
+    "nodes that exist in the model are never shown. Send always; the saving
+    "can come back once it is clear which paths really change something.
 
-    "no automatic expansion: what the user opened stays open, because the
-    "nodes are updated now instead of being recreated on every step
+    LOOP AT mt_expand INTO DATA(lv_key).
+      m_tree->expand_node( EXPORTING i_node_key = lv_key EXCEPTIONS OTHERS = 1 ).
+    ENDLOOP.
+    CLEAR mt_expand.
+
     m_tree->frontend_update( EXCEPTIONS OTHERS = 1 ).
     IF sy-subrc = 0.
       CLEAR m_dirty.
@@ -1033,8 +1040,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     CASE i_name.
       WHEN 'Locals'.
         m_locals_key = main_node_key.
+        APPEND main_node_key TO mt_expand.
       WHEN 'Globals'.
         m_globals_key = main_node_key.
+        APPEND main_node_key TO mt_expand.
       WHEN 'LDB'.                           m_ldb_key     = main_node_key.
       WHEN 'Class-data global variables'.   m_class_key   = main_node_key.
       WHEN 'System variables'.              m_syst_key    = main_node_key.
