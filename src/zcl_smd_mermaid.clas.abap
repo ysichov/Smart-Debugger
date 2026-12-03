@@ -22,6 +22,8 @@ CLASS zcl_smd_mermaid DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUB
       replay_live,
       refresh,
       hnd_live_close FOR EVENT close OF cl_gui_dialogbox_container,
+      hnd_node_click FOR EVENT sapevent OF cl_gui_html_viewer
+        IMPORTING action frame getdata postdata query_table,
       magic_search IMPORTING i_direction TYPE ui_func OPTIONAL,
       code_execution_scanner,
       parse_call IMPORTING i_program TYPE program i_index TYPE i i_stack TYPE i i_event TYPE string,
@@ -128,6 +130,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
           ENDIF.
         ENDLOOP.
         steps_flow( ).
+        replay_live( ).
     ENDCASE.
 
   ENDMETHOD.
@@ -207,6 +210,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     ENDIF.
 
     LOOP AT copy ASSIGNING FIELD-SYMBOL(<copy>).
+      CLEAR entity.
       IF <copy>-eventtype = 'METHOD'.
         SPLIT <copy>-program AT '=' INTO TABLE parts.
         <copy>-eventname = entity-name = |"{ parts[ 1 ] }->{ <copy>-eventname }"|.
@@ -231,7 +235,13 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
     "Declare nodes explicitly: a trace with no call edge must still draw.
     LOOP AT entities INTO DATA(ls_entity).
-      mm_string = |{ mm_string }{ sy-tabix }({ ls_entity-name })\n|.
+      IF mv_type = 'LIVE'.
+        DATA(lv_label) = ls_entity-name.
+        REPLACE ALL OCCURRENCES OF '"' IN lv_label WITH ''.
+        mm_string = |{ mm_string }{ sy-tabix }("{ lv_label }")\n|.
+      ELSE.
+        mm_string = |{ mm_string }{ sy-tabix }({ ls_entity-name })\n|.
+      ENDIF.
     ENDLOOP.
     IF mv_type = 'LIVE'.
       CLEAR mt_live_names.
@@ -279,7 +289,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         "skip self-loops (same node id on both ends - e.g. recursion or a name
         "collision) and already-drawn edges
         IF sy-subrc <> 0 AND ind-from <> ind-to.
-          mm_string = |{ mm_string }{ ind-from }({ ls_caller-name }) --> { ind-to }({ step2-eventname })\n|.
+          mm_string = |{ mm_string }{ ind-from } --> { ind-to }\n|.
           APPEND ind TO indexes.
         ENDIF.
       ENDIF.
@@ -297,7 +307,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     IF mv_type = 'LIVE'.
       mv_live_source = mm_string.
       mv_live_count = lines( mo_debugger->mt_steps ).
-      show_live_step( ).
+      open_mermaid( mv_live_source ).
     ELSE.
       open_mermaid( mm_string ).
     ENDIF.
@@ -358,7 +368,8 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     CALL METHOD mo_diagram->('GET_CURRENT_HTML_STRING') RECEIVING result = lv_html.
 
     DATA: lv_sequence TYPE string,
-          lv_previous TYPE i.
+          lv_numbers  TYPE string,
+          lv_levels   TYPE string.
     LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
       IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_false.
         CONTINUE.
@@ -375,27 +386,49 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         lv_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
       ENDIF.
       READ TABLE mt_live_names WITH KEY table_line = lv_name TRANSPORTING NO FIELDS.
-      IF sy-subrc <> 0 OR sy-tabix = lv_previous.
+      IF sy-subrc <> 0.
         CONTINUE.
       ENDIF.
-      lv_previous = sy-tabix.
       IF lv_sequence IS NOT INITIAL.
         lv_sequence = lv_sequence && ','.
+        lv_numbers = lv_numbers && ','.
+        lv_levels = lv_levels && ','.
       ENDIF.
       lv_sequence = lv_sequence && |{ sy-tabix }|.
+      lv_numbers = lv_numbers && |{ ls_step-step }|.
+      lv_levels = lv_levels && |{ ls_step-stacklevel }|.
     ENDLOOP.
 
-    DATA(lv_script) = '<script>(function(){'
-      && 'var ids=[' && lv_sequence && '],pos=0;'
-      && 'function paint(){var svg=document.querySelector("svg");'
-      && 'if(!svg){setTimeout(paint,100);return;}'
-      && 'if(pos>=ids.length){return;}'
-      && 'var n=svg.querySelector("[id^=flowchart-"+ids[pos]+"-]");'
-      && 'if(n){n.querySelectorAll("rect,polygon,ellipse,path").forEach(function(s){'
-      && 's.style.fill="#4caf50";s.style.stroke="#2e7d32";});'
-      && 'n.querySelectorAll("text,span").forEach(function(s){s.style.color="#fff";s.style.fill="#fff";});}'
-      && 'pos++;setTimeout(paint,120);}'
-      && 'paint();})();</script></body>'.
+    DATA(lv_script) = '<button id="smd-run" style="position:fixed;top:8px;right:8px;z-index:9999">Run</button>'
+      && '<script>(function(){var ids=[' && lv_sequence && '],steps=[' && lv_numbers
+      && '],levels=[' && lv_levels && '],pos=0,previous=null,timer=null,counts={};'
+      && 'function node(id){var svg=document.querySelector("svg");'
+      && 'return svg&&svg.querySelector("[id^=flowchart-"+id+"-]");}'
+      && 'function color(n,on){if(!n)return;'
+      && 'n.querySelectorAll("rect,polygon,ellipse,path").forEach(function(s){'
+      && 's.style.fill=on?"#4caf50":"";s.style.stroke=on?"#2e7d32":"";});'
+      && 'n.querySelectorAll("text,span").forEach(function(s){'
+      && 's.style.color=on?"#fff":"";s.style.fill=on?"#fff":"";});}'
+      && 'function paint(){if(pos>=ids.length){timer=null;return;}'
+      && 'if(!document.querySelector("svg")){timer=setTimeout(paint,100);return;}'
+      && 'color(previous,false);previous=node(ids[pos]);color(previous,true);'
+      && 'counts[ids[pos]]=(counts[ids[pos]]||0)+1;'
+      && 'if(previous){var l=previous.querySelector(".nodeLabel");'
+      && 'if(l)l.textContent=l.textContent.replace(/\s*\(\d+\)$/, "")+" ("+counts[ids[pos]]+")";}'
+      && 'var h=node("hdr");if(h){var label=h.querySelector(".nodeLabel")||h;'
+      && 'label.textContent="Step "+steps[pos]+" | stack "+levels[pos];}'
+      && 'pos++;timer=setTimeout(paint,30);}'
+      && 'document.getElementById("smd-run").onclick=function(){'
+      && 'if(timer)clearTimeout(timer);color(previous,false);previous=null;pos=0;'
+      && 'Object.keys(counts).forEach(function(id){var n=node(id);if(!n)return;'
+      && 'var l=n.querySelector(".nodeLabel");if(l)l.textContent=l.textContent.replace(/\s*\(\d+\)$/, "");});'
+      && 'counts={};paint();};'
+      && 'document.addEventListener("click",function(e){'
+      && 'var n=e.target.closest("g.node");if(!n)return;'
+      && 'var m=/flowchart-(\d+)-/.exec(n.id);if(!m)return;'
+      && 'var f=document.createElement("form");f.method="post";'
+      && 'f.action="sapevent:SMDNODE_"+m[1];document.body.appendChild(f);f.submit();});'
+      && '})();</script></body>'.
     REPLACE FIRST OCCURRENCE OF '</body>' IN lv_html WITH lv_script.
 
     DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
@@ -410,10 +443,48 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     ENDWHILE.
     DATA lo_viewer TYPE REF TO cl_gui_html_viewer.
     CALL METHOD mo_diagram->('GET_HTML_VIEWER') RECEIVING result = lo_viewer.
+    SET HANDLER me->hnd_node_click FOR lo_viewer.
     DATA lv_url TYPE cnht_url.
     lo_viewer->load_data( IMPORTING assigned_url = lv_url CHANGING data_table = lt_html ).
     lo_viewer->show_data( url = lv_url ).
 
+  ENDMETHOD.
+
+  METHOD hnd_node_click.
+    CHECK mv_type = 'LIVE' AND action CP 'SMDNODE_*'.
+    DATA(lv_id) = CONV i( action+8 ).
+    READ TABLE mt_live_names INDEX lv_id INTO DATA(lv_name).
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
+      DATA(lv_step_name) = ||.
+      IF ls_step-eventtype = 'METHOD'.
+        DATA: lv_class TYPE string,
+              lv_rest  TYPE string.
+        SPLIT ls_step-program AT '=' INTO lv_class lv_rest.
+        lv_step_name = |"{ lv_class }->{ ls_step-eventname }"|.
+      ELSEIF ls_step-eventtype = 'FUNCTION'.
+        lv_step_name = |"FUNCTION:{ ls_step-eventname }"|.
+      ELSE.
+        lv_step_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
+      ENDIF.
+      IF lv_step_name = lv_name.
+        READ TABLE mo_debugger->mo_window->mt_source
+          WITH KEY include = ls_step-include TRANSPORTING NO FIELDS.
+        IF sy-subrc <> 0.
+          zcl_smd_source_parser=>parse_tokens(
+            i_program = ls_step-include io_debugger = mo_debugger ).
+        ENDIF.
+        DATA(ls_current) = mo_debugger->mo_window->m_prg.
+        mo_debugger->mo_window->m_prg-include = ls_step-include.
+        mo_debugger->mo_window->set_program( ls_step-include ).
+        mo_debugger->mo_window->set_program_line( ls_step-line ).
+        mo_debugger->mo_window->m_prg = ls_current.
+        EXIT.
+      ENDIF.
+    ENDLOOP.
   ENDMETHOD.
 
   METHOD magic_search.
@@ -564,19 +635,10 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   METHOD add_toolbar_buttons.
 
     DATA: button TYPE ttb_button,
-          steps  TYPE ttb_button,
           events TYPE cntl_simple_events,
           event  LIKE LINE OF events.
 
-    "Run replays recorded steps; it never advances the debuggee.
-    IF mv_type = 'LIVE'.
-      steps = VALUE #(
-       ( function = 'LIVERUN' icon = CONV #( icon_execute_object ) quickinfo = 'Replay recorded call history' text = 'Run' )
-       ( butn_type = 3  ) ).
-    ENDIF.
-
     button  = VALUE #(
-     ( LINES OF steps )
      ( function = 'TD' icon = CONV #( icon_view_expand_vertical ) quickinfo = 'Vertical' text = '' )
      ( function = 'LR' icon = CONV #( icon_view_expand_horizontal ) quickinfo = 'Horizontal' text = '' )
      ( butn_type = 3  )
@@ -596,12 +658,6 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD hnd_toolbar.
-
-    "Replay the existing trace without invoking debugger_controller.
-    IF fcode = 'LIVERUN'.
-      replay_live( ).
-      RETURN.
-    ENDIF.
 
     IF fcode = 'TEXT'.
       DATA: mm_string TYPE string,
