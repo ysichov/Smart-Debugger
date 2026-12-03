@@ -48,7 +48,13 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
              num    TYPE decfloat34,
              is_num TYPE xfeld,
            END OF t_hist_leaf,
-           tt_hist_leaves TYPE STANDARD TABLE OF t_hist_leaf WITH EMPTY KEY.
+           tt_hist_leaves TYPE STANDARD TABLE OF t_hist_leaf WITH EMPTY KEY,
+           BEGIN OF t_origin,
+             program TYPE progname,
+             custom TYPE xfeld,
+           END OF t_origin.
+
+    DATA mt_origins TYPE HASHED TABLE OF t_origin WITH UNIQUE KEY program.
 
     DATA: mt_obj            TYPE TABLE OF t_obj,
           mt_compo          TYPE TABLE OF scompo,
@@ -1819,11 +1825,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD is_z_or_custom_code.
 
-    TYPES: BEGIN OF ty_origin,
-             program TYPE progname,
-             custom  TYPE xfeld,
-           END OF ty_origin.
-    STATICS lt_origins TYPE HASHED TABLE OF ty_origin WITH UNIQUE KEY program.
     DATA lv_program TYPE progname.
     DATA lv_object TYPE tadir-obj_name.
     DATA lv_type TYPE tadir-object.
@@ -1839,7 +1840,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    READ TABLE lt_origins WITH TABLE KEY program = lv_program INTO DATA(ls_origin).
+    READ TABLE mt_origins WITH TABLE KEY program = lv_program INTO DATA(ls_origin).
     IF sy-subrc = 0.
       rv_custom = ls_origin-custom.
       RETURN.
@@ -1863,7 +1864,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF sy-subrc = 0 AND lv_component = 'HOME'.
       rv_custom = abap_true.
     ENDIF.
-    INSERT VALUE #( program = lv_program custom = rv_custom ) INTO TABLE lt_origins.
+    INSERT VALUE #( program = lv_program custom = rv_custom ) INTO TABLE mt_origins.
 
   ENDMETHOD.
 
