@@ -1819,15 +1819,51 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD is_z_or_custom_code.
 
-    "Z/Y local development, customer/partner namespaces (/NAMESPACE/...) and
-    "their function pools (SAPLZ.../SAPLY...) all count as "own" code that
-    "the "Z & Standard" filter should not skip over - only genuine SAP
-    "standard (unnamespaced, non-Z/Y) programs are filtered out.
+    TYPES: BEGIN OF ty_origin,
+             program TYPE progname,
+             custom  TYPE xfeld,
+           END OF ty_origin.
+    STATICS lt_origins TYPE HASHED TABLE OF ty_origin WITH UNIQUE KEY program.
+    DATA lv_program TYPE progname.
+    DATA lv_object TYPE tadir-obj_name.
+    DATA lv_type TYPE tadir-object.
+    DATA lv_component TYPE tdevc-dlvunit.
+
     rv_custom = boolc(    i_program+0(1) = 'Z'
                         OR i_program+0(1) = 'Y'
-                        OR i_program+0(1) = '/'
                         OR i_program+0(5) = 'SAPLZ'
                         OR i_program+0(5) = 'SAPLY' ).
+
+    lv_program = i_program.
+    IF lv_program+0(1) <> '/' AND lv_program+0(5) <> 'SAPL/'.
+      RETURN.
+    ENDIF.
+
+    READ TABLE lt_origins WITH TABLE KEY program = lv_program INTO DATA(ls_origin).
+    IF sy-subrc = 0.
+      rv_custom = ls_origin-custom.
+      RETURN.
+    ENDIF.
+
+    "Function pools start with SAPL; class pools have '=' padding.
+    IF lv_program+0(5) = 'SAPL/'.
+      lv_object = lv_program+4.
+      lv_type = 'FUGR'.
+    ELSEIF lv_program CS '='.
+      SPLIT lv_program AT '=' INTO lv_object DATA(lv_suffix).
+      lv_type = 'CLAS'.
+    ELSE.
+      lv_object = lv_program.
+      lv_type = 'PROG'.
+    ENDIF.
+    SELECT SINGLE p~dlvunit FROM tadir AS o
+      INNER JOIN tdevc AS p ON p~devclass = o~devclass
+      INTO lv_component
+      WHERE o~pgmid = 'R3TR' AND o~object = lv_type AND o~obj_name = lv_object.
+    IF sy-subrc = 0 AND lv_component = 'HOME'.
+      rv_custom = abap_true.
+    ENDIF.
+    INSERT VALUE #( program = lv_program custom = rv_custom ) INTO TABLE lt_origins.
 
   ENDMETHOD.
 
