@@ -1865,13 +1865,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       cl_tpda_script_abapdescr=>get_abap_src_info( IMPORTING p_prg_info = mo_window->m_prg ).
       "reload the whole source into the editor (SET_TEXT) ONLY when the include
       "changed - doing it every step was the ST12 hot spot; within the same
-      "include just move the current line. No explicit cl_gui_cfw=>flush: the
-      "per-step frontend roundtrip it forced was 94% of the runtime.
+      "include just move the current line.
       IF mo_window->m_prg-include <> mv_vis_include.
         mo_window->set_program( mo_window->m_prg-include ).
         mv_vis_include = mo_window->m_prg-include.
       ENDIF.
       mo_window->set_program_line( mo_window->m_prg-line ).
+      cl_gui_cfw=>flush( ).
     ELSEIF m_counter MOD 10000 = 0 AND mv_live_running IS INITIAL.
       "periodic full refresh - but NOT during a live_run: there the graph is the
       "visualization and the main window (variables, trees, stack ALV) must stay
