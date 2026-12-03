@@ -135,11 +135,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       ( fieldname = 'HIGH'     coltext = 'To value (BT/NB)' edit = abap_true
         lowercase = abap_true outputlen = 22 ) ).
 
-    "small title: the strip is only a few lines high, the default large
-    "font would eat the row the criteria are typed into
-    ms_layout-smalltitle = abap_true.
-    ms_layout-grid_title = 'Fill in the criteria and press Search'.
-
     SET HANDLER handle_toolbar
                 handle_user_command
                 handle_button_click FOR mo_alv.
@@ -202,7 +197,14 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
        quickinfo = 'Recorded variable changes as a table' )
      ( butn_type = 3 )
      ( function  = 'CLEARVAR' butn_type = 0 icon = icon_select_detail text = 'Clear vars'
-       quickinfo = 'Drop all criteria, the tree selection and the watchpoint' ) ).
+       quickinfo = 'Drop all criteria, the tree selection and the watchpoint' )
+     ( butn_type = 3 )
+     ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
+       THEN VALUE #( function = 'DIAGRAM' icon = icon_workflow_process text = 'Diagram' ) ) )
+     ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
+       THEN VALUE #( function = 'LIVEDBG' icon = icon_workflow_process text = 'Live Debug' ) ) )
+     ( function = 'SMART' icon = icon_wizard text = 'Calculations Flow' )
+     ( function = 'COVERAGE' icon = icon_wizard text = 'Coverage' ) ).
 
   ENDMETHOD.
 
@@ -228,6 +230,8 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
         show_history( ).
       WHEN 'CLEARVAR'.
         clear_criteria( ).
+      WHEN 'DIAGRAM' OR 'LIVEDBG' OR 'SMART' OR 'COVERAGE'.
+        mo_debugger->mo_window->hnd_toolbar( fcode = e_ucomm ).
     ENDCASE.
 
   ENDMETHOD.

@@ -447,13 +447,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( butn_type = 3  )
      ( function = 'DEPTH' icon = CONV #( icon_next_hierarchy_level ) quickinfo = 'History depth level' text = |Depth { m_hist_depth }| )
      ( butn_type = 3  )
-     ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
-      THEN VALUE #( function = 'DIAGRAM' icon = CONV #( icon_workflow_process ) quickinfo = ' Calls Flow' text = 'Diagram' ) ) )
-     ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
-      THEN VALUE #( function = 'LIVEDBG' icon = CONV #( icon_workflow_process ) quickinfo = 'Live debug with calls graph' text = 'Live Debug' ) ) )
-     ( function = 'SMART' icon = CONV #( icon_wizard ) quickinfo = 'Calculations sequence' text = 'Calculations Flow' )
-     ( function = 'COVERAGE' icon = CONV #( icon_wizard ) quickinfo = 'Coverage ' text = 'Coverage' )
-     ( butn_type = 3  )
      ( function = 'HISTSRCH' icon = CONV #( icon_search ) quickinfo = 'Search variables history: when was a value / field / table cell written' text = 'Search' )
      ( function = 'HISTHELP' icon = CONV #( icon_information ) quickinfo = 'How to search the variables history' text = '' )
      ( butn_type = 3  )

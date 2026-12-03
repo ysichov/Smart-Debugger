@@ -84,6 +84,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mt_state          TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mv_recurse        TYPE i,
           mt_classes_types  TYPE TABLE OF zcl_smd_appl=>t_classes_types,
+          mt_active_objects TYPE string_table,
           mo_window         TYPE REF TO zcl_smd_window,
           mv_f7_stop        TYPE xfeld,
           m_f6_level        TYPE i,
@@ -900,6 +901,19 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ASSIGN i_quick-quickdata->* TO <symobjref>.
     IF <symobjref>-instancename <> '{O:initial}'.
 
+      "Object graphs may contain cycles (for example, a GUI control points
+      "back to its parent). Keep the reference, but do not expand it twice
+      "on the current recursion path.
+      READ TABLE mt_active_objects WITH KEY table_line = <symobjref>-instancename
+        TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+        RETURN.
+      ENDIF.
+      IF lines( mt_active_objects ) >= 16.
+        RETURN.
+      ENDIF.
+      APPEND <symobjref>-instancename TO mt_active_objects.
+
       obj-name = i_name.
       obj-obj = <symobjref>-instancename.
       COLLECT obj INTO mt_obj.
@@ -950,6 +964,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDLOOP.
         CATCH cx_tpda_varname.
       ENDTRY.
+      DELETE mt_active_objects WHERE table_line = <symobjref>-instancename.
     ENDIF.
 
   ENDMETHOD.

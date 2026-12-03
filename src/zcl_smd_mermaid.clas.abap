@@ -159,6 +159,13 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
     DATA(copy) = mo_debugger->mt_steps.
 
+    "Playback uses only steps already recorded in the debugger history.
+    IF mv_type = 'LIVE' AND mv_step > 0.
+      WHILE lines( copy ) > mv_step.
+        DELETE copy INDEX lines( copy ).
+      ENDWHILE.
+    ENDIF.
+
     "LIVE graph: skip standard SAP classes / function modules - we step straight
     "out of them (F7), so they only clutter the call graph with transient nodes
     IF mv_type = 'LIVE'.
@@ -249,11 +256,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     "caption is not redrawn mid-run (only the mermaid HTML refreshes), so the
     "step/stack are shown as a header node inside the graph.
     IF mv_type = 'LIVE'.
-      DATA(cs) = mo_debugger->ms_stack.
+      READ TABLE copy INDEX lines( copy ) INTO DATA(cs).
 
       "header node with the live step counter (id 'hdr' never collides with the
       "numeric node ids used for the call nodes)
-      mm_string = |{ mm_string }hdr["Step { mo_debugger->m_step } &#124; stack { cs-stacklevel }"]\n|.
+      mm_string = |{ mm_string }hdr["Step { cs-step } &#124; stack { cs-stacklevel }"]\n|.
       mm_string = |{ mm_string }classDef hdrcls fill:#fff3cd,stroke:#856404,color:#000\n|.
       mm_string = |{ mm_string }class hdr hdrcls\n|.
 
@@ -425,12 +432,10 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
           events TYPE cntl_simple_events,
           event  LIKE LINE OF events.
 
-    "Live-debug window drives the debugger itself with a single auto-run button:
-    "it single-steps (F5 into Z/custom code, F7 out of standard code), stops at
-    "breakpoints, and refreshes this graph on every stack change (see live_run)
+    "Run replays recorded steps; it never advances the debuggee.
     IF mv_type = 'LIVE'.
       steps = VALUE #(
-       ( function = 'LIVERUN' icon = CONV #( icon_execute_object ) quickinfo = 'Run and trace calls (stops at breakpoints)' text = 'Run' )
+       ( function = 'LIVERUN' icon = CONV #( icon_execute_object ) quickinfo = 'Replay recorded call history' text = 'Run' )
        ( butn_type = 3  ) ).
     ENDIF.
 
@@ -456,10 +461,14 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
   METHOD hnd_toolbar.
 
-    "auto-run button of the live-debug window: trace calls, refreshing the graph
-    "on every stack change, until a breakpoint or the end of the program
+    "Replay the existing trace without invoking debugger_controller.
     IF fcode = 'LIVERUN'.
-      mo_debugger->live_run( ).
+      mv_step = 1.
+      WHILE mv_step <= lines( mo_debugger->mt_steps ).
+        steps_flow( ).
+        cl_gui_cfw=>flush( ).
+        ADD 1 TO mv_step.
+      ENDWHILE.
       RETURN.
     ENDIF.
 
