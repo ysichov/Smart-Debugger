@@ -19,6 +19,7 @@ CLASS zcl_smd_mermaid DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUB
 
       steps_flow IMPORTING i_direction TYPE ui_func OPTIONAL,
       show_live_step,
+      replay_live,
       refresh,
       hnd_live_close FOR EVENT close OF cl_gui_dialogbox_container,
       magic_search IMPORTING i_direction TYPE ui_func OPTIONAL,
@@ -348,6 +349,73 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD replay_live.
+
+    CHECK mv_live_source IS NOT INITIAL.
+    "Mermaid renders the complete graph; JavaScript colours its existing SVG
+    "nodes without calling DISPLAY for every recorded step.
+    DATA lv_html TYPE string.
+    CALL METHOD mo_diagram->('GET_CURRENT_HTML_STRING') RECEIVING result = lv_html.
+
+    DATA: lv_sequence TYPE string,
+          lv_previous TYPE i.
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
+      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_false.
+        CONTINUE.
+      ENDIF.
+      DATA(lv_name) = ||.
+      IF ls_step-eventtype = 'METHOD'.
+        DATA: lv_class TYPE string,
+              lv_rest  TYPE string.
+        SPLIT ls_step-program AT '=' INTO lv_class lv_rest.
+        lv_name = |"{ lv_class }->{ ls_step-eventname }"|.
+      ELSEIF ls_step-eventtype = 'FUNCTION'.
+        lv_name = |"FUNCTION:{ ls_step-eventname }"|.
+      ELSE.
+        lv_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
+      ENDIF.
+      READ TABLE mt_live_names WITH KEY table_line = lv_name TRANSPORTING NO FIELDS.
+      IF sy-subrc <> 0 OR sy-tabix = lv_previous.
+        CONTINUE.
+      ENDIF.
+      lv_previous = sy-tabix.
+      IF lv_sequence IS NOT INITIAL.
+        lv_sequence = lv_sequence && ','.
+      ENDIF.
+      lv_sequence = lv_sequence && |{ sy-tabix }|.
+    ENDLOOP.
+
+    DATA(lv_script) = '<script>(function(){'
+      && 'var ids=[' && lv_sequence && '],pos=0;'
+      && 'function paint(){var svg=document.querySelector("svg");'
+      && 'if(!svg){setTimeout(paint,100);return;}'
+      && 'if(pos>=ids.length){return;}'
+      && 'var n=svg.querySelector("[id^=flowchart-"+ids[pos]+"-]");'
+      && 'if(n){n.querySelectorAll("rect,polygon,ellipse,path").forEach(function(s){'
+      && 's.style.fill="#4caf50";s.style.stroke="#2e7d32";});'
+      && 'n.querySelectorAll("text,span").forEach(function(s){s.style.color="#fff";s.style.fill="#fff";});}'
+      && 'pos++;setTimeout(paint,120);}'
+      && 'paint();})();</script></body>'.
+    REPLACE FIRST OCCURRENCE OF '</body>' IN lv_html WITH lv_script.
+
+    DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
+    DATA lv_offset TYPE i VALUE 0.
+    WHILE lv_offset < strlen( lv_html ).
+      DATA(lv_length) = strlen( lv_html ) - lv_offset.
+      IF lv_length > 255.
+        lv_length = 255.
+      ENDIF.
+      APPEND lv_html+lv_offset(lv_length) TO lt_html.
+      ADD lv_length TO lv_offset.
+    ENDWHILE.
+    DATA lo_viewer TYPE REF TO cl_gui_html_viewer.
+    CALL METHOD mo_diagram->('GET_HTML_VIEWER') RECEIVING result = lo_viewer.
+    DATA lv_url TYPE cnht_url.
+    lo_viewer->load_data( IMPORTING assigned_url = lv_url CHANGING data_table = lt_html ).
+    lo_viewer->show_data( url = lv_url ).
+
+  ENDMETHOD.
+
   METHOD magic_search.
 
     " Control-structure scheme of the include on display. The former
@@ -531,24 +599,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
     "Replay the existing trace without invoking debugger_controller.
     IF fcode = 'LIVERUN'.
-      mv_step = 1.
-      DATA: lv_last_program TYPE program,
-            lv_last_event   TYPE string,
-            lv_last_level   TYPE i.
-      WHILE mv_step <= lines( mo_debugger->mt_steps ).
-        READ TABLE mo_debugger->mt_steps INDEX mv_step INTO DATA(ls_play_step).
-        IF mv_step = 1 OR mv_step = lines( mo_debugger->mt_steps )
-          OR ls_play_step-program <> lv_last_program
-          OR ls_play_step-eventname <> lv_last_event
-          OR ls_play_step-stacklevel <> lv_last_level.
-          steps_flow( ).
-          cl_gui_cfw=>flush( ).
-        ENDIF.
-        lv_last_program = ls_play_step-program.
-        lv_last_event = ls_play_step-eventname.
-        lv_last_level = ls_play_step-stacklevel.
-        ADD 1 TO mv_step.
-      ENDWHILE.
+      replay_live( ).
       RETURN.
     ENDIF.
 

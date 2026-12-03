@@ -2057,27 +2057,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD maybe_show_live_graph.
-    " F6 (step over) / F8 (continue) can run through thousands of statements in
-    " one click, so the source view alone hides what actually executed. When such
-    " a run covered many steps and the call stack changed, surface (or refresh)
-    " the live calls-flow graph so the user can see the dynamics as a graph.
-    CHECK zcl_smd_appl=>is_mermaid_active = abap_true.
-
-    "window already open (opened via the Live Debug button): keep it live on
-    "every stop, regardless of how far this step went
-    IF mo_live_graph IS NOT INITIAL.
-      mo_live_graph->refresh( ).
-      RETURN.
-    ENDIF.
-
-    "not open: auto-surface it after a long F6/F8 run that changed the frame
-    CHECK mo_window->m_debug_button = 'F6' OR mo_window->m_debug_button = 'F8'.
-    CHECK mo_window->m_direction IS INITIAL. "forward execution only, not history replay
-    CHECK m_step - m_action_start_step > 10.
-    CHECK ms_stack-stacklevel <> m_action_start_stack.
-
-    "constructor renders the first graph; on box close the handler nulls the ref
-    mo_live_graph = NEW zcl_smd_mermaid( io_debugger = me i_type = 'LIVE' ).
+    "Live Debug is a replay window opened explicitly by its toolbar button.
+    "A normal debugger stop must not open or reset the playback diagram.
   ENDMETHOD.
 
   METHOD live_run.
