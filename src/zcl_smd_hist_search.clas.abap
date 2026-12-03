@@ -200,8 +200,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
        quickinfo = 'Drop all criteria, the tree selection and the watchpoint' )
      ( butn_type = 3 )
      ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
-       THEN VALUE #( function = 'DIAGRAM' icon = icon_workflow_process text = 'Diagram' ) ) )
-     ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
        THEN VALUE #( function = 'LIVEDBG' icon = icon_workflow_process text = 'Live Debug' ) ) )
      ( function = 'SMART' icon = icon_wizard text = 'Calculations Flow' )
      ( function = 'COVERAGE' icon = icon_wizard text = 'Coverage' ) ).
@@ -230,7 +228,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
         show_history( ).
       WHEN 'CLEARVAR'.
         clear_criteria( ).
-      WHEN 'DIAGRAM' OR 'LIVEDBG' OR 'SMART' OR 'COVERAGE'.
+      WHEN 'LIVEDBG' OR 'SMART' OR 'COVERAGE'.
         mo_debugger->mo_window->hnd_toolbar( fcode = e_ucomm ).
     ENDCASE.
 

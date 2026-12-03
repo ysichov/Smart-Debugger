@@ -371,43 +371,51 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
           lv_numbers  TYPE string,
           lv_levels   TYPE string.
     LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
-      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_false.
-        CONTINUE.
-      ENDIF.
-      DATA(lv_name) = ||.
-      IF ls_step-eventtype = 'METHOD'.
-        DATA: lv_class TYPE string,
-              lv_rest  TYPE string.
-        SPLIT ls_step-program AT '=' INTO lv_class lv_rest.
-        lv_name = |"{ lv_class }->{ ls_step-eventname }"|.
-      ELSEIF ls_step-eventtype = 'FUNCTION'.
-        lv_name = |"FUNCTION:{ ls_step-eventname }"|.
-      ELSE.
-        lv_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
-      ENDIF.
-      READ TABLE mt_live_names WITH KEY table_line = lv_name TRANSPORTING NO FIELDS.
-      IF sy-subrc <> 0.
-        CONTINUE.
+      DATA lv_node_id TYPE i.
+      CLEAR lv_node_id.
+      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_true.
+        DATA(lv_name) = ||.
+        IF ls_step-eventtype = 'METHOD'.
+          DATA: lv_class TYPE string,
+                lv_rest  TYPE string.
+          SPLIT ls_step-program AT '=' INTO lv_class lv_rest.
+          lv_name = |"{ lv_class }->{ ls_step-eventname }"|.
+        ELSEIF ls_step-eventtype = 'FUNCTION'.
+          lv_name = |"FUNCTION:{ ls_step-eventname }"|.
+        ELSE.
+          lv_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
+        ENDIF.
+        READ TABLE mt_live_names WITH KEY table_line = lv_name TRANSPORTING NO FIELDS.
+        IF sy-subrc = 0.
+          lv_node_id = sy-tabix.
+        ENDIF.
       ENDIF.
       IF lv_sequence IS NOT INITIAL.
         lv_sequence = lv_sequence && ','.
         lv_numbers = lv_numbers && ','.
         lv_levels = lv_levels && ','.
       ENDIF.
-      lv_sequence = lv_sequence && |{ sy-tabix }|.
+      lv_sequence = lv_sequence && |{ lv_node_id }|.
       lv_numbers = lv_numbers && |{ ls_step-step }|.
       lv_levels = lv_levels && |{ ls_step-stacklevel }|.
     ENDLOOP.
 
-    DATA(lv_script) = '<button id="smd-run" style="position:fixed;top:8px;right:8px;z-index:9999">Run</button>'
+    DATA(lv_script) = '<input id="smd-step" type="range" min="0" max="'
+      && |{ lines( mo_debugger->mt_steps ) }| && '" value="0"'
+      && ' style="position:fixed;top:8px;right:120px;width:300px;z-index:9999" title="Recorded step">'
+      && '<button id="smd-stop" style="position:fixed;top:8px;right:60px;z-index:9999">Stop</button>'
+      && '<button id="smd-run" style="position:fixed;top:8px;right:8px;z-index:9999">Run</button>'
       && '<script>(function(){var rawIds=[' && lv_sequence && '],rawSteps=[' && lv_numbers
-      && '],rawLevels=[' && lv_levels && '],ids=[],steps=[],levels=[],totals=[],seen={};'
-      && 'rawIds.forEach(function(id,i){seen[id]=(seen[id]||0)+1;'
+      && '],rawLevels=[' && lv_levels && '],ids=[],steps=[],levels=[],totals=[],seen={},'
+      && 'rawToGroup=[],groupEnd=[];'
+      && 'rawIds.forEach(function(id,i){if(id)seen[id]=(seen[id]||0)+1;'
       && 'var k=ids.length-1;if(k>=0&&ids[k]===id){'
-      && 'steps[k]=rawSteps[i];levels[k]=rawLevels[i];totals[k]=seen[id];'
+      && 'steps[k]=rawSteps[i];levels[k]=rawLevels[i];totals[k]=seen[id];groupEnd[k]=i;'
       && '}else{ids.push(id);steps.push(rawSteps[i]);'
-      && 'levels.push(rawLevels[i]);totals.push(seen[id]);}});'
+      && 'levels.push(rawLevels[i]);totals.push(seen[id]);groupEnd.push(i);}'
+      && 'rawToGroup[i]=ids.length-1;});'
       && 'var pos=0,previous=null,timer=null,counts={};'
+      && 'var slider=document.getElementById("smd-step");slider.max=rawIds.length;'
       && 'function node(id){var svg=document.querySelector("svg");'
       && 'return svg&&svg.querySelector("g.node[id^=flowchart-"+id+"-]");}'
       && 'function label(n){return n&&(n.querySelector(".nodeLabel")'
@@ -420,17 +428,31 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       && 'function paint(){if(pos>=ids.length){timer=null;return;}'
       && 'if(!document.querySelector("svg")){timer=setTimeout(paint,100);return;}'
       && 'color(previous,false);previous=node(ids[pos]);color(previous,true);'
-      && 'counts[ids[pos]]=totals[pos];'
+      && 'if(ids[pos])counts[ids[pos]]=totals[pos];'
       && 'if(previous){var l=label(previous);'
       && 'if(l)l.textContent=l.textContent.replace(/\s*\(\d+\)$/, "")+" ("+counts[ids[pos]]+")";}'
       && 'var h=node("hdr"),hl=label(h);if(hl)'
       && 'hl.textContent="Step "+steps[pos]+" | stack "+levels[pos];'
+      && 'slider.value=groupEnd[pos]+1;'
       && 'pos++;timer=setTimeout(paint,120);}'
+      && 'slider.oninput=function(){if(timer)clearTimeout(timer);timer=null;'
+      && 'color(previous,false);previous=null;'
+      && 'Object.keys(counts).forEach(function(id){var l=label(node(id));'
+      && 'if(l)l.textContent=l.textContent.replace(/\s*\(\d+\)$/, "");});'
+      && 'counts={};var end=Number(slider.value)-1;'
+      && 'for(var i=0;i<=end;i++)if(rawIds[i])counts[rawIds[i]]=(counts[rawIds[i]]||0)+1;'
+      && 'Object.keys(counts).forEach(function(id){var l=label(node(id));'
+      && 'if(l)l.textContent=l.textContent.replace(/\s*\(\d+\)$/, "")+" ("+counts[id]+")";});'
+      && 'if(end>=0){previous=node(rawIds[end]);color(previous,true);'
+      && 'var h=label(node("hdr"));if(h)h.textContent="Step "+rawSteps[end]'
+      && '+" | stack "+rawLevels[end];pos=rawToGroup[end]+1;}else{pos=0;}};'
       && 'document.getElementById("smd-run").onclick=function(){'
       && 'if(timer)clearTimeout(timer);color(previous,false);previous=null;pos=0;'
       && 'Object.keys(counts).forEach(function(id){var n=node(id);if(!n)return;'
       && 'var l=label(n);if(l)l.textContent=l.textContent.replace(/\s*\(\d+\)$/, "");});'
-      && 'counts={};paint();};'
+      && 'counts={};slider.value=0;paint();};'
+      && 'document.getElementById("smd-stop").onclick=function(){'
+      && 'if(timer)clearTimeout(timer);timer=null;};'
       && 'document.addEventListener("click",function(e){'
       && 'var n=e.target.closest("g.node");if(!n)return;'
       && 'var m=/flowchart-(\d+)-/.exec(n.id);if(!m)return;'

@@ -1143,18 +1143,14 @@ CLASS zcl_smd_window IMPLEMENTATION.
         ENDIF.
         mo_toolbar->set_button_info( EXPORTING fcode = 'DEPTH' text = |Depth { m_hist_depth }| ).
 
-      WHEN 'DIAGRAM'.
-        DATA(o_mermaid) = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type =  'DIAG' ).
-
       WHEN 'LIVEDBG'.
-        "pre-draw the live-debug window (own F5/6/7/8 buttons + calls graph);
-        "it then refreshes itself on every stop via maybe_show_live_graph
+        "Open the recorded calls graph for playback.
         IF mo_debugger->mo_live_graph IS INITIAL.
           mo_debugger->mo_live_graph = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type = 'LIVE' ).
         ENDIF.
 
       WHEN 'SMART'.
-        o_mermaid = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type =  'SMART' ).
+        DATA(o_mermaid) = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type =  'SMART' ).
         mo_debugger->show_step( ).
 
       WHEN 'COVERAGE'.
