@@ -2946,6 +2946,22 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     mo_tree_imp->display( ).
     mo_tree_local->display( ).
     mo_tree_exp->display( ).
+
+    "Reconstruct the recorded call stack for history navigation. The live
+    "debugger stack still describes the actual stopped execution point.
+    DATA lt_frames LIKE mo_window->mt_stack.
+    LOOP AT mt_steps INTO DATA(ls_frame_step) WHERE step <= i_step.
+      DELETE lt_frames WHERE stacklevel >= ls_frame_step-stacklevel.
+      APPEND INITIAL LINE TO lt_frames ASSIGNING FIELD-SYMBOL(<frame>).
+      MOVE-CORRESPONDING ls_frame_step TO <frame>.
+    ENDLOOP.
+    CLEAR mo_window->mt_stack.
+    DO lines( lt_frames ) TIMES.
+      DATA(lv_frame_index) = lines( lt_frames ) - sy-index + 1.
+      READ TABLE lt_frames INDEX lv_frame_index INTO DATA(ls_frame).
+      APPEND ls_frame TO mo_window->mt_stack.
+    ENDDO.
+    mo_window->show_stack( ).
     mo_window->raise_navigated( ). "open table popups follow the jump
 
     r_done = abap_true.

@@ -135,6 +135,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mo_toolbar_container   TYPE REF TO cl_gui_container,
           mo_importing_container TYPE REF TO cl_gui_container,
           mo_locals_container    TYPE REF TO cl_gui_container,
+          mo_slider_container    TYPE REF TO cl_gui_container,
+          mo_history_slider      TYPE REF TO cl_gui_html_viewer,
           mo_exporting_container TYPE REF TO cl_gui_container,
           mo_code_container      TYPE REF TO cl_gui_container,
           mo_ai_container        TYPE REF TO cl_gui_container,
@@ -182,6 +184,9 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
 
     METHODS: constructor IMPORTING i_debugger TYPE REF TO zcl_smd_debugger_base i_additional_name TYPE string OPTIONAL,
       raise_navigated,
+      update_history_slider,
+      hnd_history_slider FOR EVENT sapevent OF cl_gui_html_viewer
+        IMPORTING action frame getdata postdata query_table,
       add_toolbar_buttons,
       "show the history-search strip and the hit list, building them once
       open_search,
@@ -336,23 +341,28 @@ CLASS zcl_smd_window IMPLEMENTATION.
     CREATE OBJECT mo_splitter_var
       EXPORTING
         parent  = mo_variables_container
-        rows    = 2
+        rows    = 3
         columns = 1
       EXCEPTIONS
         OTHERS  = 1.
 
-    mo_splitter_var->set_row_height( id = 1 height = '66' ).
+    mo_splitter_var->set_row_height( id = 1 height = '0' ).
+    mo_splitter_var->set_row_height( id = 2 height = '66' ).
+
+    mo_splitter_var->get_container(
+      EXPORTING row = 1 column = 1
+      RECEIVING container = mo_slider_container ).
 
     mo_splitter_var->get_container(
       EXPORTING
-        row       = 1
+        row       = 2
         column    = 1
       RECEIVING
         container = mo_locals_container ).
 
     mo_splitter_var->get_container(
       EXPORTING
-        row       = 2
+        row       = 3
         column    = 1
       RECEIVING
         container = mo_imp_exp_container ).
@@ -389,7 +399,53 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD raise_navigated.
+    update_history_slider( ).
     RAISE EVENT navigated.
+  ENDMETHOD.
+
+  METHOD update_history_slider.
+    IF m_history IS INITIAL OR lines( mo_debugger->mt_steps ) < 2.
+      mo_splitter_var->set_row_height( id = 1 height = 0 ).
+      RETURN.
+    ENDIF.
+    mo_splitter_var->set_row_height( id = 1 height = 5 ).
+    IF mo_history_slider IS INITIAL.
+      CREATE OBJECT mo_history_slider EXPORTING parent = mo_slider_container.
+      SET HANDLER me->hnd_history_slider FOR mo_history_slider.
+    ENDIF.
+    READ TABLE mo_debugger->mt_steps INDEX lines( mo_debugger->mt_steps ) INTO DATA(ls_last_step).
+    DATA(lv_total) = ls_last_step-step.
+    DATA(lv_current) = mo_debugger->m_hist_step.
+    IF lv_current < 1.
+      lv_current = 1.
+    ENDIF.
+    DATA(lv_html) = |<html><body style="margin:0;font:12px Arial;white-space:nowrap">|
+      && |<input type="range" min="1" max="{ lv_total }" value="{ lv_current }" |
+      && |style="width:75%;vertical-align:middle" onchange="var f=document.createElement('form');|
+      && |f.method='post';f.action='sapevent:STEP_'+this.value;document.body.appendChild(f);f.submit()">|
+      && | { lv_current } / { lv_total }</body></html>|.
+    DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
+    DATA lv_offset TYPE i VALUE 0.
+    WHILE lv_offset < strlen( lv_html ).
+      DATA(lv_length) = strlen( lv_html ) - lv_offset.
+      IF lv_length > 255.
+        lv_length = 255.
+      ENDIF.
+      APPEND lv_html+lv_offset(lv_length) TO lt_html.
+      ADD lv_length TO lv_offset.
+    ENDWHILE.
+    DATA lv_url TYPE cnht_url.
+    mo_history_slider->load_data( IMPORTING assigned_url = lv_url CHANGING data_table = lt_html ).
+    mo_history_slider->show_data( url = lv_url ).
+  ENDMETHOD.
+
+  METHOD hnd_history_slider.
+    CHECK action CP 'STEP_*'.
+    DATA(lv_step) = CONV i( action+5 ).
+    READ TABLE mo_debugger->mt_steps INDEX lines( mo_debugger->mt_steps ) INTO DATA(ls_last_step).
+    IF lv_step >= 1 AND lv_step <= ls_last_step-step.
+      mo_debugger->goto_hist_step( lv_step ).
+    ENDIF.
   ENDMETHOD.
 
 
