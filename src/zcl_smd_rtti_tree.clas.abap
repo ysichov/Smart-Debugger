@@ -56,10 +56,6 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
           mt_vars         TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mt_classes_leaf TYPE TABLE OF t_classes_leaf,
           m_prg_info      TYPE tpda_scr_prg_info,
-          "DIAGNOSTIC: structure components that ASSIGN COMPONENT could not
-          "reach and that the debugger therefore skipped. Remove with the
-          "other counters.
-          m_e_comp        TYPE i,
           mo_debugger     TYPE REF TO zcl_smd_debugger_base,
           m_tree          TYPE REF TO cl_gui_alv_tree.
 
@@ -154,18 +150,7 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
     "the control keeps a reference to it, so it has to be an attribute
     DATA mt_outtab TYPE tt_table.
 
-    "DIAGNOSTIC, to be removed again: the control can refuse an operation and
-    "sy-subrc was simply swallowed, so a node that never appeared left no
-    "trace at all. Counted per step and shown in the hierarchy header as
-    "a<ok>/<failed> u<ok>/<failed> d<ok>/<failed>.
-    DATA: ms_hdr  TYPE treev_hhdr,
-          m_n_add TYPE i,
-          m_e_add TYPE i,
-          m_n_upd TYPE i,
-          m_e_upd TYPE i,
-          m_n_del TYPE i,
-          m_e_del TYPE i.
-    DATA mt_expand TYPE lvc_t_nkey.
+    DATA ms_hdr TYPE treev_hhdr.
     "cl_gui_alv_tree has no toolbar object of its own, so the buttons get
     "their own control above the tree - the same way the main window does it
     DATA mo_splitter TYPE REF TO cl_gui_splitter_container.
@@ -343,12 +328,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         OTHERS           = 1.
 
     IF sy-subrc <> 0.
-      ADD 1 TO m_e_add. "the control refused it - this used to be invisible
       CLEAR r_key.
       RETURN.
     ENDIF.
 
-    ADD 1 TO m_n_add.
     m_dirty = abap_true. "a node appeared - the structure changed
 
   ENDMETHOD.
@@ -366,10 +349,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         OTHERS        = 1.
 
     IF sy-subrc = 0.
-      ADD 1 TO m_n_upd.
       m_dirty = abap_true.
-    ELSE.
-      ADD 1 TO m_e_upd.
     ENDIF.
 
   ENDMETHOD.
@@ -415,12 +395,6 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       EXCEPTIONS
         OTHERS     = 1.
 
-    IF sy-subrc = 0.
-      ADD 1 TO m_n_del.
-    ELSE.
-      ADD 1 TO m_e_del.
-    ENDIF.
-
     m_dirty = abap_true. "a node disappeared - the structure changed
 
   ENDMETHOD.
@@ -447,8 +421,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
            m_ldb_key,
            m_class_key,
            mt_vars,
-           mt_classes_leaf,
-           mt_expand.
+           mt_classes_leaf.
 
   ENDMETHOD.
 
@@ -520,41 +493,13 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD display.
 
-    "DIAGNOSTIC: what the control did with this step, and what it refused.
-    "While it is on, the tree is sent every step - remove both together.
-    DATA(ls_hdr) = ms_hdr.
-    ls_hdr-heading = |{ ms_hdr-heading } a{ m_n_add }/{ m_e_add }| &&
-                     | u{ m_n_upd }/{ m_e_upd } d{ m_n_del }/{ m_e_del }| &&
-                     | c{ m_e_comp }|. "components the debugger could not reach
-    m_tree->set_hierarchy_header( is_hierarchy_header = ls_hdr ).
-    CLEAR: m_n_add, m_e_add, m_n_upd, m_e_upd, m_n_del, m_e_del, m_e_comp.
-
     "nothing changed since the last call - the control already shows it
     IF m_dirty IS INITIAL AND i_force IS INITIAL.
-      m_tree->frontend_update( EXCEPTIONS OTHERS = 1 ). "diagnostic header
       RETURN.
     ENDIF.
 
-    LOOP AT mt_expand INTO DATA(lv_key).
-      m_tree->expand_node( EXPORTING i_node_key = lv_key EXCEPTIONS OTHERS = 1 ).
-    ENDLOOP.
-    CLEAR mt_expand.
-
-    "DIAGNOSTIC: open the folders to the full depth on every display - the
-    "expand list is emptied after the first one, so without this nothing
-    "would open on later steps and the added nodes stay invisible.
-    "Remove together with the counters.
-    IF m_globals_key IS NOT INITIAL.
-      m_tree->expand_node( EXPORTING i_node_key    = m_globals_key
-                                     i_level_count = 99
-                           EXCEPTIONS OTHERS       = 1 ).
-    ENDIF.
-    IF m_locals_key IS NOT INITIAL.
-      m_tree->expand_node( EXPORTING i_node_key    = m_locals_key
-                                     i_level_count = 99
-                           EXCEPTIONS OTHERS       = 1 ).
-    ENDIF.
-
+    "no automatic expansion: what the user opened stays open, because the
+    "nodes are updated now instead of being recreated on every step
     m_tree->frontend_update( EXCEPTIONS OTHERS = 1 ).
     IF sy-subrc = 0.
       CLEAR m_dirty.
@@ -1088,10 +1033,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     CASE i_name.
       WHEN 'Locals'.
         m_locals_key = main_node_key.
-        APPEND main_node_key TO mt_expand.
       WHEN 'Globals'.
         m_globals_key = main_node_key.
-        APPEND main_node_key TO mt_expand.
       WHEN 'LDB'.                           m_ldb_key     = main_node_key.
       WHEN 'Class-data global variables'.   m_class_key   = main_node_key.
       WHEN 'System variables'.              m_syst_key    = main_node_key.

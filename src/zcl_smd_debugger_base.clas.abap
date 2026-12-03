@@ -3353,12 +3353,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ELSE.
         ASSIGN COMPONENT comp_descronent-name OF STRUCTURE <up> TO FIELD-SYMBOL(<new>).
         IF sy-subrc <> 0.
-          "DIAGNOSTIC: this skip is why a structure can end up without any
-          "components at all - count it instead of losing it silently
-          IF mo_tree_local IS BOUND.
-            ADD 1 TO mo_tree_local->m_e_comp.
-          ENDIF.
-          CONTINUE.
+          CONTINUE. "component not reachable - skip it instead of dumping
         ENDIF.
         GET REFERENCE OF <new> INTO lr_new_struc.
       ENDIF.
