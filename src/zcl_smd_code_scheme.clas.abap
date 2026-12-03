@@ -140,18 +140,22 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
     IF i_line > 0.
       DATA lv_first TYPE i.
       DATA lv_last TYPE i.
+      DATA lv_has_procedure TYPE abap_bool.
       LOOP AT lt_lines INTO DATA(ls_method)
         WHERE kind = 'O' AND ( word = 'METHOD' OR word = 'FORM' OR word = 'MODULE' ).
+        lv_has_procedure = abap_true.
         IF ls_method-line <= i_line AND ls_method-all + 1 >= i_line.
           lv_first = ls_method-line.
           lv_last = ls_method-all + 1.
           EXIT.
         ENDIF.
       ENDLOOP.
-      IF lv_first = 0.
+      IF lv_first = 0 AND lv_has_procedure = abap_true.
         RETURN.
       ENDIF.
-      DELETE lt_lines WHERE line < lv_first OR line > lv_last.
+      IF lv_first > 0.
+        DELETE lt_lines WHERE line < lv_first OR line > lv_last.
+      ENDIF.
     ENDIF.
 
     " Running count of plain statements, so the number of operations between

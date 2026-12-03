@@ -560,6 +560,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
           zcl_smd_source_parser=>parse_tokens(
             i_program = ls_step-include io_debugger = mo_debugger ).
         ENDIF.
+        DATA(ls_current) = mo_debugger->mo_window->m_prg.
+        mo_debugger->mo_window->m_prg-include = ls_step-include.
+        mo_debugger->mo_window->set_program( ls_step-include ).
+        mo_debugger->mo_window->set_program_line( ls_step-line ).
+        mo_debugger->mo_window->m_prg = ls_current.
         mv_detail_include = ls_step-include.
         mv_detail_line = ls_step-line.
         mv_detail = abap_true.
