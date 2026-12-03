@@ -149,6 +149,18 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
 
     "the control keeps a reference to it, so it has to be an attribute
     DATA mt_outtab TYPE tt_table.
+
+    "DIAGNOSTIC, to be removed again: the control can refuse an operation and
+    "sy-subrc was simply swallowed, so a node that never appeared left no
+    "trace at all. Counted per step and shown in the hierarchy header as
+    "a<ok>/<failed> u<ok>/<failed> d<ok>/<failed>.
+    DATA: ms_hdr  TYPE treev_hhdr,
+          m_n_add TYPE i,
+          m_e_add TYPE i,
+          m_n_upd TYPE i,
+          m_e_upd TYPE i,
+          m_n_del TYPE i,
+          m_e_del TYPE i.
     DATA mt_expand TYPE lvc_t_nkey.
     "cl_gui_alv_tree has no toolbar object of its own, so the buttons get
     "their own control above the tree - the same way the main window does it
@@ -222,7 +234,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA(ls_hdr)  = VALUE treev_hhdr( heading = i_header width = 30 ).
+    ms_hdr = VALUE treev_hhdr( heading = i_header width = 30 ).
+    DATA(ls_hdr)  = ms_hdr.
     DATA(lt_fcat) = build_fcat( ).
 
     CALL METHOD m_tree->set_table_for_first_display
@@ -326,10 +339,12 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         OTHERS           = 1.
 
     IF sy-subrc <> 0.
+      ADD 1 TO m_e_add. "the control refused it - this used to be invisible
       CLEAR r_key.
       RETURN.
     ENDIF.
 
+    ADD 1 TO m_n_add.
     m_dirty = abap_true. "a node appeared - the structure changed
 
   ENDMETHOD.
@@ -347,7 +362,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         OTHERS        = 1.
 
     IF sy-subrc = 0.
+      ADD 1 TO m_n_upd.
       m_dirty = abap_true.
+    ELSE.
+      ADD 1 TO m_e_upd.
     ENDIF.
 
   ENDMETHOD.
@@ -392,6 +410,12 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         i_node_key = i_key
       EXCEPTIONS
         OTHERS     = 1.
+
+    IF sy-subrc = 0.
+      ADD 1 TO m_n_del.
+    ELSE.
+      ADD 1 TO m_e_del.
+    ENDIF.
 
     m_dirty = abap_true. "a node disappeared - the structure changed
 
@@ -492,8 +516,17 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   METHOD display.
 
+    "DIAGNOSTIC: what the control did with this step, and what it refused.
+    "While it is on, the tree is sent every step - remove both together.
+    DATA(ls_hdr) = ms_hdr.
+    ls_hdr-heading = |{ ms_hdr-heading } a{ m_n_add }/{ m_e_add }| &&
+                     | u{ m_n_upd }/{ m_e_upd } d{ m_n_del }/{ m_e_del }|.
+    m_tree->set_hierarchy_header( is_hierarchy_header = ls_hdr ).
+    CLEAR: m_n_add, m_e_add, m_n_upd, m_e_upd, m_n_del, m_e_del.
+
     "nothing changed since the last call - the control already shows it
     IF m_dirty IS INITIAL AND i_force IS INITIAL.
+      m_tree->frontend_update( EXCEPTIONS OTHERS = 1 ). "diagnostic header
       RETURN.
     ENDIF.
 
@@ -607,7 +640,10 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
         IF sy-subrc = 0.
           IF is_var-type = var-type.
-            RETURN. "same structure, its components report themselves
+            "the components hang under this node, so the caller needs its
+            "key - returning blank attached them to no parent at all
+            e_root_key = lv_node.
+            RETURN.
           ENDIF.
         ENDIF.
       ENDIF.
@@ -736,6 +772,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
                   IF <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
                     "falls through: the variable has to disappear
                   ELSE.
+                    e_root_key = lv_node. "unchanged - hand the key back
                     RETURN.
                   ENDIF.
                 ENDIF.
@@ -941,6 +978,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
                 purge_node( lv_node ).
                 RETURN.
               ELSE.
+                e_root_key = lv_node.
                 RETURN. "unchanged - the node is already there
               ENDIF.
             ENDIF.
