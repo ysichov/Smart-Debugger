@@ -85,6 +85,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mv_recurse        TYPE i,
           mt_classes_types  TYPE TABLE OF zcl_smd_appl=>t_classes_types,
           mt_active_objects TYPE string_table,
+          mt_expanded_objects TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line,
           mo_window         TYPE REF TO zcl_smd_window,
           mv_f7_stop        TYPE xfeld,
           m_f6_level        TYPE i,
@@ -907,6 +908,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF lines( mt_active_objects ) >= 16.
         RETURN.
       ENDIF.
+      "The same instance can be reached through several local variables.
+      "Read its attributes once per debugger step, while retaining each link.
+      READ TABLE mt_expanded_objects WITH TABLE KEY table_line = <symobjref>-instancename
+        TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+        RETURN.
+      ENDIF.
+      INSERT <symobjref>-instancename INTO TABLE mt_expanded_objects.
       APPEND <symobjref>-instancename TO mt_active_objects.
 
       obj-name = i_name.
@@ -1189,6 +1198,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   METHOD run_script.
 
     DATA: type TYPE string.
+    CLEAR mt_expanded_objects.
     ADD 1 TO m_counter.
     TRY.
         cl_tpda_script_abapdescr=>get_abap_src_info( IMPORTING p_prg_info = mo_window->m_prg ).
