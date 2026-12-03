@@ -1973,10 +1973,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       m_f6_level = stack-stacklevel.
     ENDIF.
 
-    "suppress the bottom stack ALV refresh while stepping through the run;
-    "it is refreshed once at the final stop below (avoids per-step ALV redraw
-    "slowness, especially on F8 which single-steps to record history)
-    mv_suppress_stack = abap_true.
+    "allow the stack ALV to refresh when the call stack changes during the run;
+    "show_stack compares the current and displayed stack and skips same-stack steps.
+    CLEAR mv_suppress_stack.
+    DATA lv_displayed_stack TYPE i.
+    IF mo_window->mt_stack IS NOT INITIAL.
+      lv_displayed_stack = mo_window->mt_stack[ 1 ]-stacklevel.
+    ENDIF.
 
     WHILE stop IS INITIAL.
 
@@ -2021,6 +2024,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       run_script( ).
       stop = hndl_script_buttons( mv_stack_changed ).
       READ TABLE mo_window->mt_stack INDEX 1 INTO stack.
+      IF mo_window->m_visualization IS NOT INITIAL AND stack-stacklevel <> lv_displayed_stack.
+        mo_window->show_stack( ).
+        lv_displayed_stack = stack-stacklevel.
+      ENDIF.
 
       "long uninterrupted runs (F6/F8) can spin through huge numbers of
       "statements; pause less often when variable history is disabled
@@ -2030,7 +2037,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
 
     ENDWHILE.
-    CLEAR mv_suppress_stack. "final stop: allow the stack ALV to refresh once
+    CLEAR mv_suppress_stack. "final stop: allow the stack ALV to refresh
     show_step( ).
     me->break( ).
 
