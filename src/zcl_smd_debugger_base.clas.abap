@@ -786,6 +786,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                                i_cl_leaf     = i_cl_leaf
                                i_instance     = <symobjref>-instancename ).
 
+          "During continuous execution, keep the ME reference in history but
+          "avoid enumerating every attribute of the current object.
+          IF mo_window->m_debug_button = 'F8' AND i_name = 'ME'.
+            RETURN.
+          ENDIF.
+
           create_reference( EXPORTING i_name      = name
                                       i_type      = i_type
                                       i_shortname = name
