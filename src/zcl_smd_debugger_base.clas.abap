@@ -1919,7 +1919,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       stop = abap_true.
       m_is_find = abap_true.
     ENDIF.
-    IF m_counter >= 50000."very deep history - to stop
+    IF m_counter >= 50000 AND ( mo_window->m_varhist IS NOT INITIAL OR mo_window->m_visualization IS NOT INITIAL ).
       CLEAR m_counter.
       stop = abap_true.
     ENDIF.
@@ -2069,7 +2069,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "long uninterrupted runs (F6/F8) can spin through huge numbers of
       "statements; pause less often when variable history is disabled
       ADD 1 TO lv_ops.
-      IF stop IS INITIAL AND lv_ops MOD lv_checkpoint = 0.
+      IF mo_window->m_varhist IS INITIAL AND mo_window->m_visualization IS INITIAL.
+        IF lv_ops >= 100000.
+          stop = abap_true.
+          CLEAR m_counter.
+        ENDIF.
+      ELSEIF stop IS INITIAL AND lv_ops MOD lv_checkpoint = 0.
         stop = checkpoint_1000( lv_ops ).
       ENDIF.
 
