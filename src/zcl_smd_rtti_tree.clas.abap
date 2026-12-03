@@ -187,6 +187,13 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
 
     METHODS hndl_double_click FOR EVENT node_double_click OF cl_gui_alv_tree
       IMPORTING node_key.
+    "The node is marked as a folder, the user opens it, but the frontend has
+    "no children for it yet: the control asks the backend for them. Without
+    "this handler the node simply opens empty - which is why a structure
+    "showed nothing until the whole tree was expanded from the backend.
+    METHODS hndl_expand_nc FOR EVENT expand_nc OF cl_gui_alv_tree
+      IMPORTING node_key.
+
     METHODS hndl_item_double_click FOR EVENT item_double_click OF cl_gui_alv_tree
       IMPORTING node_key fieldname.
 
@@ -240,9 +247,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
     m_tree->set_registered_events( events = VALUE #(
       ( eventid = cl_tree_control_base=>eventid_node_double_click appl_event = space )
-      ( eventid = cl_item_tree_control=>eventid_item_double_click appl_event = space ) ) ).
+      ( eventid = cl_item_tree_control=>eventid_item_double_click appl_event = space )
+      ( eventid = cl_tree_control_base=>eventid_expand_no_children appl_event = space ) ) ).
     SET HANDLER hndl_double_click FOR m_tree.
     SET HANDLER hndl_item_double_click FOR m_tree.
+    SET HANDLER hndl_expand_nc FOR m_tree.
 
     m_globals = '01'.
 
@@ -1127,6 +1136,15 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         DELETE mo_debugger->mt_state WHERE name CS nam.
       ENDIF.
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD hndl_expand_nc.
+
+    "send what the model already holds, then open the node
+    m_tree->frontend_update( EXCEPTIONS OTHERS = 1 ).
+    m_tree->expand_node( EXPORTING i_node_key = node_key EXCEPTIONS OTHERS = 1 ).
 
   ENDMETHOD.
 
