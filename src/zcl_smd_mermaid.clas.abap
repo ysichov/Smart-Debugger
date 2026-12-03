@@ -13,8 +13,10 @@ CLASS zcl_smd_mermaid DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUB
           mv_live_count   TYPE i,
           mv_detail       TYPE abap_bool,
           mv_detail_include TYPE program,
+          mv_detail_title TYPE string,
           mv_detail_line TYPE i,
           mv_detail_depth TYPE i VALUE 2,
+          mv_detail_direction TYPE ui_func VALUE 'LR',
           mv_detail_logic TYPE abap_bool,
           mv_replay_started TYPE abap_bool,
           mt_live_names   TYPE string_table,
@@ -582,6 +584,8 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         mo_debugger->mo_window->set_program_line( ls_step-line ).
         mo_debugger->mo_window->m_prg = ls_current.
         mv_detail_include = ls_step-include.
+        mv_detail_title = lv_step_name.
+        REPLACE ALL OCCURRENCES OF '"' IN mv_detail_title WITH ''.
         mv_detail_line = ls_step-line.
         mv_detail = abap_true.
         magic_search( ).
@@ -591,6 +595,10 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD magic_search.
+
+    IF i_direction IS NOT INITIAL.
+      mv_detail_direction = i_direction.
+    ENDIF.
 
     " Control-structure scheme of the include on display. The former
     " implementation paired IF/ENDIF and counted nesting by hand; the
@@ -610,7 +618,8 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       it_source = ls_src-source->lines
       it_kw     = ls_src-t_keytokens
       io_scan   = ls_src-scan
-      i_title   = CONV string( ls_src-include )
+      i_title   = COND string( WHEN mv_detail = abap_true THEN mv_detail_title
+                              ELSE CONV string( ls_src-include ) )
       i_line    = mv_detail_line
       i_depth   = mv_detail_depth
       i_logic   = mv_detail_logic ).
@@ -622,7 +631,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    IF i_direction = 'TB' OR i_direction = 'TD'.
+    IF mv_detail_direction = 'TB' OR mv_detail_direction = 'TD'.
       REPLACE FIRST OCCURRENCE OF 'flowchart LR' IN lv_mm WITH 'flowchart TD'.
     ENDIF.
 
@@ -630,7 +639,10 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     IF mv_type = 'LIVE' AND mv_detail = abap_true.
       DATA lv_detail_html TYPE string.
       CALL METHOD mo_diagram->('GET_CURRENT_HTML_STRING') RECEIVING result = lv_detail_html.
-      DATA(lv_code_json) = /ui2/cl_json=>serialize( data = ls_src-source->lines ).
+      DATA(lv_code) = zcl_smd_code_scheme=>code_view(
+        it_source = ls_src-source->lines it_kw = ls_src-t_keytokens io_scan = ls_src-scan
+        i_line = mv_detail_line i_depth = mv_detail_depth ).
+      DATA(lv_code_json) = /ui2/cl_json=>serialize( data = lv_code ).
       DATA(lv_back_html) = '<div style="position:fixed;top:8px;right:8px;z-index:9999;background:white">'
         && |Depth <input type="range" min="1" max="12" value="{ mv_detail_depth }" |
         && 'onchange="location.href=String.fromCharCode(115,97,112,101,118,101,110,116,58)+''SMDDEPTH_''+this.value">'
@@ -641,14 +653,16 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         && '<button type="submit">Back</button></form></div>'
         && '<pre id="smd-code" style="display:none;margin-top:48px"></pre>'
         && '<script>var smdSource=' && lv_code_json && ';'
-        && 'document.getElementById("smd-code").textContent=smdSource.map(function(s,i){return (i+1)+"  "+s;}).join("\n");'
+        && 'document.getElementById("smd-code").textContent=smdSource;'
         && 'function smdView(diagram){var s=document.querySelector("svg");if(s)s.style.display=diagram?"":"none";'
-        && 'document.getElementById("smd-code").style.display=diagram?"none":"block";}'
+        && 'document.getElementById("smd-code").style.display=diagram?"none":"block";'
+        && 'try{sessionStorage.setItem("smd-detail-view",diagram?"diagram":"code");}catch(e){}}'
         && 'function smdScale(z){var s=document.querySelector("svg");if(!s)return;'
         && 'var b=s.viewBox.baseVal;s.style.maxWidth="none";s.style.width=(b.width*z)+"px";s.style.height=(b.height*z)+"px";}'
         && 'function smdFit(){var s=document.querySelector("svg");if(!s)return;var b=s.viewBox.baseVal;'
         && 'var z=Math.min(1,(innerWidth-32)/b.width,(innerHeight-64)/b.height);smdScale(z);}'
         && 'document.getElementById("smd-zoom").oninput=function(){smdScale(Number(this.value)/100);};'
+        && 'try{if(sessionStorage.getItem("smd-detail-view")==="code")smdView(false);}catch(e){}'
         && '</script></body>'.
       REPLACE FIRST OCCURRENCE OF '</body>' IN lv_detail_html WITH lv_back_html.
       DATA lt_detail_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.

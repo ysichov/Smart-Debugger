@@ -15,6 +15,14 @@ CLASS zcl_smd_code_scheme DEFINITION
 
   PUBLIC SECTION.
 
+    CLASS-METHODS code_view
+      IMPORTING it_source TYPE STANDARD TABLE
+                it_kw TYPE zcl_smd_window=>tt_kword
+                io_scan TYPE REF TO cl_ci_scan
+                i_line TYPE i
+                i_depth TYPE i
+      RETURNING VALUE(rv_code) TYPE string.
+
     "! @parameter it_source | source lines of the include
     "! @parameter it_kw     | parsed statement keywords (index / line / name)
     "! @parameter io_scan   | scan of the same include; without it there is
@@ -109,6 +117,38 @@ ENDCLASS.
 
 
 CLASS zcl_smd_code_scheme IMPLEMENTATION.
+
+  METHOD code_view.
+    DATA(lt_lines) = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
+    DATA lv_start TYPE i VALUE 1.
+    DATA(lv_end) = lines( lt_lines ).
+    DATA lv_base TYPE i.
+    LOOP AT lt_lines INTO DATA(ls_proc) WHERE kind = 'O'
+      AND ( word = 'METHOD' OR word = 'FORM' OR word = 'MODULE' ).
+      IF ls_proc-line <= i_line AND ls_proc-all + 1 >= i_line.
+        lv_start = ls_proc-line.
+        lv_end = ls_proc-all + 1.
+        lv_base = ls_proc-depth.
+        EXIT.
+      ENDIF.
+    ENDLOOP.
+    DATA lv_skip TYPE i.
+    LOOP AT lt_lines INTO DATA(ls_line) WHERE line >= lv_start AND line <= lv_end.
+      CHECK ls_line-line > lv_skip.
+      rv_code = rv_code && |{ ls_line-line }  { ls_line-text }| && cl_abap_char_utilities=>newline.
+      IF i_depth > 0 AND ls_line-kind = 'O' AND ls_line-all > ls_line-line
+        AND ls_line-depth - lv_base >= i_depth.
+        DATA(lv_count) = 0.
+        LOOP AT lt_lines INTO DATA(ls_inner) WHERE line > ls_line-line AND line <= ls_line-all.
+          IF ls_inner-word IS NOT INITIAL AND c_decls NS | { ls_inner-word } |.
+            lv_count = lv_count + 1.
+          ENDIF.
+        ENDLOOP.
+        rv_code = rv_code && |      ... ({ lv_count } operations hidden)| && cl_abap_char_utilities=>newline.
+        lv_skip = ls_line-all.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
 
 
   METHOD build.
