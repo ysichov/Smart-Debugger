@@ -786,12 +786,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                                i_cl_leaf     = i_cl_leaf
                                i_instance     = <symobjref>-instancename ).
 
-          "During continuous execution, keep the ME reference in history but
-          "avoid enumerating every attribute of the current object.
-          IF mo_window->m_debug_button = 'F8' AND i_name = 'ME'.
-            RETURN.
-          ENDIF.
-
           create_reference( EXPORTING i_name      = name
                                       i_type      = i_type
                                       i_shortname = name
@@ -889,6 +883,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD create_reference.
+
+    "The caller records the reference itself. Expanding any object here while
+    "F8 is running can walk a large GUI object graph and block the frontend.
+    IF mo_window->m_debug_button = 'F8'.
+      RETURN.
+    ENDIF.
 
     DATA: obj        LIKE LINE OF mt_obj,
           lr_struc   TYPE REF TO data,
