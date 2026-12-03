@@ -190,7 +190,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
      ( function  = 'CLEARVAR' butn_type = 0 icon = icon_select_detail text = 'Clear vars'
        quickinfo = 'Drop all criteria, the tree selection and the watchpoint' )
      ( butn_type = 3 )
-     ( function = 'COVERAGE' icon = icon_wizard text = 'Coverage' ) ).
+     ).
 
   ENDMETHOD.
 

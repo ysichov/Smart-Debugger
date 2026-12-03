@@ -18,6 +18,8 @@ CLASS zcl_smd_mermaid DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUB
           mv_detail_depth TYPE i VALUE 2,
           mv_detail_direction TYPE ui_func VALUE 'LR',
           mv_detail_logic TYPE abap_bool,
+          mv_detail_code TYPE abap_bool,
+          mv_show_coverage TYPE abap_bool,
           mv_replay_started TYPE abap_bool,
           mt_live_names   TYPE string_table,
           mt_steps        TYPE zcl_smd_appl=>tt_steps.
@@ -537,7 +539,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
   METHOD hnd_node_click.
     IF mv_detail = abap_true AND action CP 'SMDDEPTH_*'.
-      mv_detail_depth = CONV i( action+9 ).
+      DATA lv_depth_text TYPE string.
+      DATA lv_view_text TYPE string.
+      SPLIT action+9 AT '_' INTO lv_depth_text lv_view_text.
+      mv_detail_depth = CONV i( lv_depth_text ).
+      mv_detail_code = xsdbool( lv_view_text = 'CODE' ).
       magic_search( ).
       RETURN.
     ENDIF.
@@ -643,18 +649,45 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         it_source = ls_src-source->lines it_kw = ls_src-t_keytokens io_scan = ls_src-scan
         i_line = mv_detail_line i_depth = mv_detail_depth ).
       DATA(lv_code_json) = /ui2/cl_json=>serialize( data = lv_code ).
+      DATA lt_covered TYPE SORTED TABLE OF i WITH UNIQUE KEY table_line.
+      LOOP AT mo_debugger->mt_steps INTO DATA(ls_covered) WHERE include = lv_include.
+        INSERT ls_covered-line INTO TABLE lt_covered.
+      ENDLOOP.
+      DATA(lv_covered_json) = /ui2/cl_json=>serialize( data = lt_covered ).
+      DATA(lv_coverage_on) = COND string( WHEN mv_show_coverage = abap_true THEN 'true' ELSE 'false' ).
       DATA(lv_back_html) = '<div style="position:fixed;top:8px;right:8px;z-index:9999;background:white">'
         && |Depth <input type="range" min="1" max="12" value="{ mv_detail_depth }" |
-        && 'onchange="location.href=String.fromCharCode(115,97,112,101,118,101,110,116,58)+''SMDDEPTH_''+this.value">'
+        && 'onchange="location.href=''sapevent:SMDDEPTH_''+this.value+''_''+'
+        && '(document.getElementById(''smd-code'').style.display===''block''?''CODE'':''DIAGRAM'')">'
         && '<a href="sapevent:SMDLOGIC">Logic only</a>'
         && '<button onclick="smdView(false)">Code</button><button onclick="smdView(true)">Diagram</button>'
         && '<button onclick="smdFit()">Fit</button><input id="smd-zoom" type="range" min="20" max="200" value="100">'
         && '<form action="sapevent:SMDBACK" method="post" style="display:inline">'
         && '<button type="submit">Back</button></form></div>'
+        && '<style>#smd-code{font:14px Consolas,monospace;line-height:1.5;padding:12px;background:#f5f7fa;color:#172b4d;}'
+        && '.mermaid{padding-top:52px;box-sizing:border-box;}'
+        && '.smd-ln{color:#78909c;display:inline-block;min-width:5em;user-select:none;}'
+        && '#smd-code.coverage .smd-covered{background:#def3df;border-left:3px solid #36863b;}'
+        && '.smd-kw{color:#0000c0;font-weight:600}.smd-str{color:#a31515}.smd-comment{color:#638363;font-style:italic}</style>'
         && '<pre id="smd-code" style="display:none;margin-top:48px"></pre>'
-        && '<script>var smdSource=' && lv_code_json && ';'
-        && 'document.getElementById("smd-code").textContent=smdSource;'
-        && 'function smdView(diagram){var s=document.querySelector("svg");if(s)s.style.display=diagram?"":"none";'
+        && '<script>var smdCovered=' && lv_covered_json && ';var smdSource=' && lv_code_json && ';'
+        && 'var code=document.getElementById("smd-code");'
+        && 'if(' && lv_coverage_on && ')code.className="coverage";'
+        && 'var keywords=("'
+        && 'METHOD ENDMETHOD FORM ENDFORM IF ELSE ELSEIF ENDIF CASE WHEN ENDCASE LOOP ENDLOOP DO ENDDO WHILE ENDWHILE TRY CATCH CLEANUP ENDTRY DATA TYPES CONSTANTS '
+        && 'FIELD-SYMBOLS CLASS-DATA STATICS TYPE LIKE VALUE REF TO NEW CALL FUNCTION METHOD EXPORTING IMPORTING CHANGING RECEIVING RETURNING RETURN CHECK EXIT CONTINUE '
+        && 'RAISE EXCEPTION READ TABLE INTO ASSIGNING ASSIGN UNASSIGN APPEND INSERT DELETE MODIFY CLEAR FREE SORT BY WHERE WITH KEY TRANSPORTING NO FIELDS SELECT FROM '
+        && 'UPDATE SET ENDSELECT AND OR NOT IS INITIAL BOUND SUPPLIED ABAP_TRUE ABAP_FALSE'
+        && '").split(" ");'
+        && 'function token(parent,text,kind){var n=document.createElement("span");if(kind)n.className=kind;n.textContent=text;parent.appendChild(n);}'
+        && 'smdSource.split("\n").forEach(function(line){var row=document.createElement("div"),m=/^(\d+)  (.*)$/.exec(line);'
+        && 'if(m){if(smdCovered.indexOf(Number(m[1]))>=0)row.className="smd-covered";token(row,m[1],"smd-ln");line=m[2];}'
+        && 'var re=/(''(?:(?:'''')|[^''])*''|".*$|\*.*$|\b[A-Za-z_][A-Za-z_0-9-]*\b)/g,last=0,x;'
+        && 'while((x=re.exec(line))){var t=x[0];if(t.charAt(0)==="*"&&x.index>0)continue;'
+        && 'token(row,line.slice(last,x.index),"");var kind=t.charCodeAt(0)===39?"smd-str":'
+        && '(t.charCodeAt(0)===34||t.charAt(0)==="*"?"smd-comment":keywords.indexOf(t.toUpperCase())>=0?"smd-kw":"");'
+        && 'token(row,t,kind);last=x.index+t.length;}token(row,line.slice(last),"");code.appendChild(row);});'
+        && 'function smdView(diagram){document.querySelectorAll(".mermaid").forEach(function(s){s.style.display=diagram?"":"none";});'
         && 'document.getElementById("smd-code").style.display=diagram?"none":"block";'
         && 'try{sessionStorage.setItem("smd-detail-view",diagram?"diagram":"code");}catch(e){}}'
         && 'function smdScale(z){var s=document.querySelector("svg");if(!s)return;'
@@ -662,7 +695,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         && 'function smdFit(){var s=document.querySelector("svg");if(!s)return;var b=s.viewBox.baseVal;'
         && 'var z=Math.min(1,(innerWidth-32)/b.width,(innerHeight-64)/b.height);smdScale(z);}'
         && 'document.getElementById("smd-zoom").oninput=function(){smdScale(Number(this.value)/100);};'
-        && 'try{if(sessionStorage.getItem("smd-detail-view")==="code")smdView(false);}catch(e){}'
+        && COND string( WHEN mv_detail_code = abap_true THEN 'smdView(false);' ELSE 'smdView(true);' )
         && '</script></body>'.
       REPLACE FIRST OCCURRENCE OF '</body>' IN lv_detail_html WITH lv_back_html.
       DATA lt_detail_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
@@ -815,6 +848,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
      ( function = 'LR' icon = CONV #( icon_view_expand_horizontal ) quickinfo = 'Horizontal' text = '' )
      ( COND #( WHEN mv_type = 'LIVE' THEN VALUE #( function = 'STEPS' icon = icon_next_step text = 'Steps' ) ) )
      ( COND #( WHEN mv_type = 'LIVE' THEN VALUE #( function = 'HISTORY' icon = icon_history text = 'History' ) ) )
+     ( COND #( WHEN mv_type = 'LIVE' THEN VALUE #( function = 'COVERAGE' icon = icon_wizard text = 'Coverage' ) ) )
      ( butn_type = 3  )
      ( function = 'TEXT' icon = CONV #( icon_wd_caption ) quickinfo = 'Mermaid Diagram text' text = '' )
                     ).
@@ -832,6 +866,15 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD hnd_toolbar.
+
+    IF fcode = 'COVERAGE'.
+      mv_show_coverage = xsdbool( mv_show_coverage IS INITIAL ).
+      IF mv_detail = abap_true.
+        mv_detail_code = abap_true.
+        magic_search( ).
+      ENDIF.
+      RETURN.
+    ENDIF.
 
     IF fcode = 'STEPS'.
       zcl_smd_appl=>open_int_table( i_name = 'Steps'
