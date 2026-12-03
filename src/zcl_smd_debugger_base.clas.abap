@@ -1948,7 +1948,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   METHOD make_step.
 
     DATA: stop    TYPE xfeld,
-          lv_ops  TYPE i.
+          lv_ops  TYPE i,
+          lv_checkpoint TYPE i VALUE 1000.
+
+    IF mo_window->m_varhist IS INITIAL.
+      lv_checkpoint = 10000.
+    ENDIF.
 
     CLEAR mt_stop_cause. "a new run - the previous stop reason is history
 
@@ -2007,9 +2012,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       READ TABLE mo_window->mt_stack INDEX 1 INTO stack.
 
       "long uninterrupted runs (F6/F8) can spin through huge numbers of
-      "statements; every 1000 operations pause and ask whether to keep going
+      "statements; pause less often when variable history is disabled
       ADD 1 TO lv_ops.
-      IF stop IS INITIAL AND lv_ops MOD 1000 = 0.
+      IF stop IS INITIAL AND lv_ops MOD lv_checkpoint = 0.
         stop = checkpoint_1000( lv_ops ).
       ENDIF.
 
