@@ -1243,6 +1243,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
+        "Show the exact step before variable collection, which may itself
+        "take a long time for a large object or table.
+        IF mo_window->m_history IS NOT INITIAL AND is_step IS INITIAL.
+          mo_window->update_history_slider( ).
+          cl_gui_cfw=>flush( ).
+        ENDIF.
+
         IF mo_window->m_prg-program NE mo_tree_local->m_prg_info-program OR
           mo_window->m_prg-event-eventname NE mo_tree_local->m_prg_info-event-eventname OR
           mo_window->m_prg-event-eventtype NE mo_tree_local->m_prg_info-event-eventtype.

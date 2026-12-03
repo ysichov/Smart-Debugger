@@ -137,6 +137,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mo_locals_container    TYPE REF TO cl_gui_container,
           mo_slider_container    TYPE REF TO cl_gui_container,
           mo_history_slider      TYPE REF TO cl_gui_html_viewer,
+          mv_slider_visible      TYPE xfeld,
           mo_exporting_container TYPE REF TO cl_gui_container,
           mo_code_container      TYPE REF TO cl_gui_container,
           mo_ai_container        TYPE REF TO cl_gui_container,
@@ -405,10 +406,16 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   METHOD update_history_slider.
     IF m_history IS INITIAL OR mo_debugger->mt_steps IS INITIAL.
-      mo_splitter_var->set_row_height( id = 1 height = 0 ).
+      IF mv_slider_visible = abap_true.
+        mo_splitter_var->set_row_height( id = 1 height = 0 ).
+        CLEAR mv_slider_visible.
+      ENDIF.
       RETURN.
     ENDIF.
-    mo_splitter_var->set_row_height( id = 1 height = 5 ).
+    IF mv_slider_visible IS INITIAL.
+      mo_splitter_var->set_row_height( id = 1 height = 8 ).
+      mv_slider_visible = abap_true.
+    ENDIF.
     IF mo_history_slider IS INITIAL.
       CREATE OBJECT mo_history_slider EXPORTING parent = mo_slider_container.
       mo_history_slider->set_registered_events(
@@ -421,6 +428,23 @@ CLASS zcl_smd_window IMPLEMENTATION.
     IF lv_current < 1.
       lv_current = 1.
     ENDIF.
+    DATA ls_position LIKE LINE OF mo_debugger->mt_steps.
+    IF lv_current = lv_total.
+      ls_position = ls_last_step.
+    ELSE.
+      READ TABLE mo_debugger->mt_steps WITH KEY step = lv_current INTO ls_position.
+    ENDIF.
+    DATA lv_location TYPE string.
+    IF sy-subrc = 0.
+      IF ls_position-eventtype = 'METHOD'.
+        DATA lv_class TYPE string.
+        DATA lv_suffix TYPE string.
+        SPLIT ls_position-program AT '=' INTO lv_class lv_suffix.
+        lv_location = |{ lv_class }->{ ls_position-eventname }:{ ls_position-line }|.
+      ELSE.
+        lv_location = |{ ls_position-program }:{ ls_position-eventname }:{ ls_position-line }|.
+      ENDIF.
+    ENDIF.
     DATA(lv_html) = |<html><body style="margin:0;font:12px Arial;white-space:nowrap">|
       && |<input type="range" min="1" max="{ lv_total }" value="{ lv_current }" |
       && |style="width:68%;vertical-align:middle" |
@@ -430,6 +454,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
       && | <span id="smd-position">{ lv_current }</span> / { lv_total } |
       && |<button onclick="var f=document.createElement('form');f.method='post';|
       && |f.action='sapevent:STOP';document.body.appendChild(f);f.submit()">Stop</button>|
+      && |<div style="overflow:hidden;text-overflow:ellipsis">{ lv_location }</div>|
       && |</body></html>|.
     DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
     DATA lv_offset TYPE i VALUE 0.
