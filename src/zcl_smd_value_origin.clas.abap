@@ -306,6 +306,17 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING is_point       TYPE ts_point
       RETURNING VALUE(rv_text) TYPE string.
 
+    "! The recorded row for one variable: the last change at or before
+    "! I_STEP. A row for the whole structure is only taken when the
+    "! recording holds none for the component itself. EV_EARLIER says the
+    "! row lies after I_STEP - the variable was never changed up to there.
+    METHODS last_change
+      IMPORTING i_var      TYPE string
+                i_step     TYPE i
+      EXPORTING ev_step    TYPE i
+                er_ref     TYPE REF TO data
+                ev_earlier TYPE abap_bool.
+
     "! What a variable held at a step of the recording, as text. Empty
     "! when the recording has no value for it, "table" or "structure"
     "! when it has one that no formula can carry.
@@ -1250,31 +1261,65 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD value_at.
+  METHOD last_change.
 
-    DATA(lt_name) = names_of( i_var ).
-    FIELD-SYMBOLS <lv_any> TYPE any.
+    CLEAR: ev_step, er_ref, ev_earlier.
 
-    DATA(lv_step) = 0.
-    DATA lr_data TYPE REF TO data.
+    DATA(lv_var) = to_upper( condense( i_var ) ).
+    DATA(lv_rank) = 0.
+    DATA(lv_after) = 0.
+    DATA lr_after TYPE REF TO data.
 
-    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
-      WHERE step <= i_step.
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
+
       DATA(lv_name) = to_upper( condense( CONV string( ls_hist-name ) ) ).
-      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
-      IF sy-subrc <> 0.
-        DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
-        READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_full.
-        IF sy-subrc <> 0.
-          CONTINUE.
+      DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
+
+      "the component itself beats the structure it sits in
+      DATA(lv_this) = 0.
+      IF lv_full = lv_var.
+        lv_this = 2.
+      ELSEIF lv_name = lv_var.
+        lv_this = 2.
+      ELSEIF covers( i_base = lv_name i_name = lv_var ) = abap_true
+          OR covers( i_base = lv_var  i_name = lv_name ) = abap_true.
+        lv_this = 1.
+      ENDIF.
+      CHECK lv_this > 0.
+
+      IF ls_hist-step <= i_step.
+        IF lv_this > lv_rank OR ( lv_this = lv_rank AND ls_hist-step >= ev_step ).
+          lv_rank = lv_this.
+          ev_step = ls_hist-step.
+          er_ref  = ls_hist-ref.
         ENDIF.
+      ELSEIF lv_after = 0 OR ls_hist-step < lv_after.
+        lv_after = ls_hist-step.
+        lr_after = ls_hist-ref.
       ENDIF.
-      IF ls_hist-step >= lv_step.
-        lv_step = ls_hist-step.
-        lr_data = ls_hist-ref.
-      ENDIF.
+
     ENDLOOP.
 
+    CHECK ev_step = 0.
+
+    "nothing up to here: a value that the run never changed - its first
+    "recorded value is the one it had all along
+    IF lv_after > 0.
+      ev_earlier = abap_true.
+      ev_step    = lv_after.
+      er_ref     = lr_after.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD value_at.
+
+    FIELD-SYMBOLS <lv_any> TYPE any.
+
+    last_change( EXPORTING i_var  = i_var
+                           i_step = i_step
+                 IMPORTING er_ref = DATA(lr_data) ).
     CHECK lr_data IS BOUND.
 
     "a table or a structure has no one value to write into a formula
@@ -1327,32 +1372,26 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     "the last recorded change of that variable at or before I_UPTO. The
     "step reported is the one the history search reports as well, so both
     "features point at the same place in the recording.
-    DATA(lv_step) = 0.
-    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
-      WHERE step <= i_upto.
-      DATA(lv_name) = to_upper( condense( CONV string( ls_hist-name ) ) ).
-      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
-      IF sy-subrc <> 0.
-        DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
-        READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_full.
-        IF sy-subrc <> 0.
-          CONTINUE.
-        ENDIF.
-      ENDIF.
-      IF ls_hist-step > lv_step.
-        lv_step = ls_hist-step.
-      ENDIF.
-    ENDLOOP.
+    last_change( EXPORTING i_var      = i_var
+                           i_step     = i_upto
+                 IMPORTING ev_step    = DATA(lv_step)
+                           ev_earlier = DATA(lv_earlier) ).
 
-    IF lv_step = 0.
+    IF lv_step = 0 OR lv_earlier = abap_true.
+      "a value the run never changed before this point: an entered
+      "parameter, a constant, something set outside the recording
       add_point( i_parent = lv_root
                  i_level  = i_level + 1
-                 i_kind   = c_kind_open
+                 i_kind   = c_kind_input
                  i_var    = i_var
                  is_unit  = ls_unit
                  i_line   = 0
                  i_text   = i_var
-                 i_note   = `no recorded change up to this point` ).
+                 i_value  = value_at( i_var = i_var i_step = i_upto )
+                 i_note   = COND string(
+                   WHEN lv_earlier = abap_true
+                   THEN `not changed in the record`
+                   ELSE `no recorded change up to this point` ) ).
       RETURN.
     ENDIF.
 
