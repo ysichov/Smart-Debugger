@@ -429,6 +429,9 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         IF ls_point-part IS NOT INITIAL.
           lv_label = |{ lv_label }<span class="ln">{ escape( ls_point-part ) }</span>|.
         ENDIF.
+        IF ls_point-value IS NOT INITIAL.
+          lv_label = |{ lv_label } <span class="k-sql">({ escape( ls_point-value ) })</span>|.
+        ENDIF.
       ELSE.
         lv_label = escape( ls_point-text ).
       ENDIF.

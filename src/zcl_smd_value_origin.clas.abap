@@ -53,6 +53,7 @@ CLASS zcl_smd_value_origin DEFINITION
              expr    TYPE string,   " right-hand side, for the formula
              cond    TYPE string,   " the branch, on a condition node
              part    TYPE string,   " the component written, on a partial write
+             value   TYPE string,   " what it held at that step, over the recording
              step    TYPE i,        " recorded step, 0 when the walk is static
              note    TYPE string,   " why the walk stopped, when it did
            END OF ts_point,
@@ -221,6 +222,7 @@ CLASS zcl_smd_value_origin DEFINITION
                 i_expr       TYPE string OPTIONAL
                 i_cond       TYPE string OPTIONAL
                 i_part       TYPE string OPTIONAL
+                i_value      TYPE string OPTIONAL
                 i_note       TYPE string OPTIONAL
                 i_step       TYPE i OPTIONAL
       RETURNING VALUE(rv_id) TYPE i.
@@ -297,6 +299,20 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING i_id           TYPE i
                 it_seen        TYPE string_table
       RETURNING VALUE(rv_text) TYPE string.
+
+    "! A variable as the formula writes it: with the value the recording
+    "! has for it, when there is one.
+    METHODS named
+      IMPORTING is_point       TYPE ts_point
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! What a variable held at a step of the recording, as text. Empty
+    "! when the recording has no value for it, "table" or "structure"
+    "! when it has one that no formula can carry.
+    METHODS value_at
+      IMPORTING i_var           TYPE string
+                i_step          TYPE i
+      RETURNING VALUE(rv_value) TYPE string.
 
     "! The alternatives of one value node, written as { a | b when c }.
     METHODS branches_of
@@ -378,6 +394,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                            expr    = i_expr
                            cond    = i_cond
                            part    = i_part
+                           value   = i_value
                            step    = i_step
                            note    = i_note ) TO mt_point.
     rv_id = mv_id.
@@ -1224,6 +1241,60 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD named.
+
+    rv_text = COND string( WHEN is_point-value IS NOT INITIAL
+                           THEN |{ is_point-var } ({ is_point-value })|
+                           ELSE is_point-var ).
+
+  ENDMETHOD.
+
+
+  METHOD value_at.
+
+    DATA(lt_name) = names_of( i_var ).
+    FIELD-SYMBOLS <lv_any> TYPE any.
+
+    DATA(lv_step) = 0.
+    DATA lr_data TYPE REF TO data.
+
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
+      WHERE step <= i_step.
+      DATA(lv_name) = to_upper( condense( CONV string( ls_hist-name ) ) ).
+      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+      IF sy-subrc <> 0.
+        DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
+        READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_full.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+      IF ls_hist-step >= lv_step.
+        lv_step = ls_hist-step.
+        lr_data = ls_hist-ref.
+      ENDIF.
+    ENDLOOP.
+
+    CHECK lr_data IS BOUND.
+
+    "a table or a structure has no one value to write into a formula
+    DATA(lo_descr) = cl_abap_typedescr=>describe_by_data_ref( lr_data ).
+    CASE lo_descr->type_kind.
+      WHEN cl_abap_typedescr=>typekind_table.
+        rv_value = `table`.
+      WHEN cl_abap_typedescr=>typekind_struct1
+        OR cl_abap_typedescr=>typekind_struct2.
+        rv_value = `structure`.
+      WHEN OTHERS.
+        ASSIGN lr_data->* TO <lv_any>.
+        IF sy-subrc = 0.
+          rv_value = condense( CONV string( <lv_any> ) ).
+        ENDIF.
+    ENDCASE.
+
+  ENDMETHOD.
+
+
   METHOD trace_history.
 
     DATA(lv_guard) = |{ i_var }/{ i_upto }|.
@@ -1249,7 +1320,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                                i_var    = i_var
                                is_unit  = ls_unit
                                i_line   = 0
-                               i_text   = i_var ).
+                               i_text   = i_var
+                               i_value  = value_at( i_var  = i_var
+                                                    i_step = i_upto ) ).
 
     "the last recorded change of that variable at or before I_UPTO. The
     "step reported is the one the history search reports as well, so both
@@ -1325,6 +1398,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                                i_line   = ls_step-line
                                i_text   = lv_text
                                i_expr   = text_of( lt_expr )
+                               i_value  = value_at( i_var  = i_var
+                                                    i_step = lv_step )
                                i_step   = lv_step ).
 
     IF i_left <= 1.
@@ -1439,7 +1514,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     IF lt_branch IS INITIAL.
       READ TABLE mt_point INTO DATA(ls_self) WITH KEY id = i_id.
-      rv_text = ls_self-var.
+      rv_text = named( ls_self ).
       RETURN.
     ENDIF.
 
@@ -1478,12 +1553,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
       WHEN c_kind_select OR c_kind_data OR c_kind_open OR c_kind_param.
         "a value that comes from outside the code is named, not written out
-        rv_text = ls_point-var.
+        rv_text = named( ls_point ).
         RETURN.
 
       WHEN c_kind_input.
         rv_text = COND string( WHEN ls_point-expr IS NOT INITIAL
-                               THEN ls_point-expr ELSE ls_point-var ).
+                               THEN ls_point-expr ELSE named( ls_point ) ).
         RETURN.
 
       WHEN c_kind_call.
@@ -1511,6 +1586,14 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       WHERE parent = i_id AND kind = c_kind_value.
       DATA(lv_sub) = formula_of( i_id = ls_child-id it_seen = lt_seen ).
       CHECK lv_sub IS NOT INITIAL AND lv_sub <> ls_child-var.
+      IF lv_sub = named( ls_child ).
+        "only its value, so no parentheses around a bare number
+        rv_text = | { rv_text } |.
+        REPLACE ALL OCCURRENCES OF | { ls_child-var } | IN rv_text
+          WITH | { lv_sub } |.
+        rv_text = condense( rv_text ).
+        CONTINUE.
+      ENDIF.
       rv_text = | { rv_text } |.
       REPLACE ALL OCCURRENCES OF | { ls_child-var } | IN rv_text
         WITH | ( { lv_sub } ) |.
@@ -1528,7 +1611,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ENDIF.
 
     DATA lt_seen TYPE string_table.
-    rv_text = |{ ls_root-var } = { formula_of( i_id = ls_root-id it_seen = lt_seen ) }|.
+    rv_text = |{ named( ls_root ) } = { formula_of( i_id = ls_root-id it_seen = lt_seen ) }|.
 
   ENDMETHOD.
 
