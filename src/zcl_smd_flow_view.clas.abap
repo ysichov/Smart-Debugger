@@ -530,6 +530,21 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
            && |nothing simplified</p>|
            && |<div class="formula">{ escape( lv_formula ) }</div>|.
 
+    "and the same derivation folded - the rule it builds up by, and the
+    "whole of it on one line. Both come out of ZCL_SMD_FORMULA_FOLD, the
+    "same arithmetic the recorded formula is folded with.
+    DATA(lv_rule) = mo_origin->folded_rule( ).
+    IF lv_rule IS NOT INITIAL.
+      rv_html = rv_html && lv_rule.
+    ENDIF.
+
+    DATA(lv_line) = mo_origin->folded_line( ).
+    IF lv_line IS NOT INITIAL.
+      rv_html = rv_html
+             && |<p class="note">Optimized - the whole derivation as one line</p>|
+             && |<div class="formula">{ lv_line }</div>|.
+    ENDIF.
+
     DATA(lt_source) = mo_origin->sources( ).
     IF lt_source IS NOT INITIAL.
       rv_html = rv_html && |<p class="note">Where the values come from</p>|.

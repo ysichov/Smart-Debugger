@@ -57,6 +57,12 @@ CLASS zcl_smd_value_origin DEFINITION
              plain   TYPE abap_bool, " its expression is arithmetic, so it can be written out
              step    TYPE i,        " recorded step, 0 when the walk is static
              note    TYPE string,   " why the walk stopped, when it did
+             "the statement's right-hand side in pieces, as ZCL_SMD_STMT
+             "reads it: a name it reads stays whole in CHAIN, everything
+             "else is text. EXPR is the same thing as one string, and a
+             "string can only be put together again by searching for names
+             "in it, which is what the formula used to do.
+             pieces  TYPE zcl_smd_stmt=>tt_piece,
            END OF ts_point,
            tt_point TYPE STANDARD TABLE OF ts_point WITH EMPTY KEY.
 
@@ -78,9 +84,21 @@ CLASS zcl_smd_value_origin DEFINITION
     CONSTANTS: c_src_static  TYPE string VALUE 'STATIC',
                c_src_history TYPE string VALUE 'HISTORY'.
 
+    "the folding reads this tree through the interface
+    INTERFACES zif_smd_formula_src.
+
     METHODS constructor
       IMPORTING io_model    TYPE REF TO zcl_smd_flow_model
                 io_debugger TYPE REF TO zcl_smd_debugger_base.
+
+    "! "the same as one rule" over the static derivation, empty when the
+    "! value was not built up step by step.
+    METHODS folded_rule
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The whole static derivation as one line.
+    METHODS folded_line
+      RETURNING VALUE(rv_html) TYPE string.
 
     "! Runs the analysis for one variable. I_INCLUDE / I_LINE say where the
     "! value is observed; left out, the last assignment anywhere in the main
@@ -152,8 +170,17 @@ CLASS zcl_smd_value_origin DEFINITION
            END OF ts_cond,
            tt_cond TYPE STANDARD TABLE OF ts_cond WITH EMPTY KEY.
 
+    TYPES: BEGIN OF ts_fold_name,
+             name TYPE string,
+             id   TYPE i,
+           END OF ts_fold_name.
+
+    DATA mt_fold_name TYPE STANDARD TABLE OF ts_fold_name WITH EMPTY KEY.
+
     DATA: mo_model    TYPE REF TO zcl_smd_flow_model,
           mo_debugger TYPE REF TO zcl_smd_debugger_base,
+          mo_stmt     TYPE REF TO zcl_smd_stmt,
+          mo_fold     TYPE REF TO zcl_smd_formula_fold,
           mt_point    TYPE tt_point,
           mt_place    TYPE tt_place,
           mt_source   TYPE tt_source,
@@ -350,6 +377,146 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD constructor.
     mo_model = io_model.
     mo_debugger = io_debugger.
+    mo_stmt = NEW #( io_model = io_model ).
+    mo_fold = NEW #( me ).
+  ENDMETHOD.
+
+
+  METHOD folded_rule.
+    rv_html = mo_fold->product_form( ).
+  ENDMETHOD.
+
+
+  METHOD folded_line.
+    rv_html = mo_fold->inline_text( zif_smd_formula_src~root( ) ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~root.
+    READ TABLE mt_point INTO DATA(ls_root) WITH KEY parent = 0.
+    IF sy-subrc = 0.
+      rv_id = ls_root-id.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~node.
+
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    CHECK sy-subrc = 0.
+
+    "a value is written by its candidate, and the statement's own text and
+    "pieces live on that candidate
+    DATA(lv_at) = COND i( WHEN ls_point-kind = c_kind_value
+                          THEN zif_smd_formula_src~made( i_id ) ELSE i_id ).
+    DATA(ls_at) = ls_point.
+    IF lv_at > 0 AND lv_at <> i_id.
+      READ TABLE mt_point INTO ls_at WITH KEY id = lv_at.
+    ENDIF.
+
+    rs_node = VALUE #( id     = i_id
+                       var    = ls_point-var
+                       value  = ls_point-value
+                       text   = ls_at-text
+                       pieces = ls_at-pieces
+                       "a value the walk did not open is as far as it goes
+                       outside = xsdbool( ls_at-kind = c_kind_select
+                                       OR ls_at-kind = c_kind_data
+                                       OR ls_at-kind = c_kind_open
+                                       OR ls_at-kind = c_kind_input
+                                       OR ls_at-pieces IS INITIAL ) ).
+
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~made.
+
+    "the one candidate that wrote it. With several branches the value has
+    "no single statement behind it, and there is nothing to fold.
+    DATA(lv_seen) = 0.
+    LOOP AT mt_point INTO DATA(ls_cand) WHERE parent = i_id.
+      IF lv_seen > 0.
+        CLEAR rv_id.
+        RETURN.
+      ENDIF.
+      lv_seen = ls_cand-id.
+      rv_id   = ls_cand-id.
+    ENDLOOP.
+
+    IF rv_id = 0.
+      rv_id = i_id.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~read_in.
+
+    LOOP AT mt_point INTO DATA(ls_read)
+      WHERE parent = i_id AND kind = c_kind_value.
+      CHECK to_upper( ls_read-var ) = to_upper( i_chain ).
+      rv_id = ls_read-id.
+      RETURN.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~key_of.
+
+    "two readings of the same name written by the same statement are the
+    "same value
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    CHECK sy-subrc = 0.
+    DATA(ls_at) = ls_point.
+    DATA(lv_at) = zif_smd_formula_src~made( i_id ).
+    IF lv_at > 0 AND lv_at <> i_id.
+      READ TABLE mt_point INTO ls_at WITH KEY id = lv_at.
+    ENDIF.
+    rv_key = |{ to_upper( ls_point-var ) }@{ ls_at-include }:{ ls_at-line }|.
+
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~is_compound.
+    "more than one piece means an operator stands between them
+    DATA(ls_node) = zif_smd_formula_src~node( i_id ).
+    rv_yes = xsdbool( lines( ls_node-pieces ) > 1 ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~named.
+
+    rv_html = escape( val    = to_lower( i_name )
+                      format = cl_abap_format=>e_html_text ).
+    IF i_value IS NOT INITIAL.
+      rv_html = |{ rv_html } ({ escape( val    = i_value
+                                        format = cl_abap_format=>e_html_text ) })|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~mark.
+    "the static walk marks nothing: it has no recorded values to doubt
+    RETURN.
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~equals.
+    rv_html = `=`.
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~source_text.
+    rv_html = escape( val = i_text format = cl_abap_format=>e_html_text ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~collect.
+    "the names the folded line leaves standing. The static pane has no
+    "block that lists them yet, so they are only kept.
+    APPEND VALUE #( name = i_name id = i_id ) TO mt_fold_name.
   ENDMETHOD.
 
 
@@ -418,7 +585,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                            value   = i_value
                            plain   = i_plain
                            step    = i_step
-                           note    = i_note ) TO mt_point.
+                           note    = i_note
+                           pieces  = COND #( WHEN i_line > 0
+                                             THEN mo_stmt->at(
+                                                    i_include = is_unit-include
+                                                    i_line    = i_line )-pieces )
+                           ) TO mt_point.
     rv_id = mv_id.
 
     IF i_line > 0.
@@ -1689,6 +1861,42 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       "stands for the one value it produced, and that is what a formula
       "with no second reading can say about it
       rv_text = named( ls_point ).
+      RETURN.
+    ENDIF.
+
+    "The right-hand side is put together from its own pieces: a piece that
+    "reads a name gives way to that name's derivation, everything else
+    "stands as the source wrote it. Searching for names in the finished
+    "string, as the loop below does, cannot tell a read from a write - it
+    "replaced the formal parameter of a call, which the call writes, and it
+    "bracketed names whose derivation is the name itself. The loop is still
+    "reached for a statement the scanner returned no pieces for.
+    IF ls_point-pieces IS NOT INITIAL.
+      LOOP AT ls_point-pieces INTO DATA(ls_piece).
+
+        IF ls_piece-chain IS INITIAL.
+          rv_text = |{ rv_text } { ls_piece-text }|.
+          CONTINUE.
+        ENDIF.
+
+        DATA(lv_part) = CONV string( ls_piece-chain ).
+
+        LOOP AT mt_point INTO DATA(ls_read)
+          WHERE parent = i_id AND kind = c_kind_value.
+          CHECK to_upper( ls_read-var ) = to_upper( ls_piece-chain ).
+          DATA(lv_one) = formula_of( i_id = ls_read-id it_seen = lt_seen ).
+          IF lv_one IS NOT INITIAL AND lv_one <> ls_read-var.
+            "only its value, so no parentheses around a bare number
+            lv_part = COND string( WHEN lv_one = named( ls_read ) THEN lv_one
+                                   ELSE |( { lv_one } )| ).
+          ENDIF.
+          EXIT.
+        ENDLOOP.
+
+        rv_text = |{ rv_text } { lv_part }|.
+
+      ENDLOOP.
+      rv_text = condense( rv_text ).
       RETURN.
     ENDIF.
 

@@ -30,6 +30,9 @@ CLASS zcl_smd_rec_formula DEFINITION
 
   PUBLIC SECTION.
 
+    "the folding reads the derivation through this
+    INTERFACES zif_smd_formula_src.
+
     " One node of the derivation, as the panes and the diagram read it.
     TYPES: BEGIN OF ts_node,
              id        TYPE i,
@@ -448,93 +451,7 @@ CLASS zcl_smd_rec_formula DEFINITION
     METHODS written_later.
 
     "! One node of the formula pane and everything under it.
-    " The value built up in one variable step after step, written as one
-    " product: each step read as K * A + C in the value before it.
-    TYPES: BEGIN OF ts_factor,
-             html TYPE string,
-             div  TYPE abap_bool,
-           END OF ts_factor,
-           tt_factor TYPE STANDARD TABLE OF ts_factor WITH EMPTY KEY,
-           BEGIN OF ts_term,
-             neg     TYPE abap_bool,
-             factors TYPE tt_factor,
-           END OF ts_term,
-           tt_term TYPE STANDARD TABLE OF ts_term WITH EMPTY KEY,
-           BEGIN OF ts_lin,
-             k TYPE tt_term,
-             c TYPE tt_term,
-           END OF ts_lin.
-
-    " One token of the right-hand side while it is read.
-    TYPES: BEGIN OF ts_ptok,
-             chain TYPE string,
-             text  TYPE string,
-           END OF ts_ptok,
-           tt_ptok TYPE STANDARD TABLE OF ts_ptok WITH EMPTY KEY.
-
-    " ABAP has no closures: what READ needs while the right-hand side is
-    " read is kept here, and saved and restored around a nested read.
-    DATA: mt_ptok    TYPE tt_ptok,
-          mv_pi      TYPE i,
-          mv_lin_err TYPE string,
-          mv_lin_key TYPE string,
-          mv_lin_at  TYPE i,
-          mt_lin_pth TYPE string_table.
-
-    METHODS term_html
-      IMPORTING is_term        TYPE ts_term
-      RETURNING VALUE(rv_html) TYPE string.
-
-    METHODS sum_html
-      IMPORTING it_sum         TYPE tt_term
-      RETURNING VALUE(rv_html) TYPE string.
-
-    METHODS negated
-      IMPORTING it_sum        TYPE tt_term
-      RETURNING VALUE(rt_sum) TYPE tt_term.
-
-    METHODS times
-      IMPORTING it_x          TYPE tt_term
-                it_y          TYPE tt_term
-      RETURNING VALUE(rt_sum) TYPE tt_term.
-
-    METHODS over
-      IMPORTING it_x          TYPE tt_term
-                it_y          TYPE tt_term
-      RETURNING VALUE(rt_sum) TYPE tt_term.
-
-    "! The right-hand side of a statement read as K * A + C in the value A
-    "! it carries. MV_LIN_ERR says why it is no product.
-    METHODS linear_in
-      IMPORTING i_id         TYPE i
-      RETURNING VALUE(rs_lin) TYPE ts_lin.
-
-    METHODS lin_sum     RETURNING VALUE(rs_lin) TYPE ts_lin.
-    METHODS lin_product RETURNING VALUE(rs_lin) TYPE ts_lin.
-    METHODS lin_factor  RETURNING VALUE(rs_lin) TYPE ts_lin.
-    METHODS lin_peek    RETURNING VALUE(rv_str) TYPE string.
-
-    METHODS lin_read
-      IMPORTING i_chain       TYPE string
-      RETURNING VALUE(rs_lin) TYPE ts_lin.
-
-    "! The value's own step depends on the value KEY stands for.
-    METHODS depends
-      IMPORTING i_id          TYPE i
-                i_key         TYPE string
-                it_seen       TYPE string_table
-      RETURNING VALUE(rv_yes) TYPE abap_bool.
-
-    "! "the same as one rule": the first value and the rates, the sums in
-    "! between folded in.
-    METHODS product_form
-      RETURNING VALUE(rv_html) TYPE string.
-
-    "! The whole derivation as one line, behind Optimized.
-    METHODS inline_text
-      IMPORTING i_id           TYPE i
-                it_seen        TYPE string_table
-      RETURNING VALUE(rv_html) TYPE string.
+    DATA mo_fold TYPE REF TO zcl_smd_formula_fold.
 
     METHODS pane_node
       IMPORTING i_id           TYPE i
@@ -565,6 +482,71 @@ ENDCLASS.
 
 CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
+  METHOD zif_smd_formula_src~root.
+    rv_id = mv_root.
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~node.
+    DATA(ls_int) = int( i_id ).
+    rs_node = VALUE #( id      = i_id
+                       var     = ls_int-node-var
+                       value   = ls_int-node-value
+                       text    = ls_int-node-text
+                       outside = ls_int-node-outside
+                       pieces  = ls_int-rhs ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~made.
+    rv_id = made( i_id ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~read_in.
+    rv_id = read_in( i_id = i_id i_chain = i_chain ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~key_of.
+    rv_key = key_of( i_id ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~is_compound.
+    rv_yes = is_compound( i_id ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~named.
+    rv_html = named( i_name  = i_name
+                     i_value = i_value
+                     i_id    = i_id
+                     i_mark  = i_mark
+                     i_known = i_known ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~mark.
+    rv_html = mark( i_name = i_name i_id = i_id i_reader = i_reader ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~equals.
+    rv_html = equals( i_id ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~source_text.
+    rv_html = source_text( i_text ).
+  ENDMETHOD.
+
+
+  METHOD zif_smd_formula_src~collect.
+    APPEND VALUE ts_name( name = i_name node = i_id ) TO mt_collect.
+  ENDMETHOD.
+
+
   METHOD constructor.
 
     mo_model    = io_model.
@@ -574,6 +556,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       mo_stmt = NEW zcl_smd_stmt( io_model ).
     ENDIF.
 
+    mo_fold = NEW #( me ).
   ENDMETHOD.
 
 
@@ -2272,12 +2255,12 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "--- the same as one rule. Its own where opens what it reads afresh: it
     "--- explains another formula, not the one above.
     CLEAR mt_collect.
-    DATA(lv_product) = product_form( ).
+    DATA(lv_product) = mo_fold->product_form( ).
     DATA(lv_pdecoded) = decoding( it_name = mt_collect it_done = lt_done ).
 
     "--- and the whole derivation as one line, behind Optimized
     CLEAR mt_collect.
-    DATA(lv_inline) = inline_text( i_id = mv_root it_seen = VALUE #( ) ).
+    DATA(lv_inline) = mo_fold->inline_text( mv_root ).
     DATA(lv_idecoded) = decoding( it_name = mt_collect it_done = lt_done ).
 
     DATA(lv_body) = |<div class="rf-step"><p><code>{ lv_head } |
@@ -2348,559 +2331,31 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD term_html.
 
-    IF is_term-factors IS INITIAL.
-      rv_html = `1`.
-      RETURN.
-    ENDIF.
 
-    LOOP AT is_term-factors INTO DATA(ls_factor).
-      IF sy-tabix = 1.
-        IF ls_factor-div = abap_true.
-          rv_html = |1 / { ls_factor-html }|.
-        ELSE.
-          rv_html = ls_factor-html.
-        ENDIF.
-      ELSEIF ls_factor-div = abap_true.
-        rv_html = |{ rv_html } / { ls_factor-html }|.
-      ELSE.
-        rv_html = |{ rv_html } &#215; { ls_factor-html }|.
-      ENDIF.
-    ENDLOOP.
 
-  ENDMETHOD.
 
 
-  METHOD sum_html.
 
-    IF it_sum IS INITIAL.
-      rv_html = `0`.
-      RETURN.
-    ENDIF.
 
-    LOOP AT it_sum INTO DATA(ls_term).
-      DATA(lv_one) = term_html( ls_term ).
-      IF sy-tabix = 1.
-        rv_html = COND string( WHEN ls_term-neg = abap_true
-                               THEN |&#8722; { lv_one }| ELSE lv_one ).
-      ELSEIF ls_term-neg = abap_true.
-        rv_html = |{ rv_html } &#8722; { lv_one }|.
-      ELSE.
-        rv_html = |{ rv_html } + { lv_one }|.
-      ENDIF.
-    ENDLOOP.
 
-  ENDMETHOD.
 
 
-  METHOD negated.
-    LOOP AT it_sum INTO DATA(ls_term).
-      ls_term-neg = xsdbool( ls_term-neg = abap_false ).
-      APPEND ls_term TO rt_sum.
-    ENDLOOP.
-  ENDMETHOD.
 
 
-  METHOD times.
-    LOOP AT it_x INTO DATA(ls_a).
-      LOOP AT it_y INTO DATA(ls_b).
-        DATA ls_new TYPE ts_term.
-        CLEAR ls_new.
-        ls_new-factors = ls_a-factors.
-        APPEND LINES OF ls_b-factors TO ls_new-factors.
-        ls_new-neg = xsdbool( ls_a-neg <> ls_b-neg ).
-        APPEND ls_new TO rt_sum.
-      ENDLOOP.
-    ENDLOOP.
-  ENDMETHOD.
 
 
-  METHOD over.
 
-    IF lines( it_y ) = 1.
-      READ TABLE it_y INTO DATA(ls_y) INDEX 1.
-      LOOP AT it_x INTO DATA(ls_a).
-        DATA ls_new TYPE ts_term.
-        CLEAR ls_new.
-        ls_new-factors = ls_a-factors.
-        LOOP AT ls_y-factors INTO DATA(ls_f).
-          ls_f-div = xsdbool( ls_f-div = abap_false ).
-          APPEND ls_f TO ls_new-factors.
-        ENDLOOP.
-        ls_new-neg = xsdbool( ls_a-neg <> ls_y-neg ).
-        APPEND ls_new TO rt_sum.
-      ENDLOOP.
-      RETURN.
-    ENDIF.
 
-    "a sum in the divisor stays bracketed
-    LOOP AT it_x INTO ls_a.
-      CLEAR ls_new.
-      ls_new-factors = ls_a-factors.
-      APPEND VALUE ts_factor( html = |( { sum_html( it_y ) } )|
-                              div  = abap_true ) TO ls_new-factors.
-      ls_new-neg = ls_a-neg.
-      APPEND ls_new TO rt_sum.
-    ENDLOOP.
 
-  ENDMETHOD.
 
 
-  METHOD lin_peek.
-    READ TABLE mt_ptok INTO DATA(ls_tok) INDEX mv_pi.
-    IF sy-subrc = 0.
-      rv_str = ls_tok-text.
-    ENDIF.
-  ENDMETHOD.
 
 
-  METHOD lin_factor.
 
-    READ TABLE mt_ptok INTO DATA(ls_tok) INDEX mv_pi.
-    IF sy-subrc <> 0.
-      mv_lin_err = `it ends early`.
-      RETURN.
-    ENDIF.
-    ADD 1 TO mv_pi.
 
-    IF ls_tok-chain IS NOT INITIAL.
-      rs_lin = lin_read( ls_tok-chain ).
-      RETURN.
-    ENDIF.
 
-    IF ls_tok-text = '-'.
-      DATA(ls_in) = lin_factor( ).
-      rs_lin-k = negated( ls_in-k ).
-      rs_lin-c = negated( ls_in-c ).
-      RETURN.
-    ENDIF.
 
-    IF ls_tok-text = '('.
-      rs_lin = lin_sum( ).
-      IF lin_peek( ) <> ')'.
-        mv_lin_err = `a bracket is not closed`.
-        RETURN.
-      ENDIF.
-      ADD 1 TO mv_pi.
-      RETURN.
-    ENDIF.
 
-    "CONV type( e ) is e: a conversion states the type the value is read in
-    "and leaves the arithmetic alone, so the folded rule reads through it.
-    "The type stands between CONV and the bracket, and the tokeniser may
-    "hand the bracket over on its own or stuck to the type.
-    IF to_upper( ls_tok-text ) = 'CONV'.
-      DATA(lv_open) = abap_false.
-      WHILE mv_pi <= lines( mt_ptok ).
-        READ TABLE mt_ptok INTO DATA(ls_next) INDEX mv_pi.
-        ADD 1 TO mv_pi.
-        IF ls_next-text = '(' OR substring( val = ls_next-text
-                                            off = strlen( ls_next-text ) - 1 ) = '('.
-          lv_open = abap_true.
-          EXIT.
-        ENDIF.
-      ENDWHILE.
-      IF lv_open = abap_false.
-        mv_lin_err = `a conversion opens no bracket`.
-        RETURN.
-      ENDIF.
-      rs_lin = lin_sum( ).
-      IF lin_peek( ) <> ')'.
-        mv_lin_err = `a conversion is not closed`.
-        RETURN.
-      ENDIF.
-      ADD 1 TO mv_pi.
-      RETURN.
-    ENDIF.
-
-    "a number, with or without the quotes a literal carries
-    DATA(lv_num) = ls_tok-text.
-    REPLACE ALL OCCURRENCES OF `'` IN lv_num WITH ``.
-    IF lv_num IS NOT INITIAL AND lv_num CO '0123456789.-' AND lv_num CA '0123456789'.
-      APPEND VALUE ts_term( factors = VALUE tt_factor( ( html = esc( lv_num ) ) ) )
-        TO rs_lin-c.
-      RETURN.
-    ENDIF.
-
-    mv_lin_err = |it reads { ls_tok-text }|.
-
-  ENDMETHOD.
-
-
-  METHOD lin_product.
-
-    rs_lin = lin_factor( ).
-
-    WHILE mv_lin_err IS INITIAL AND ( lin_peek( ) = '*' OR lin_peek( ) = '/' ).
-      DATA(lv_op) = lin_peek( ).
-      ADD 1 TO mv_pi.
-      DATA(ls_right) = lin_factor( ).
-      CHECK mv_lin_err IS INITIAL.
-
-      IF lv_op = '*'.
-        IF rs_lin-k IS NOT INITIAL AND ls_right-k IS NOT INITIAL.
-          mv_lin_err = `it multiplies the value by itself`.
-          RETURN.
-        ENDIF.
-        DATA ls_new TYPE ts_lin.
-        CLEAR ls_new.
-        IF ls_right-k IS NOT INITIAL.
-          ls_new-k = times( it_x = ls_right-k it_y = rs_lin-c ).
-        ELSE.
-          ls_new-k = times( it_x = rs_lin-k it_y = ls_right-c ).
-        ENDIF.
-        ls_new-c = times( it_x = rs_lin-c it_y = ls_right-c ).
-        rs_lin = ls_new.
-      ELSE.
-        IF ls_right-k IS NOT INITIAL.
-          mv_lin_err = `it divides by the value`.
-          RETURN.
-        ENDIF.
-        IF ls_right-c IS INITIAL.
-          mv_lin_err = `it divides by nothing`.
-          RETURN.
-        ENDIF.
-        CLEAR ls_new.
-        ls_new-k = over( it_x = rs_lin-k it_y = ls_right-c ).
-        ls_new-c = over( it_x = rs_lin-c it_y = ls_right-c ).
-        rs_lin = ls_new.
-      ENDIF.
-    ENDWHILE.
-
-  ENDMETHOD.
-
-
-  METHOD lin_sum.
-
-    rs_lin = lin_product( ).
-
-    WHILE mv_lin_err IS INITIAL AND ( lin_peek( ) = '+' OR lin_peek( ) = '-' ).
-      DATA(lv_op) = lin_peek( ).
-      ADD 1 TO mv_pi.
-      DATA(ls_right) = lin_product( ).
-      CHECK mv_lin_err IS INITIAL.
-      IF lv_op = '+'.
-        APPEND LINES OF ls_right-k TO rs_lin-k.
-        APPEND LINES OF ls_right-c TO rs_lin-c.
-      ELSE.
-        APPEND LINES OF negated( ls_right-k ) TO rs_lin-k.
-        APPEND LINES OF negated( ls_right-c ) TO rs_lin-c.
-      ENDIF.
-    ENDWHILE.
-
-  ENDMETHOD.
-
-
-  METHOD lin_read.
-
-    DATA(lv_child) = read_in( i_id = mv_lin_at i_chain = i_chain ).
-
-    "the value the product is built in: the A of K * A + C
-    IF lv_child > 0 AND key_of( lv_child ) = mv_lin_key.
-      APPEND VALUE ts_term( ) TO rs_lin-k.
-      RETURN.
-    ENDIF.
-
-    "a computed name that depends on A is read through its own step
-    IF lv_child > 0.
-      DATA(lv_key) = key_of( lv_child ).
-      READ TABLE mt_lin_pth TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
-      IF sy-subrc <> 0
-        AND depends( i_id = lv_child i_key = mv_lin_key it_seen = VALUE #( ) ) = abap_true.
-        "a nested read has its own tokens and its own place in them
-        DATA(lt_keep) = mt_ptok.
-        DATA(lv_keepi) = mv_pi.
-        DATA(lv_keepat) = mv_lin_at.
-        DATA(lt_keeppth) = mt_lin_pth.
-        APPEND lv_key TO mt_lin_pth.
-        rs_lin = linear_in( made( lv_child ) ).
-        mt_ptok    = lt_keep.
-        mv_pi      = lv_keepi.
-        mv_lin_at  = lv_keepat.
-        mt_lin_pth = lt_keeppth.
-        RETURN.
-      ENDIF.
-    ENDIF.
-
-    "anything else is a rate: it stands in the product under its own name
-    IF lv_child > 0 AND is_compound( lv_child ) = abap_true.
-      DATA(ls_child) = int( lv_child ).
-      APPEND VALUE ts_name( name = i_chain node = lv_child ) TO mt_collect.
-    ENDIF.
-    ls_child = int( lv_child ).
-    APPEND VALUE ts_term( factors = VALUE tt_factor(
-      ( html = named( i_name  = i_chain
-                      i_value = ls_child-node-value
-                      i_id    = COND i( WHEN lv_child > 0
-                                        THEN made( lv_child ) ELSE 0 )
-                      i_mark  = mark( i_name   = i_chain
-                                      i_id     = lv_child
-                                      i_reader = mv_lin_at )
-                      i_known = xsdbool( lv_child > 0 ) ) ) ) ) TO rs_lin-c.
-
-  ENDMETHOD.
-
-
-  METHOD linear_in.
-
-    DATA(ls_int) = int( i_id ).
-    mv_lin_at = i_id.
-
-    "the right-hand side as tokens: a chain stays whole, text is split
-    CLEAR mt_ptok.
-    LOOP AT ls_int-rhs INTO DATA(ls_piece).
-      IF ls_piece-chain IS NOT INITIAL.
-        APPEND VALUE ts_ptok( chain = ls_piece-chain ) TO mt_ptok.
-      ELSE.
-        SPLIT ls_piece-text AT ` ` INTO TABLE DATA(lt_word).
-        LOOP AT lt_word INTO DATA(lv_word) WHERE table_line IS NOT INITIAL.
-          APPEND VALUE ts_ptok( text = lv_word ) TO mt_ptok.
-        ENDLOOP.
-      ENDIF.
-    ENDLOOP.
-
-    mv_pi = 1.
-    rs_lin = lin_sum( ).
-
-    IF mv_lin_err IS INITIAL AND mv_pi <= lines( mt_ptok ).
-      READ TABLE mt_ptok INTO DATA(ls_left) INDEX mv_pi.
-      mv_lin_err = |it reads { COND string( WHEN ls_left-text IS NOT INITIAL
-                                            THEN ls_left-text
-                                            ELSE to_lower( ls_left-chain ) ) }|.
-    ENDIF.
-
-  ENDMETHOD.
-
-
-  METHOD depends.
-
-    DATA(lv_at) = made( i_id ).
-    DATA(lv_own) = key_of( i_id ).
-
-    IF lv_own = i_key.
-      rv_yes = abap_true.
-      RETURN.
-    ENDIF.
-
-    DATA(ls_at) = int( lv_at ).
-    CHECK ls_at-node-outside = abap_false.
-    CHECK ls_at-rhs IS NOT INITIAL.
-
-    READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_own.
-    CHECK sy-subrc <> 0.
-
-    DATA(lt_seen) = it_seen.
-    APPEND lv_own TO lt_seen.
-
-    LOOP AT ls_at-rhs INTO DATA(ls_piece) WHERE chain IS NOT INITIAL.
-      DATA(lv_child) = read_in( i_id = lv_at i_chain = ls_piece-chain ).
-      CHECK lv_child > 0.
-      IF depends( i_id = lv_child i_key = i_key it_seen = lt_seen ) = abap_true.
-        rv_yes = abap_true.
-        RETURN.
-      ENDIF.
-    ENDLOOP.
-
-  ENDMETHOD.
-
-
-  METHOD product_form.
-
-    "the steps the value was built up in, oldest first
-    TYPES: BEGIN OF ts_step_up,
-             at     TYPE i,
-             before TYPE i,
-             name   TYPE string,
-           END OF ts_step_up.
-    DATA lt_up TYPE STANDARD TABLE OF ts_step_up WITH EMPTY KEY.
-    DATA lt_seen TYPE string_table.
-
-    DATA(lv_at) = made( mv_root ).
-
-    DO 30 TIMES.
-      DATA(ls_at) = int( lv_at ).
-      IF ls_at-rhs IS INITIAL.
-        EXIT.
-      ENDIF.
-      DATA(lv_key) = key_of( lv_at ).
-      READ TABLE lt_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
-      IF sy-subrc = 0.
-        EXIT.
-      ENDIF.
-      APPEND lv_key TO lt_seen.
-
-      "the name the statement both reads and writes
-      DATA(lv_same) = ``.
-      LOOP AT ls_at-rhs INTO DATA(ls_piece)
-        WHERE chain IS NOT INITIAL.
-        IF to_upper( ls_piece-chain ) = to_upper( ls_at-node-var ).
-          lv_same = ls_piece-chain.
-          EXIT.
-        ENDIF.
-      ENDLOOP.
-      IF lv_same IS INITIAL.
-        EXIT.
-      ENDIF.
-
-      DATA(lv_before) = read_in( i_id = lv_at i_chain = lv_same ).
-      IF lv_before = 0.
-        EXIT.
-      ENDIF.
-
-      INSERT VALUE ts_step_up( at = lv_at before = lv_before name = lv_same )
-        INTO lt_up INDEX 1.
-
-      DATA(ls_before) = int( made( lv_before ) ).
-      IF ls_before-node-outside = abap_true.
-        EXIT.
-      ENDIF.
-      lv_at = made( lv_before ).
-    ENDDO.
-
-    "one step is no build-up
-    CHECK lines( lt_up ) >= 2.
-
-    READ TABLE lt_up INTO DATA(ls_first) INDEX 1.
-    DATA(ls_fb) = int( ls_first-before ).
-    IF is_compound( ls_first-before ) = abap_true.
-      APPEND VALUE ts_name( name = ls_first-name node = ls_first-before ) TO mt_collect.
-    ENDIF.
-
-    DATA(lv_text) = named( i_name  = ls_first-name
-                           i_value = ls_fb-node-value
-                           i_id    = made( ls_first-before )
-                           i_mark  = mark( i_name   = ls_first-name
-                                           i_id     = ls_first-before
-                                           i_reader = ls_first-at ) ).
-
-    LOOP AT lt_up INTO DATA(ls_up).
-
-      CLEAR mv_lin_err.
-      mv_lin_key = key_of( ls_up-before ).
-      CLEAR mt_lin_pth.
-      APPEND key_of( ls_up-at ) TO mt_lin_pth.
-      DATA(ls_form) = linear_in( ls_up-at ).
-
-      DATA(ls_upat) = int( ls_up-at ).
-      IF mv_lin_err IS NOT INITIAL.
-        rv_html = |<p class="edge">No product: { esc( ls_upat-node-text ) } is not |
-               && |a sum or product of { esc( to_lower( ls_up-name ) ) } - |
-               && |{ esc( mv_lin_err ) }.</p>|.
-        RETURN.
-      ENDIF.
-      IF ls_form-k IS INITIAL.
-        rv_html = |<p class="edge">No product: { esc( ls_upat-node-text ) } does not |
-               && |keep { esc( to_lower( ls_up-name ) ) }.</p>|.
-        RETURN.
-      ENDIF.
-
-      "the rate the step multiplies the value before it by
-      DATA(lv_by) = ``.
-      READ TABLE ls_form-k INTO DATA(ls_k) INDEX 1.
-      IF lines( ls_form-k ) = 1 AND ls_k-neg = abap_false
-        AND ls_k-factors IS INITIAL.
-        lv_by = ``.
-      ELSEIF lines( ls_form-k ) = 1 AND ls_k-neg = abap_false.
-        lv_by = | &#215; { term_html( ls_k ) }|.
-      ELSE.
-        lv_by = | &#215; ( { sum_html( ls_form-k ) } )|.
-      ENDIF.
-
-      IF ls_form-c IS NOT INITIAL.
-        DATA(lv_tail) = ``.
-        LOOP AT ls_form-c INTO DATA(ls_c).
-          lv_tail = |{ lv_tail }{ COND string( WHEN ls_c-neg = abap_true
-                                               THEN ` &#8722; ` ELSE ` + ` ) }|
-                 && |{ term_html( ls_c ) }|.
-        ENDLOOP.
-        lv_text = |( { lv_text }{ lv_by }{ lv_tail } )|.
-      ELSE.
-        lv_text = |{ lv_text }{ lv_by }|.
-      ENDIF.
-
-    ENDLOOP.
-
-    DATA(ls_root) = int( mv_root ).
-    rv_html = |<p class="edge">the same as one rule: the first value and the |
-           && |rates, the sums in between folded in</p><p><code>|
-           && |{ named( i_name  = ls_root-node-var
-                        i_value = ls_root-node-value
-                        i_id    = mv_root
-                        i_mark  = mark( i_name = ls_root-node-var
-                                        i_id   = mv_root ) ) } |
-           && |{ equals( mv_root ) } { lv_text }</code></p>|.
-
-  ENDMETHOD.
-
-
-  METHOD inline_text.
-
-    DATA(lv_at) = made( i_id ).
-    DATA(ls_at) = int( lv_at ).
-    DATA(ls_own) = int( i_id ).
-
-    DATA(lv_key) = key_of( i_id ).
-    READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
-    DATA(lv_again) = xsdbool( sy-subrc = 0 ).
-
-    "a value written out once is named by its value the next time it is read
-    IF ls_own-node-outside = abap_true OR lv_again = abap_true
-      OR ls_at-rhs IS INITIAL.
-      IF ls_at-node-outside = abap_false AND is_compound( i_id ) = abap_true.
-        APPEND VALUE ts_name( name = ls_own-node-var node = i_id ) TO mt_collect.
-      ENDIF.
-      rv_html = named( i_name  = ls_own-node-var
-                       i_value = ls_own-node-value
-                       i_id    = lv_at
-                       i_mark  = mark( i_name = ls_own-node-var i_id = i_id ) ).
-      RETURN.
-    ENDIF.
-
-    DATA(lt_path) = it_seen.
-    APPEND lv_key TO lt_path.
-
-    LOOP AT ls_at-rhs INTO DATA(ls_piece).
-
-      DATA(lv_piece) = ``.
-
-      IF ls_piece-chain IS INITIAL.
-        lv_piece = source_text( ls_piece-text ).
-      ELSE.
-        DATA(lv_child) = read_in( i_id = lv_at i_chain = ls_piece-chain ).
-        DATA(ls_child) = int( made( lv_child ) ).
-
-        IF lv_child = 0 OR ls_child-node-outside = abap_true
-          OR ls_child-rhs IS INITIAL.
-          IF lv_child > 0 AND ls_child-node-outside = abap_false
-            AND is_compound( lv_child ) = abap_true.
-            APPEND VALUE ts_name( name = ls_piece-chain node = lv_child ) TO mt_collect.
-          ENDIF.
-          DATA(ls_cn) = int( lv_child ).
-          lv_piece = named( i_name  = ls_piece-chain
-                            i_value = ls_cn-node-value
-                            i_id    = COND i( WHEN lv_child > 0
-                                              THEN made( lv_child ) ELSE 0 )
-                            i_mark  = mark( i_name = ls_piece-chain i_id = lv_child )
-                            i_known = xsdbool( lv_child > 0 ) ).
-        ELSE.
-          DATA(lv_inner) = inline_text( i_id = lv_child it_seen = lt_path ).
-          IF plain_text( lv_inner ) CS ` `.
-            lv_piece = |( { lv_inner } )|.
-          ELSE.
-            lv_piece = lv_inner.
-          ENDIF.
-        ENDIF.
-      ENDIF.
-
-      IF rv_html IS INITIAL.
-        rv_html = lv_piece.
-      ELSE.
-        rv_html = |{ rv_html } { lv_piece }|.
-      ENDIF.
-
-    ENDLOOP.
-
-  ENDMETHOD.
 
 ENDCLASS.
