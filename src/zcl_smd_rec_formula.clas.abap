@@ -54,6 +54,23 @@ CLASS zcl_smd_rec_formula DEFINITION
            END OF ts_node,
            tt_node TYPE STANDARD TABLE OF ts_node WITH EMPTY KEY.
 
+    "! One decision of the walk, as VERTEX's Log pane shows them: where it
+    "! came from, where it went, which recorded stop it chose and why.
+    TYPES: BEGIN OF ts_log,
+             idx   TYPE i,
+             level TYPE i,
+             depth TYPE i,
+             from  TYPE string,
+             to    TYPE string,
+             step  TYPE string,
+             why   TYPE string,
+           END OF ts_log,
+           tt_log TYPE STANDARD TABLE OF ts_log WITH EMPTY KEY.
+
+    "! Every decision the last BUILD made, in the order it made them.
+    METHODS log
+      RETURNING VALUE(rt_log) TYPE tt_log.
+
     METHODS constructor
       IMPORTING io_model    TYPE REF TO zcl_smd_flow_model
                 io_debugger TYPE REF TO zcl_smd_debugger_base
@@ -124,7 +141,17 @@ CLASS zcl_smd_rec_formula DEFINITION
           mv_at       TYPE i,
           mv_values   TYPE abap_bool,
           mv_count    TYPE i,
-          mt_said     TYPE string_table.
+          mt_said     TYPE string_table,
+          mt_log      TYPE tt_log,
+          mv_logvar   TYPE string,
+          mv_loglev   TYPE i.
+
+    "! Writes one line of the walk's trace.
+    METHODS note
+      IMPORTING i_to    TYPE string OPTIONAL
+                i_step  TYPE string OPTIONAL
+                i_why   TYPE string
+                i_depth TYPE i DEFAULT 0.
 
     "! The recorded stops, 1..n. Cached.
     METHODS steps
@@ -553,6 +580,24 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD log.
+    rt_log = mt_log.
+  ENDMETHOD.
+
+
+  METHOD note.
+
+    APPEND VALUE ts_log( idx   = lines( mt_log ) + 1
+                         level = mv_loglev
+                         depth = i_depth
+                         from  = mv_logvar
+                         to    = i_to
+                         step  = i_step
+                         why   = i_why ) TO mt_log.
+
+  ENDMETHOD.
+
+
   METHOD nodes.
     rt_node = mt_shown.
   ENDMETHOD.
@@ -790,15 +835,25 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     "never changed up to here: the value came from before the recording, or
     "from code the recording did not stop in
-    CHECK lv_step > 0.
+    IF lv_step = 0.
+      note( i_why = |no change recorded for { to_lower( i_name ) } up to this stop| ).
+      RETURN.
+    ENDIF.
 
     READ TABLE lt_step INTO DATA(ls_seen) WITH KEY step = lv_step.
     CHECK sy-subrc = 0.
     DATA(lv_seen) = ls_seen-index.
+    note( i_to    = |{ ls_seen-include }:{ ls_seen-line }|
+          i_step  = |{ ls_seen-step }|
+          i_depth = ls_seen-depth
+          i_why   = |change seen here| ).
 
     "the statement that made it ran at the stop before
     DATA(lv_made) = lv_seen - 1.
-    CHECK lv_made >= 1.
+    IF lv_made < 1.
+      note( i_why = |changed at the first stop: nothing before it| ).
+      RETURN.
+    ENDIF.
 
     "a stop the recording read no values at only carries the value from
     "before: the change was made after the last stop that was read, by the
@@ -827,9 +882,14 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     "a change seen on coming back from a call was made by the call: the
     "statement is the last stop at the depth the change is seen at
+    DATA(lv_was) = lv_made.
     WHILE lv_made > 1 AND depth_of( lv_made ) > depth_of( lv_seen ).
       SUBTRACT 1 FROM lv_made.
     ENDWHILE.
+    IF lv_made <> lv_was.
+      note( i_why = |the stop before is deeper: stepped out of the call, |
+                 && |{ lv_was } -> { lv_made }| ).
+    ENDIF.
 
     "VERTEX compares a stop with the one before it, so the statement it lands
     "on always wrote the value. Here the recording says only at which stop the
@@ -839,21 +899,32 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "routine does, the value came out of the call that ran in between, which
     "RETURNED_BY then follows.
     IF writes_at( i_index = lv_made i_name = i_name ) = abap_false.
-      DATA(lv_own) = depth_of( lv_seen ).
+      DATA(ls_not) = stmt_at( lv_made ).
+      note( i_why = |{ to_lower( i_name ) } is not written by "|
+                 && |{ ls_not-text }": looking back| ).
+      DATA(lv_level) = depth_of( lv_seen ).
       DATA(lv_try) = lv_made.
+      DATA(lv_hit) = 0.
       WHILE lv_try >= 1.
         DATA(lv_deep) = depth_of( lv_try ).
-        IF lv_deep < lv_own.
+        IF lv_deep < lv_level.
           "left the routine the value belongs to
           EXIT.
         ENDIF.
-        IF lv_deep = lv_own
+        IF lv_deep = lv_level
           AND writes_at( i_index = lv_try i_name = i_name ) = abap_true.
-          lv_made = lv_try.
+          lv_hit = lv_try.
           EXIT.
         ENDIF.
         SUBTRACT 1 FROM lv_try.
       ENDWHILE.
+      IF lv_hit > 0.
+        lv_made = lv_hit.
+        note( i_why = |found the statement that writes it, { lv_was } -> { lv_made }| ).
+      ELSE.
+        note( i_why = |no statement of this routine writes it: |
+                   && |the value came out of a call| ).
+      ENDIF.
     ENDIF.
 
     "the value is there from the stop after the statement that made it
@@ -874,6 +945,15 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         lv_made = lv_entry.
       ENDIF.
     ENDIF.
+
+    READ TABLE lt_step INTO DATA(ls_pick) WITH KEY index = lv_made.
+    DATA(ls_how) = stmt_at( lv_made ).
+    note( i_to    = |{ ls_pick-include }:{ ls_pick-line }|
+          i_step  = |{ ls_pick-step }|
+          i_depth = ls_pick-depth
+          i_why   = COND string( WHEN ls_how-text IS NOT INITIAL
+                                 THEN |made by: { ls_how-text }|
+                                 ELSE |made here, no source for the include| ) ).
 
     ev_made  = lv_made.
     ev_seen  = lv_seen.
@@ -978,6 +1058,12 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       lv_upto = lines( lt_step ).
     ENDIF.
 
+    DATA(lv_caller) = mv_logvar.
+    DATA(lv_calllev) = mv_loglev.
+    mv_logvar = to_lower( i_name ).
+    mv_loglev = i_level.
+    note( i_why = |asked for { to_lower( i_name ) }, up to stop { lv_upto }| ).
+
     DATA ls_int TYPE ts_int.
     ls_int-node-id    = rv_id.
     ls_int-node-level = i_level.
@@ -1017,6 +1103,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_int-node-outside = abap_true.
       ls_int-node-text    = i_name.
       APPEND ls_int TO mt_int.
+      note( i_why = COND string( WHEN mv_count > c_max_node
+                                 THEN |stopped: { c_max_node } nodes reached|
+                                 ELSE |not changed in the record| ) ).
+      mv_logvar = lv_caller.
+      mv_loglev = lv_calllev.
       RETURN.
     ENDIF.
 
@@ -1055,6 +1146,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_int-node-has_rhs   = abap_false.
       CLEAR ls_int-rhs.
       ls_int-node-text      = |parameter of { ls_int-node-text }|.
+      note( i_why = |set on entering the routine: a parameter| ).
     ENDIF.
 
     APPEND ls_int TO mt_int.
@@ -1084,7 +1176,12 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                    IMPORTING ev_name  = DATA(lv_back)
                              ev_made  = DATA(lv_bmade)
                              ev_found = DATA(lv_bok) ).
+      IF lv_bok = abap_false.
+        note( i_why = |a call ran in between, but the record holds no name |
+                   && |inside it for this value| ).
+      ENDIF.
       IF lv_bok = abap_true.
+        note( i_why = |the call gave it back as { to_lower( lv_back ) }| ).
         DATA(lv_child) = derive( i_name         = lv_back
                                  i_upto         = lv_bmade
                                  i_level        = i_level + 1
@@ -1111,13 +1208,19 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                            i_level   = i_level + 1
                            it_walked = lt_path ).
         mark_child( i_parent = rv_id i_child = lv_child i_passed = abap_true ).
+        mv_logvar = lv_caller.
+        mv_loglev = lv_calllev.
         RETURN.
       ENDIF.
     ENDIF.
 
     "--- what the statement read. A whole structure copied carries the
     "--- component the value is: LS_CONTEXT-AMOUNT is read.
-    CHECK ls_stmt IS NOT INITIAL.
+    IF ls_stmt IS INITIAL.
+      mv_logvar = lv_caller.
+      mv_loglev = lv_calllev.
+      RETURN.
+    ENDIF.
     DATA(lv_whole) = abap_false.
     IF lv_part IS NOT INITIAL.
       READ TABLE ls_stmt-targets TRANSPORTING NO FIELDS WITH KEY table_line = lv_head.
@@ -1129,13 +1232,22 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       IF lv_whole = abap_true AND lv_name NS '-' AND lv_name NS '('.
         lv_name = |{ lv_name }-{ lv_part }|.
       ENDIF.
-      CHECK known( lv_name ) = abap_true.
+      IF known( lv_name ) = abap_false.
+        note( i_why = |reads { to_lower( lv_name ) }, which the record |
+                   && |says nothing about| ).
+        CONTINUE.
+      ENDIF.
       lv_child = derive( i_name    = lv_name
                          i_upto    = lv_made
                          i_level   = i_level + 1
                          it_walked = lt_path ).
       mark_child( i_parent = rv_id i_child = lv_child ).
+      mv_logvar = to_lower( i_name ).
+      mv_loglev = i_level.
     ENDLOOP.
+
+    mv_logvar = lv_caller.
+    mv_loglev = lv_calllev.
 
   ENDMETHOD.
 
@@ -1228,7 +1340,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
   METHOD build.
 
-    CLEAR: ev_error, mt_int, mt_shown, mt_said, mv_root, mv_count.
+    CLEAR: ev_error, mt_int, mt_shown, mt_said, mv_root, mv_count,
+           mt_log, mv_logvar, mv_loglev.
 
     DATA(lv_var) = to_upper( condense( i_var ) ).
     IF lv_var IS INITIAL.
@@ -1629,10 +1742,15 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     CHECK ls_int-node-outside = abap_false.
     CHECK ls_int-rhs IS NOT INITIAL.
 
+    "only the shape of the step is asked for here: neither its values nor a
+    "place for a subscript, which would leave a mark that is never drawn and
+    "count as another value of its group
     DATA(lv_keep) = mv_show.
-    CLEAR mv_show.
+    DATA(lv_keepn) = mv_num.
+    CLEAR: mv_show, mv_num.
     DATA(lv_text) = plain_text( step_text( lv_at ) ).
     mv_show = lv_keep.
+    mv_num  = lv_keepn.
 
     rv_yes = xsdbool( lv_text CS ` ` ).
 
@@ -2083,9 +2201,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       DATA(lv_what) = ``.
       IF ls_node-has_rhs = abap_true.
         DATA(lv_keep) = mv_show.
-        CLEAR mv_show.
+        DATA(lv_keepn) = mv_num.
+        CLEAR: mv_show, mv_num.
         lv_what = step_text( ls_node-id ).
         mv_show = lv_keep.
+        mv_num  = lv_keepn.
       ELSE.
         lv_what = source_text( ls_node-text ).
       ENDIF.

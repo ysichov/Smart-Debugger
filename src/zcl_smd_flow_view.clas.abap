@@ -22,7 +22,8 @@ CLASS zcl_smd_flow_view DEFINITION
 
     CONSTANTS: c_view_flow    TYPE string VALUE 'FLOW',
                c_view_deriv   TYPE string VALUE 'DERIV',
-               c_view_formula TYPE string VALUE 'FORMULA'.
+               c_view_formula TYPE string VALUE 'FORMULA',
+               c_view_log     TYPE string VALUE 'LOG'.
 
     DATA mo_html TYPE REF TO cl_gui_html_viewer READ-ONLY.
 
@@ -69,6 +70,12 @@ CLASS zcl_smd_flow_view DEFINITION
       RETURNING VALUE(rv_text) TYPE string.
 
     METHODS points_html
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! Every decision the walk over the recording made - what VERTEX's Log
+    "! pane shows, and the only way to see why a value was traced to the
+    "! statement it was traced to.
+    METHODS log_html
       RETURNING VALUE(rv_html) TYPE string.
 
     METHODS formula_html
@@ -300,7 +307,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && tab( i_active = xsdbool( mv_view = c_view_deriv )
               i_action = 'SMDFVIEW_DERIV'   i_text = 'Derivation' )
       && tab( i_active = xsdbool( mv_view = c_view_formula )
-              i_action = 'SMDFVIEW_FORMULA' i_text = 'Formula' ).
+              i_action = 'SMDFVIEW_FORMULA' i_text = 'Formula' )
+      && COND string( WHEN mv_source = zcl_smd_flow_model=>c_src_history
+                      THEN tab( i_active = xsdbool( mv_view = c_view_log )
+                                i_action = 'SMDFVIEW_LOG' i_text = 'Log' ) ).
 
     DATA(lv_scope) =
          tab( i_active = xsdbool( mv_bse = abap_false )
@@ -544,6 +554,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         lv_body = points_html( ).
       WHEN c_view_formula.
         lv_body = formula_html( ).
+      WHEN c_view_log.
+        lv_body = log_html( ).
       WHEN OTHERS.
         lv_body = tree_html( ).
     ENDCASE.
@@ -599,6 +611,12 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |list-style:none\}|
       && |ul.expression-decode li\{margin:1px 0\}|
       && |ul.expression-where,ol.expression-steps\{margin:2px 0 2px 18px;padding:0\}|
+      && |table.log\{border-collapse:collapse;font:11px Consolas,monospace\}|
+      && |table.log th\{text-align:left;color:#666;border-bottom:1px solid #ccc;|
+      && |padding:1px 6px\}|
+      && |table.log td\{padding:1px 6px;vertical-align:top;|
+      && |border-bottom:1px solid #eee\}|
+      && |table.log tr:hover td\{background:#f4f7ff\}|
       && |</style></head><body>|
       && controls_html( )
       && |<hr style="border:0;border-top:1px solid #ddd">|
@@ -760,6 +778,44 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ENDIF.
       RETURN.
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD log_html.
+
+    IF mv_source <> zcl_smd_flow_model=>c_src_history.
+      rv_html = |<p class="note">The log is kept for the recorded run only.</p>|.
+      RETURN.
+    ENDIF.
+    IF mo_rec IS NOT BOUND OR mv_var IS INITIAL.
+      rv_html = |<p class="note">Choose a variable.</p>|.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_log) = mo_rec->log( ).
+    IF lt_log IS INITIAL.
+      rv_html = |<p class="note">Nothing was walked.</p>|.
+      RETURN.
+    ENDIF.
+
+    rv_html = |<p class="note">{ lines( lt_log ) } decisions, in the order the |
+           && |walk made them</p>|
+           && |<table class="log"><tr><th>#</th><th>lvl</th><th>depth</th>|
+           && |<th>from</th><th>to</th><th>step</th><th>why</th></tr>|.
+
+    LOOP AT lt_log INTO DATA(ls_log).
+      rv_html = rv_html
+        && |<tr><td>{ ls_log-idx }</td><td>{ ls_log-level }</td>|
+        && |<td>{ COND string( WHEN ls_log-depth > 0
+                               THEN |{ ls_log-depth }| ELSE `` ) }</td>|
+        && |<td>{ escape( ls_log-from ) }</td>|
+        && |<td>{ escape( ls_log-to ) }</td>|
+        && |<td>{ escape( ls_log-step ) }</td>|
+        && |<td>{ escape( ls_log-why ) }</td></tr>|.
+    ENDLOOP.
+
+    rv_html = rv_html && |</table>|.
 
   ENDMETHOD.
 
