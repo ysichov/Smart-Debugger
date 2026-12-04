@@ -178,12 +178,28 @@ CLASS zcl_smd_rec_formula DEFINITION
     "! scoped here either. EV_OTHER counts the rows that carry the name
     "! somewhere else, so the log can say they were left.
     METHODS hist_row
-      IMPORTING i_name   TYPE string
-                i_index  TYPE i
-      EXPORTING ev_step  TYPE i
-                er_ref   TYPE REF TO data
-                ev_found TYPE abap_bool
-                ev_other TYPE i.
+      IMPORTING i_name     TYPE string
+                i_index    TYPE i
+                i_any_step TYPE abap_bool DEFAULT abap_false
+      EXPORTING ev_step    TYPE i
+                er_ref     TYPE REF TO data
+                ev_found   TYPE abap_bool
+                ev_other   TYPE i.
+
+    "! The last value a name holds anywhere in its own activation, with no
+    "! upper bound on the step. Only for a name that belongs to one run of
+    "! one routine - a callee's parameter. A caller's own local lives for the
+    "! whole of its routine, and the latest value of that is the one at the
+    "! end of the run, not the one in force here.
+    METHODS value_in_act
+      IMPORTING i_name          TYPE string
+                i_index         TYPE i
+      RETURNING VALUE(rv_value) TYPE string.
+
+    METHODS known_in_act
+      IMPORTING i_name        TYPE string
+                i_index       TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
 
     "! What the record holds for a name at a stop: the latest change at or
     "! before it. EV_FOUND tells an empty value from no value at all.
@@ -647,8 +663,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_name) = to_upper( condense( i_name ) ).
     DATA lv_seen_rows TYPE string.
 
-    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
-      WHERE step <= ls_at-step.
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
+
+      IF i_any_step = abap_false AND ls_hist-step > ls_at-step.
+        CONTINUE.
+      ENDIF.
 
       "the name, whole: a component is its own row, not the structure's
       DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
@@ -713,6 +732,28 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     hist_row( EXPORTING i_name   = i_name
                         i_index  = i_index
               IMPORTING ev_found = rv_yes ).
+
+  ENDMETHOD.
+
+
+  METHOD value_in_act.
+
+    hist_row( EXPORTING i_name     = i_name
+                        i_index    = i_index
+                        i_any_step = abap_true
+              IMPORTING er_ref     = DATA(lr_data) ).
+    CHECK lr_data IS BOUND.
+    rv_value = shown( lr_data ).
+
+  ENDMETHOD.
+
+
+  METHOD known_in_act.
+
+    hist_row( EXPORTING i_name     = i_name
+                        i_index    = i_index
+                        i_any_step = abap_true
+              IMPORTING ev_found   = rv_yes ).
 
   ENDMETHOD.
 
@@ -1230,32 +1271,27 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           lv_carry = |{ lv_carry }-{ lv_part }|.
         ENDIF.
 
-        "A value the routine writes last is never recorded under the routine's
-        "own name: the stop that would show it is already back in the caller,
-        "where CS_CONTEXT does not exist. The record then holds only the value
-        "the parameter came in with, and the node showed that - 0 for a tax the
-        "routine had just worked out. The written value is in the caller's
-        "argument, at the stop the call returned to; MODE is the caller's side,
-        "so the routine writes the parameter for all of them but EXPORTING.
-        IF mv_values = abap_true AND ls_bind-mode <> 'EXPORTING'.
-          DATA(lv_back_at) = lv_seen.
-          WHILE lv_back_at <= lines( lt_step )
-            AND depth_of( lv_back_at ) > depth_of( lv_made ).
-            ADD 1 TO lv_back_at.
-          ENDWHILE.
-          IF lv_back_at <= lines( lt_step )
-            AND value_known( i_name = lv_carry i_index = lv_back_at ) = abap_true.
-            DATA(lv_out_val) = value_at( i_name  = lv_carry
-                                         i_index = lv_back_at ).
-            IF lv_out_val <> ls_int-node-value.
-              note( i_why = |written by the routine, not brought in: | &&
-                            |{ ls_int-node-value } -> { lv_out_val }| ).
-              ls_int-node-value = lv_out_val.
-              READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_me>)
-                   WITH KEY node-id = rv_id.
-              IF sy-subrc = 0.
-                <ls_me>-node-value = lv_out_val.
-              ENDIF.
+        "The node showed the value the parameter came in with - 0 for a tax
+        "the routine had just worked out. The written value is recorded under
+        "the parameter's own name, but at a stop later than the one asked at:
+        "the caller reads its argument again only some stops after the return,
+        "so no bound taken from the shape of the call reaches it.
+        "A parameter belongs to one run of one routine, and the activation
+        "already keeps other runs out, so the step bound is simply dropped and
+        "the last value of this run is taken. MODE is the caller's side of the
+        "call, so the routine writes the parameter for all of them but
+        "EXPORTING.
+        IF mv_values = abap_true AND ls_bind-mode <> 'EXPORTING'
+          AND known_in_act( i_name = i_name i_index = lv_seen ) = abap_true.
+          DATA(lv_out_val) = value_in_act( i_name = i_name i_index = lv_seen ).
+          IF lv_out_val <> ls_int-node-value.
+            note( i_why = |written by the routine, not brought in: | &&
+                          |{ ls_int-node-value } -> { lv_out_val }| ).
+            ls_int-node-value = lv_out_val.
+            READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_me>)
+                 WITH KEY node-id = rv_id.
+            IF sy-subrc = 0.
+              <ls_me>-node-value = lv_out_val.
             ENDIF.
           ENDIF.
         ENDIF.
