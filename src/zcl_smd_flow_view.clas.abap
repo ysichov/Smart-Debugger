@@ -358,13 +358,15 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
           WHEN ls_node-owner IS NOT INITIAL
           THEN mo_model->implementors( ls_node-owner ) ).
         IF lines( lt_impl ) > 1.
+          lv_pick = | <select class="pick" onchange="location.href=|
+                 && |'sapevent:SMDFIMPL_{ ls_node-id }_'+this.value">|
+                 && |<option value="0">which class?</option>|.
           LOOP AT lt_impl INTO DATA(lv_impl).
             DATA(lv_ix) = sy-tabix.
-            lv_pick = |{ lv_pick } <a class="pick" |
-                   && |href="sapevent:SMDFIMPL_{ ls_node-id }_{ lv_ix }">|
-                   && |{ escape( lv_impl ) }</a>|.
+            lv_pick = |{ lv_pick }<option value="{ lv_ix }">|
+                   && |{ escape( lv_impl ) }</option>|.
           ENDLOOP.
-          lv_pick = | <span class="ext">which class?</span>{ lv_pick }|.
+          lv_pick = |{ lv_pick }</select>|.
         ELSE.
           lv_label = |{ lv_label } <span class="ext">not in this program</span>|.
         ENDIF.
@@ -526,8 +528,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |.k-par\{color:#2f6fb5\}|
       && |.k-in\{color:#666\}|
       && |.k-open\{color:#b00\}|
-      && |.pick\{display:inline-block;margin-left:4px;padding:0 4px;border:1px solid #bbb;|
-      && |border-radius:3px;color:#1a7f37;background:#f4f4f4\}|
+      && |.pick\{margin-left:4px;font:11px Arial;color:#1a7f37\}|
       && |.note\{color:#666\}|
       && |.formula\{border:1px solid #bbb;background:#fbfbf0;padding:4px;margin:4px 0;|
       && |white-space:normal\}|

@@ -115,9 +115,6 @@ CLASS zcl_smd_hist_search DEFINITION
         is_hit         TYPE zcl_smd_debugger_base=>t_hist_hit
       RETURNING
         VALUE(r_text)  TYPE string .
-    METHODS set_status
-      IMPORTING
-        i_text TYPE lvc_title .
 ENDCLASS.
 
 
@@ -309,7 +306,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     IF lt_crit IS INITIAL.
       zcl_smd_common=>refresh( mo_hits_alv ).
-      set_status( 'Fill in at least a variable, a field or a value' ).
       RETURN.
     ENDIF.
 
@@ -318,7 +314,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     IF mo_debugger->mt_vars_hist IS INITIAL.
       zcl_smd_common=>refresh( mo_hits_alv ).
-      set_status( 'History is empty - the criteria are armed for the next run' ).
       RETURN.
     ENDIF.
 
@@ -343,7 +338,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     zcl_smd_common=>refresh( mo_hits_alv ).
 
     IF mt_hits IS INITIAL.
-      set_status( 'Nothing found in the variables history' ).
       RETURN.
     ENDIF.
 
@@ -417,10 +411,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
     ENDIF.
 
-    READ TABLE mt_hits INTO DATA(ls_last) INDEX m_hit.
-    set_status( CONV lvc_title( |Stopped at step { ls_last-step }: | &&
-                                |{ hit_text( ls_last ) } = { ls_last-value }| ) ).
-
   ENDMETHOD.
 
 
@@ -435,7 +425,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     zcl_smd_common=>refresh( mo_alv ).
     zcl_smd_common=>refresh( mo_hits_alv ).
-    set_status( 'Criteria cleared' ).
 
   ENDMETHOD.
 
@@ -506,9 +495,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
     ENDIF.
 
-    set_status( CONV lvc_title( |Hit { m_hit } of { lines( mt_hits ) } - step { ls_hit-step }, | &&
-                                |{ hit_text( ls_hit ) } = { ls_hit-value }| ) ).
-
   ENDMETHOD.
 
 
@@ -562,16 +548,8 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     st_crit = mt_crit.
     zcl_smd_common=>refresh( mo_alv ).
-    set_status( CONV lvc_title( |{ lines( mt_crit ) - 1 } variable(s) - press Search| ) ).
 
   ENDMETHOD.
 
 
-  METHOD set_status.
-
-    ms_layout-grid_title = i_text.
-    zcl_smd_common=>refresh( i_obj    = mo_alv
-                             i_layout = ms_layout ).
-
-  ENDMETHOD.
 ENDCLASS.

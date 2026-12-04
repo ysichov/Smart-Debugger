@@ -1239,6 +1239,18 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    DATA ls_unit TYPE zcl_smd_flow_model=>ts_unit.
+
+    "the tree has the same shape as the static one: the value, and under it
+    "the step that produced it - so the formula reads both the same way
+    DATA(lv_root) = add_point( i_parent = i_parent
+                               i_level  = i_level
+                               i_kind   = c_kind_value
+                               i_var    = i_var
+                               is_unit  = ls_unit
+                               i_line   = 0
+                               i_text   = i_var ).
+
     "the last recorded change of that variable at or before I_UPTO. The
     "step reported is the one the history search reports as well, so both
     "features point at the same place in the recording.
@@ -1259,17 +1271,15 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       ENDIF.
     ENDLOOP.
 
-    DATA ls_unit TYPE zcl_smd_flow_model=>ts_unit.
-
     IF lv_step = 0.
-      add_point( i_parent = i_parent
-                 i_level  = i_level
+      add_point( i_parent = lv_root
+                 i_level  = i_level + 1
                  i_kind   = c_kind_open
                  i_var    = i_var
                  is_unit  = ls_unit
                  i_line   = 0
                  i_text   = i_var
-                 i_note   = 'no recorded change up to this point' ).
+                 i_note   = `no recorded change up to this point` ).
       RETURN.
     ENDIF.
 
@@ -1282,41 +1292,56 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ls_unit-utype   = ls_step-eventtype.
     ls_unit-uname   = ls_step-eventname.
 
-    DATA(ls_src) = mo_model->source( ls_step-include ).
-    DATA(lv_text) = ``.
-    IF ls_src-source IS BOUND.
-      FIELD-SYMBOLS <lv_line> TYPE any.
-      READ TABLE ls_src-source->lines ASSIGNING <lv_line> INDEX ls_step-line.
-      IF sy-subrc = 0.
-        lv_text = condense( CONV string( <lv_line> ) ).
+    "the statement that stands on the recorded line, read as tokens - the
+    "recording says which line ran, the source says what it computes
+    DATA ls_stmt TYPE ts_stmt.
+    DATA(lt_stmt) = stmts( ls_step-include ).
+    LOOP AT lt_stmt INTO DATA(ls_cand)
+      WHERE line <= ls_step-line AND last >= ls_step-line.
+      ls_stmt = ls_cand.
+      EXIT.
+    ENDLOOP.
+
+    DATA(lv_text) = ls_stmt-text.
+    IF lv_text IS INITIAL.
+      DATA(ls_src) = mo_model->source( ls_step-include ).
+      IF ls_src-source IS BOUND.
+        FIELD-SYMBOLS <lv_line> TYPE any.
+        READ TABLE ls_src-source->lines ASSIGNING <lv_line> INDEX ls_step-line.
+        IF sy-subrc = 0.
+          lv_text = condense( CONV string( <lv_line> ) ).
+        ENDIF.
       ENDIF.
     ENDIF.
 
-    DATA(lv_node) = add_point( i_parent = i_parent
-                               i_level  = i_level
+    assign_of( EXPORTING is_stmt = ls_stmt
+               IMPORTING et_expr = DATA(lt_expr) ).
+
+    DATA(lv_node) = add_point( i_parent = lv_root
+                               i_level  = i_level + 1
                                i_kind   = c_kind_calc
                                i_var    = i_var
                                is_unit  = ls_unit
                                i_line   = ls_step-line
                                i_text   = lv_text
+                               i_expr   = text_of( lt_expr )
                                i_step   = lv_step ).
 
     IF i_left <= 1.
       RETURN.
     ENDIF.
 
-    "what that statement reads, as the source parser saw it
-    LOOP AT ls_src-t_composed INTO DATA(ls_comp) WHERE line = ls_step-line.
-      DATA(lv_read) = to_upper( condense( ls_comp-name ) ).
-      CHECK lv_read IS NOT INITIAL.
-      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_read.
-      IF sy-subrc = 0.
-        CONTINUE.
-      ENDIF.
+    "every value that statement reads. The tokens are taken over the
+    "parser's own list: it holds keywords and literals as well, and each
+    "of those would hang a dead branch off the tree.
+    DATA(lt_read) = refs_in( lt_expr ).
+    LOOP AT lt_read INTO DATA(lv_read).
+      CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
+      CHECK covers( i_base = lv_read i_name = i_var ) = abap_false.
       trace_history( i_var    = lv_read
                      i_upto   = lv_step - 1
                      i_parent = lv_node
-                     i_level  = i_level + 1
+                     i_level  = i_level + 2
                      i_left   = i_left - 1
                      it_path  = lt_path ).
     ENDLOOP.
