@@ -1285,13 +1285,17 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         "written value is recorded under the parameter's own name, but the
         "node is dated by the stop the value was seen at, and for a parameter
         "that is the entry into the routine.
-        "The value an operand holds is the last one written before the
-        "statement that reads it. A value written at a stop is first seen at
-        "the next one, so the statement at LV_MADE has its own result dated
-        "LV_MADE + 1 - that row is the result, not the input, and the bound
-        "is that step, exclusively. MODE is the caller's side of the call, so
-        "the routine writes the parameter for all of them but EXPORTING.
-        DATA(lv_bound) = lv_made + 1.
+        "The node is dated by the stop the value was seen at, and for a
+        "parameter that is the entry into the routine - it shows the value
+        "brought in, 0 for a tax the routine works out later. What the
+        "operand holds is the value in force at the statement that reads it,
+        "and that statement is LV_UPTO, the stop this name was asked at, not
+        "LV_MADE, which for a parameter is the call in the caller.
+        "A row dated after LV_UPTO belongs to a later statement - the result
+        "of this one included - so the bound is LV_UPTO, inclusively.
+        "MODE is the caller's side of the call, so the routine writes the
+        "parameter for all of them but EXPORTING.
+        DATA(lv_bound) = lv_upto + 1.
         IF mv_values = abap_true AND ls_bind-mode <> 'EXPORTING'
           AND known_in_act( i_name   = i_name
                             i_index  = lv_seen

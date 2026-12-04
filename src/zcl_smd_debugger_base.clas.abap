@@ -1503,7 +1503,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
 
       DATA: lr_names TYPE RANGE OF string,
-            temp     TYPE char30.
+            "a string, not CHAR30: the range it feeds holds strings, and a
+            "name longer than thirty characters used to be truncated here,
+            "so the range carried a stump that matched nothing and the
+            "variable was dropped from the snapshot
+            temp     TYPE string.
 
       DATA(globals) = mt_globals.
       DATA(locals) = mt_locals.
@@ -1511,8 +1515,20 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF optimize = abap_true AND m_update IS INITIAL.
 
         LOOP AT source-t_calculated INTO DATA(param) WHERE line = ms_stack_prev-line.
-          temp = param-name.
+          temp = condense( CONV string( param-name ) ).
           lr_names = VALUE #( BASE lr_names ( sign = 'I' option = 'EQ' low = temp ) ).
+
+          "the parser names the component it saw written, CS_CONTEXT-AMOUNT,
+          "while LOCALS and GLOBALS hold the structure, CS_CONTEXT. Matching
+          "the two as they stand threw the structure out of the snapshot, so
+          "a stop whose statement wrote a component recorded nothing of it at
+          "all and its history had a hole where the write belongs. The head of
+          "the name is kept as well, and the component rows are built from the
+          "structure as everywhere else.
+          IF temp CS '-'.
+            SPLIT temp AT '-' INTO DATA(lv_head) DATA(lv_rest).
+            lr_names = VALUE #( BASE lr_names ( sign = 'I' option = 'EQ' low = lv_head ) ).
+          ENDIF.
         ENDLOOP.
 
         DELETE lr_names WHERE low = 'CORRESPONDING'. "to refactor
