@@ -441,7 +441,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
             READ TABLE mt_vars ASSIGNING FIELD-SYMBOL(<upd>) WITH KEY name = is_var-name.
             IF sy-subrc = 0.
               <upd>-ref  = ir_ref.
-              <upd>-step = mo_debugger->m_step - mo_debugger->m_step_delta.
+              <upd>-step = mo_debugger->m_step.
               IF i_type IS NOT INITIAL.
                 <upd>-type = i_type.
               ENDIF.
@@ -481,7 +481,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<vars>).
     <vars>-key       = r_key.
     <vars>-stack     = mo_debugger->ms_stack-stacklevel.
-    <vars>-step      = mo_debugger->m_step - mo_debugger->m_step_delta.
+    <vars>-step      = mo_debugger->m_step.
     <vars>-program   = mo_debugger->mo_window->m_prg-program.
     <vars>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
     <vars>-eventname = mo_debugger->mo_window->m_prg-eventname.
@@ -785,7 +785,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<vars>).
       <vars>-key       = e_root_key.
       <vars>-stack     = mo_debugger->ms_stack-stacklevel.
-      <vars>-step      = mo_debugger->m_step - mo_debugger->m_step_delta.
+      <vars>-step      = mo_debugger->m_step.
       <vars>-program   = mo_debugger->mo_window->m_prg-program.
       <vars>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
       <vars>-eventname = mo_debugger->mo_window->m_prg-eventname.
@@ -927,7 +927,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
     APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<vars>).
     <vars>-stack     = mo_debugger->ms_stack-stacklevel.
-    <vars>-step      = mo_debugger->m_step - mo_debugger->m_step_delta.
+    <vars>-step      = mo_debugger->m_step.
     <vars>-program   = mo_debugger->mo_window->m_prg-program.
     <vars>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
     <vars>-eventname = mo_debugger->mo_window->m_prg-eventname.
@@ -1012,7 +1012,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
               READ TABLE mt_vars ASSIGNING FIELD-SYMBOL(<upd>) WITH KEY name = is_var-name.
               IF sy-subrc = 0.
                 <upd>-ref  = ir_up.
-                <upd>-step = mo_debugger->m_step - mo_debugger->m_step_delta.
+                <upd>-step = mo_debugger->m_step.
                 <upd>-type = o_table_descr->absolute_name.
               ENDIF.
               e_root_key = lv_node.
@@ -1083,7 +1083,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       <vars>-short     = is_var-short.
       <vars>-key       = e_root_key.
       <vars>-ref       = ir_up.
-      <vars>-step      = mo_debugger->m_step - mo_debugger->m_step_delta.
+      <vars>-step      = mo_debugger->m_step.
       <vars>-cl_leaf   = is_var-cl_leaf.
       <vars>-path      = is_var-path.
       <vars>-type      = o_table_descr->absolute_name.
@@ -1176,7 +1176,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       IF hist-del IS INITIAL.
         CLEAR: hist-ref, hist-first, hist-is_delta, hist-delta_from, hist-delta_del.
         hist-del  = abap_true.
-        hist-step = mo_debugger->m_hist_step - 1.
+        hist-step = mo_debugger->m_hist_step.
         INSERT hist INTO mo_debugger->mt_vars_hist INDEX 1.
       ENDIF.
     ENDLOOP.

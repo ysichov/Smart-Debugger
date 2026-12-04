@@ -86,7 +86,6 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mt_activation     TYPE SORTED TABLE OF t_activation WITH UNIQUE KEY level,
           is_history        TYPE xfeld,
           m_hist_step       TYPE i,
-          m_step_delta      TYPE i,
           mt_vars_hist_view TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mt_vars_hist      TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           "hits the armed search produced during the live run - the search
@@ -1298,8 +1297,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           mo_window->m_prg-event-eventname NE mo_tree_local->m_prg_info-event-eventname OR
           mo_window->m_prg-event-eventtype NE mo_tree_local->m_prg_info-event-eventtype.
 
-          CLEAR: m_step_delta,
-                 mt_ret_exp,
+          CLEAR: mt_ret_exp,
                  mt_obj,
                  mt_ret_exp.
 
@@ -1320,7 +1318,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
         ELSE.
           CLEAR mv_stack_changed.
-          m_step_delta = 1.
         ENDIF.
       CATCH cx_tpda_src_info.
     ENDTRY.
@@ -2382,7 +2379,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF sy-subrc <> 0.
       APPEND INITIAL LINE TO mt_state ASSIGNING <state>.
       <state>-stack = ms_stack-stacklevel.
-      <state>-step  = m_step - m_step_delta.
+      <state>-step  = m_step.
       "the frame the variable belongs to, from the stack - the same source the
       "READ TABLE above looks it up by, and the same one MT_STEPS is filled
       "from. Taken from M_PRG, the window's current program, it did not match
@@ -2435,11 +2432,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
-    IF m_hist_step > 1.
-      <state>-step = m_hist_step - 1."m_step - m_step_delta.
-    ELSE.
-      <state>-step = m_hist_step.
-    ENDIF.
+    "the stop the value was read at, not the one before it. The record and
+    "MT_STEPS must agree on what a step number means: the frame is taken from
+    "MS_STACK of this stop, so the step must be this stop too. "The statement
+    "before made it" is the reader's rule (CHANGE_OF), and applying it here as
+    "well shifted every value by one into the previous stop - on a frame
+    "boundary into another routine altogether.
+    <state>-step = m_hist_step.
     <state>-instance = i_instance.
 
     IF ir_up IS SUPPLIED.
