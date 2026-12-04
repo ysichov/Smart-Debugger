@@ -922,14 +922,14 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
     lv_intf = to_upper( i_intf ).
     SELECT clsname FROM seometarel
-      INTO TABLE lt_impl
+      INTO TABLE @lt_impl
       WHERE refclsname = @lv_intf
         AND version    = 1
         AND reltype    = 1
       ORDER BY clsname.
 
     LOOP AT lt_impl INTO DATA(lv_class).
-      IF mo_debugger->is_z_or_custom_code( CONV #( lv_class ) ) = abap_true.
+      IF mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
         APPEND CONV string( lv_class ) TO rt_class.
       ENDIF.
     ENDLOOP.
