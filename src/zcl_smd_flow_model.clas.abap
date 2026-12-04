@@ -442,9 +442,10 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD assigned_class.
 
     DATA: lt_tok  TYPE string_table,
-          lt_part TYPE string_table.
-
-    DATA(lv_inline) = |DATA({ i_ref })|.
+          lt_part TYPE string_table,
+          lv_one  TYPE string,
+          lv_from TYPE i,
+          lv_to   TYPE i.
 
     LOOP AT is_src-t_keytokens INTO DATA(ls_kw)
       WHERE line >= is_unit-line AND line <= is_unit-last.
@@ -463,7 +464,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
       "----------------------------------- CREATE OBJECT lo_x TYPE zcl_y
       IF lt_tok[ 1 ] = 'CREATE' AND lt_tok[ 2 ] = 'OBJECT' AND lt_tok[ 3 ] = i_ref.
-        LOOP AT lt_tok INTO DATA(lv_one) FROM 4.
+        LOOP AT lt_tok INTO lv_one FROM 4.
           IF lv_one = 'TYPE' AND sy-tabix < lines( lt_tok ).
             rv_class = lt_tok[ sy-tabix + 1 ].
             EXIT.
@@ -475,16 +476,33 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         CONTINUE.
       ENDIF.
 
-      "------------------------------ lo_x = ... / DATA(lo_x) = ...
-      IF lt_tok[ 2 ] <> '='.
+      "--------------------------- lo_x = ... / DATA(lo_x) = ... The left
+      "side is one token or three, depending on how the scanner split the
+      "inline declaration, so it is compared as one joined word.
+      DATA(lv_eq) = 0.
+      LOOP AT lt_tok INTO lv_one.
+        IF lv_one = '='.
+          lv_eq = sy-tabix.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      IF lv_eq < 2 OR lv_eq > 3.
         CONTINUE.
       ENDIF.
-      IF lt_tok[ 1 ] <> i_ref AND lt_tok[ 1 ] <> lv_inline.
+      lv_to = lv_eq - 1.
+      lv_from = lv_eq + 1.
+      DATA(lv_lhs) = ``.
+      LOOP AT lt_tok INTO lv_one TO lv_to.
+        lv_lhs = lv_lhs && lv_one.
+      ENDLOOP.
+      IF lv_lhs <> i_ref
+        AND lv_lhs <> |DATA{ i_ref }|
+        AND lv_lhs <> |FINAL{ i_ref }|.
         CONTINUE.
       ENDIF.
 
       "NEW zcl_y( )
-      LOOP AT lt_tok INTO lv_one FROM 3.
+      LOOP AT lt_tok INTO lv_one FROM lv_from.
         IF lv_one = 'NEW' AND sy-tabix < lines( lt_tok ).
           rv_class = lt_tok[ sy-tabix + 1 ].
           EXIT.
@@ -498,7 +516,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       "that names its class on the spot is followed - zcl_x=>m( ) or a
       "method of the routine's own class. Going after lo_y->m( ) would mean
       "resolving one reference through another, which can run in a circle.
-      LOOP AT lt_tok INTO lv_one FROM 3.
+      LOOP AT lt_tok INTO lv_one FROM lv_from.
         IF lv_one CS '->'.
           RETURN.
         ENDIF.
@@ -511,6 +529,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
           RETURN.
         ENDIF.
         IF lv_one CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'
+          AND lv_one IS NOT INITIAL
           AND is_unit-owner IS NOT INITIAL.
           rv_class = returning_class( i_class  = is_unit-owner
                                       i_method = lv_one ).
