@@ -62,6 +62,10 @@ CLASS zcl_smd_flow_view DEFINITION
     METHODS tree_html
       RETURNING VALUE(rv_html) TYPE string.
 
+    "! Names the source the two views read, for their own messages.
+    METHODS reach_text
+      RETURNING VALUE(rv_text) TYPE string.
+
     METHODS points_html
       RETURNING VALUE(rv_html) TYPE string.
 
@@ -187,13 +191,20 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       mt_vars = mo_model->variables( mv_depth ).
     ENDIF.
 
-    "the variables picked in the search panel lead the selector, whichever
-    "source the trees come from - they are what the user is slicing for
+    "once the search criteria name variables, those are the only ones the
+    "panel offers: they are what the session is after. With no criteria
+    "there is nothing to narrow to, so the whole list stays.
     DATA(lt_crit) = zcl_smd_hist_search=>criteria_names( ).
-    LOOP AT lt_crit INTO DATA(lv_crit).
-      DELETE mt_vars WHERE table_line = lv_crit.
-    ENDLOOP.
-    INSERT LINES OF lt_crit INTO mt_vars INDEX 1.
+    IF lt_crit IS NOT INITIAL.
+      mt_vars = lt_crit.
+    ENDIF.
+
+    IF mv_var IS NOT INITIAL.
+      READ TABLE mt_vars TRANSPORTING NO FIELDS WITH KEY table_line = mv_var.
+      IF sy-subrc <> 0.
+        CLEAR mv_var. "the criteria changed under the old choice
+      ENDIF.
+    ENDIF.
 
     IF mv_var IS INITIAL AND mt_vars IS NOT INITIAL.
       mv_var = mt_vars[ 1 ].
@@ -353,6 +364,14 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD reach_text.
+    rv_text = COND string(
+      WHEN mv_source = zcl_smd_flow_model=>c_src_history
+      THEN `the recording`
+      ELSE `the static analysis` ).
+  ENDMETHOD.
+
+
   METHOD points_html.
 
     IF mo_origin IS NOT BOUND OR mv_var IS INITIAL.
@@ -363,7 +382,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     DATA(lt_point) = mo_origin->points( ).
     IF lt_point IS INITIAL.
       rv_html = |<p class="note">{ escape( mv_var ) } is not assigned anywhere |
-             && |the static analysis can reach.</p>|.
+             && |{ reach_text( ) } can reach.</p>|.
       RETURN.
     ENDIF.
 
@@ -398,7 +417,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     DATA(lv_formula) = mo_origin->formula( ).
     IF lv_formula IS INITIAL.
       rv_html = |<p class="note">No formula: { escape( mv_var ) } is not assigned |
-             && |anywhere the static analysis can reach.</p>|.
+             && |anywhere { reach_text( ) } can reach.</p>|.
       RETURN.
     ENDIF.
 
