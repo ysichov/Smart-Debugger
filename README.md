@@ -51,6 +51,7 @@ Time is money.
 - [Watchpoints](#watchpoints)
 - [Time machine: backward debugging](#time-machine-backward-debugging)
 - [Diagrams (Mermaid)](#diagrams-mermaid)
+- [Flow path](#flow-path)
 - [Coverage](#coverage)
 - [AI assistant (optional)](#ai-assistant-optional)
 - [Performance tips](#performance-tips)
@@ -158,6 +159,7 @@ recording off and the label becomes `History OFF`).
 | `Diagram` | Mermaid diagram of all calls performed so far (needs abapMermaid) |
 | `Live Debug` | Separate window with its own F5/F6/F7/F8 and a calls graph that redraws as you run (needs abapMermaid) |
 | `Calculations Flow` | Mermaid scheme of the control structure of the current include: `IF/ELSEIF/ELSE`, `CASE/WHEN`, `LOOP/DO/WHILE`, `TRY/CATCH`, with plain statements collapsed into "N operations" nodes |
+| `Flow` | Call, logic and statement trees of the program in the left panel, with the origin of a value — see [Flow path](#flow-path) |
 | `Coverage` | Paint every executed line of the current include; double-click a stack row to switch include |
 | `Steps` | Open the recorded step table as an ALV |
 | `History` | Open the recorded variable-change history as an ALV |
@@ -265,6 +267,54 @@ If the class is not installed, the diagram buttons are hidden.
 
 ---
 
+## Flow path
+
+`Flow` opens the program as a tree in the panel left of the source — the same
+panel the history search uses for its hits, so the two take turns: `Flow` shows
+the trees, `Search` brings the hit list back.
+
+Four trees, picked with the first row of buttons:
+
+| Mode | Shows |
+|---|---|
+| `Classes` | the classes and programs that take part, nested by who calls whom |
+| `Methods` | every routine — method, form, function module — in the same nesting |
+| `Logic` | the routines plus their control structure: `IF/ELSEIF/ELSE`, `CASE/WHEN`, `LOOP/DO/WHILE`, `TRY/CATCH` |
+| `Statements` | every executable statement, declarations left out |
+
+Next to them is where the tree comes from:
+
+- `Static` reads the source, so the whole program is in the tree before the
+  first step — branches that have not run yet included. `Depth: calls` limits
+  how many call levels down it follows. A call whose target cannot be told from
+  the source — an object reference of an unknown type, a dynamic call, standard
+  code — is shown as a leaf marked *not in this program*, never dropped.
+- `History` reads the recording of a run that already happened, so the tree is
+  what actually executed, in the order it executed. It appears only once
+  something has been recorded.
+
+Clicking a node goes to it: to the recorded step when the recording has been
+there, otherwise it just positions the source view on the line.
+
+The second row is about one value. Pick a variable from the list, then:
+
+| View | Shows |
+|---|---|
+| `FLOW` | the tree itself |
+| `Derivation` | the assignments the value was built from, innermost last |
+| `Formula` | the same derivation written out as one expression |
+
+`Full` / `BSE` switches the tree between everything and only the part that
+contributes to the chosen variable. In `Static` the contributions are read off
+the source — the statement that last assigns the variable, what that statement
+reads, and so on through exporting and returning parameters into the routines
+it calls. In `History` they come from the recorded changes: the step at which
+the variable last changed, and the last change of every variable that step
+reads. Either way, a variable the analysis cannot follow is written out as
+such instead of being left silently out.
+
+---
+
 ## Coverage
 
 `Coverage` paints every line of the current include that was actually executed. The bottom ALV switches
@@ -316,6 +366,9 @@ src/
   zcl_smd_sel_opt.clas.abap              select-options control
   zcl_smd_source_parser.clas.abap        statement/keyword scanner
   zcl_smd_code_scheme.clas.abap          control-structure scheme (Calculations Flow)
+  zcl_smd_flow_model.clas.abap           flow trees: call graph and control structure
+  zcl_smd_value_origin.clas.abap         where a value comes from (BSE slice, formula)
+  zcl_smd_flow_view.clas.abap            flow panel left of the source
   zcl_smd_mermaid.clas.abap              diagram windows
   zcl_smd_ai_agent.clas.abap             AI agent
   zcl_smd_*.clas.abap                    text viewer, popups, RTTI, HTML, helpers

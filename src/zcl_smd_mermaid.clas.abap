@@ -413,28 +413,27 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     DATA(lv_source_json) = /ui2/cl_json=>serialize( data = mv_live_source ).
     DATA(lv_initial) = COND string( WHEN mv_replay_started = abap_true THEN '1' ELSE '0' ).
     mv_replay_started = abap_true.
-    DATA(lv_script) = '<style>.mermaid{padding-top:112px;box-sizing:border-box;}'
-      && '#smd-controls-bg{position:fixed;top:0;left:0;right:0;height:106px;'
-      && 'background:white;z-index:9998}</style><div id="smd-controls-bg"></div>'
+    DATA(lv_script) = '<style>#smd-controls{position:sticky;top:0;z-index:9999;background:white;'
+      && 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px;}'
+      && '#smd-controls input[type=number]{width:70px}#smd-step{width:240px}'
+      && '#smd-depth,#smd-zoom-live{width:100px}</style><div id="smd-controls">'
       && '<input id="smd-step" type="range" min="0" max="'
       && |{ lines( mo_debugger->mt_steps ) }| && '" value="'
       && |{ lines( mo_debugger->mt_steps ) }| && '"'
-      && ' style="position:fixed;top:8px;right:200px;width:300px;z-index:9999" title="Recorded step">'
-      && '<span id="smd-position" style="position:fixed;top:10px;right:120px;z-index:9999">0 / '
+      && ' title="Recorded step">'
+      && '<span id="smd-position">0 / '
       && |{ lines( mo_debugger->mt_steps ) }| && '</span>'
-      && '<div style="position:fixed;top:40px;right:8px;z-index:9999;background:white">'
+      && '<button id="smd-stop">Stop</button><button id="smd-run">Run</button>'
       && 'From <input id="smd-from" type="number" min="1" value="1" style="width:70px">'
       && ' To <input id="smd-to" type="number" min="1" style="width:70px">'
       && ' Stack ≤ <input id="smd-depth" type="range" style="width:120px">'
-      && ' <span id="smd-depth-value"></span></div>'
-      && '<div style="position:fixed;top:72px;right:8px;z-index:9999;background:white">'
+      && ' <span id="smd-depth-value"></span>'
       && 'Zoom <input id="smd-zoom-live" type="range" min="20" max="300" value="100">'
       && ' <span id="smd-zoom-value">100%</span> <button id="smd-fit-live">Fit</button></div>'
-      && '<button id="smd-stop" style="position:fixed;top:8px;right:60px;z-index:9999">Stop</button>'
-      && '<button id="smd-run" style="position:fixed;top:8px;right:8px;z-index:9999">Run</button>'
       && '<script>(function(){var restoreState=' && lv_initial && ';var graphSource=' && lv_source_json && ';var rawIds=[' && lv_sequence && '],rawSteps=[' && lv_numbers
       && '],rawLevels=[' && lv_levels && '],ids=[],steps=[],levels=[],totals=[],seen={},'
       && 'rawToGroup=[],groupEnd=[];'
+      && 'document.body.insertBefore(document.getElementById("smd-controls"),document.body.firstChild);'
       && 'rawIds.forEach(function(id,i){if(id)seen[id]=(seen[id]||0)+1;'
       && 'var k=ids.length-1;if(k>=0&&ids[k]===id){'
       && 'steps[k]=rawSteps[i];levels[k]=rawLevels[i];totals[k]=seen[id];groupEnd[k]=i;'
@@ -693,11 +692,12 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       DATA(lv_covered_json) = /ui2/cl_json=>serialize( data = lt_covered ).
       DATA(lv_coverage_on) = COND string( WHEN mv_show_coverage = abap_true THEN 'true' ELSE 'false' ).
       DATA(lv_back_html) = '<div style="position:fixed;top:8px;right:8px;z-index:9999;background:white">'
+        && |<span style="{ COND string( WHEN lv_max_depth <= 1 THEN 'display:none' ELSE '' ) }">|
         && |Depth <input type="range" min="1" max="{ lv_max_depth }" value="{ mv_detail_depth }" |
         && 'oninput="document.getElementById(''smd-detail-depth'').textContent=this.value" '
         && 'onchange="location.href=''sapevent:SMDDEPTH_''+this.value+''_''+'
         && '(document.getElementById(''smd-code'').style.display===''block''?''CODE'':''DIAGRAM'')">'
-        && |<span id="smd-detail-depth" style="display:inline-block;min-width:2em">{ mv_detail_depth }</span>|
+        && |<span id="smd-detail-depth" style="display:inline-block;min-width:2em">{ mv_detail_depth }</span></span>|
         && '<a href="sapevent:SMDLOGIC">Logic only</a>'
         && '<button onclick="smdView(false)">Code</button><button onclick="smdView(true)">Diagram</button>'
         && '<button onclick="smdFit()">Fit</button><input id="smd-zoom" type="range" min="20" max="200" value="100">'

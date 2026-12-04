@@ -15,6 +15,33 @@ CLASS zcl_smd_code_scheme DEFINITION
 
   PUBLIC SECTION.
 
+    TYPES:
+      BEGIN OF ts_line,
+        line  TYPE i,
+        text  TYPE string,
+        word  TYPE string,
+        depth TYPE i,
+        kind  TYPE char1,   " 'O'=opener 'B'=branch 'C'=closer 'P'=plain
+                            " 'S'=whole block on one line
+        end   TYPE i,       " last line of this header's own branch segment
+        all   TYPE i,       " openers: last line before the matching closer
+      END OF ts_line,
+      tt_line TYPE STANDARD TABLE OF ts_line WITH EMPTY KEY.
+
+    " Declarations are not execution: they never appear in the scheme, do not
+    " count towards the "N operations" between two branches, and are left out
+    " of the flow trees as well.
+    CONSTANTS c_decls TYPE string VALUE ' DATA CLASS-DATA CONSTANTS STATICS FIELD-SYMBOLS TYPES TYPE-POOLS TABLES RANGES INCLUDE METHODS CLASS-METHODS EVENTS INTERFACES ALIASES DEFINE PARAMETERS SELECT-OPTIONS NODES INFOTYPES '.
+
+    "! Line-by-line outline of one include: nesting depth and the role of
+    "! every line (opener / branch / closer / plain). The flow trees read the
+    "! control structure from here instead of scanning the source again.
+    CLASS-METHODS outline
+      IMPORTING it_source       TYPE STANDARD TABLE
+                it_kw           TYPE zcl_smd_window=>tt_kword
+                io_scan         TYPE REF TO cl_ci_scan
+      RETURNING VALUE(rt_lines) TYPE tt_line.
+
     CLASS-METHODS max_depth
       IMPORTING it_source TYPE STANDARD TABLE
                 it_kw TYPE zcl_smd_window=>tt_kword
@@ -48,19 +75,6 @@ CLASS zcl_smd_code_scheme DEFINITION
   PRIVATE SECTION.
 
     TYPES:
-      BEGIN OF ts_line,
-        line  TYPE i,
-        text  TYPE string,
-        word  TYPE string,
-        depth TYPE i,
-        kind  TYPE char1,   " 'O'=opener 'B'=branch 'C'=closer 'P'=plain
-                            " 'S'=whole block on one line
-        end   TYPE i,       " last line of this header's own branch segment
-        all   TYPE i,       " openers: last line before the matching closer
-      END OF ts_line,
-      tt_line TYPE STANDARD TABLE OF ts_line WITH EMPTY KEY.
-
-    TYPES:
       BEGIN OF ts_stmt,
         index TYPE i,
         line  TYPE i,
@@ -79,9 +93,6 @@ CLASS zcl_smd_code_scheme DEFINITION
     CONSTANTS c_apos TYPE c LENGTH 1 VALUE ''''.
     CONSTANTS c_branches TYPE string VALUE ' ELSEIF ELSE WHEN CATCH CLEANUP '.
 
-    " Declarations are not execution: they never appear in the scheme and do
-    " not count towards the "N operations" between two branches.
-    CONSTANTS c_decls TYPE string VALUE ' DATA CLASS-DATA CONSTANTS STATICS FIELD-SYMBOLS TYPES TYPE-POOLS TABLES RANGES INCLUDE METHODS CLASS-METHODS EVENTS INTERFACES ALIASES DEFINE PARAMETERS SELECT-OPTIONS NODES INFOTYPES '.
 
     CLASS-METHODS analyze
       IMPORTING it_source       TYPE STANDARD TABLE
@@ -124,6 +135,11 @@ ENDCLASS.
 
 
 CLASS zcl_smd_code_scheme IMPLEMENTATION.
+
+  METHOD outline.
+    rt_lines = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
+  ENDMETHOD.
+
 
   METHOD max_depth.
     DATA(lt_lines) = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
@@ -344,6 +360,15 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
       WHILE lines( lt_sub ) > 0.
         READ TABLE lt_sub INTO DATA(ls_sub) INDEX 1.
         IF ls_sub-endline >= ls_line-line. EXIT. ENDIF.
+        lv_prev_node = ops_node( EXPORTING i_from = lv_prev_line
+                                           i_to = ls_sub-endline + 1
+                                           i_id = |loop{ ls_sub-endline }|
+                                           i_prev = lv_prev_node
+                                           i_label = lv_lbl
+                                           it_ops = lt_ops it_lines = lt_lines
+                                CHANGING cv_mm = rv_mm cv_edges = lv_edges ).
+        CLEAR lv_lbl.
+        lv_prev_line = ls_sub-endline + 1.
         rv_mm = rv_mm && |  end\n|.
         DELETE lt_sub INDEX 1.
       ENDWHILE.
@@ -368,19 +393,23 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
            OR ls_line-word = 'TRY' ) ).
 
       IF lv_is_loop = abap_true.
-        DATA(lv_inner) = 0.
-        LOOP AT lt_lines TRANSPORTING NO FIELDS
-          WHERE line > ls_line-line AND line <= ls_line-all
-            AND ( kind = 'O' OR kind = 'B' OR kind = 'S' ).
-          lv_inner = 1.
-          EXIT.
-        ENDLOOP.
-        IF lv_inner = 0. lv_is_loop = abap_false. ENDIF.
-      ENDIF.
-
-      IF lv_is_loop = abap_true.
+        DATA(lv_loop_previous) = ops_node( EXPORTING i_from = lv_prev_line
+                                                    i_to = ls_line-line
+                                                    i_id = |preloop{ ls_line-line }|
+                                                    i_prev = lv_prev_node
+                                                    i_label = lv_lbl
+                                                    it_ops = lt_ops it_lines = lt_lines
+                                         CHANGING cv_mm = rv_mm cv_edges = lv_edges ).
+        CLEAR lv_lbl.
         rv_mm = rv_mm && |  subgraph g{ ls_line-line }["{ lv_label }"]\n|.
         rv_mm = rv_mm && |  direction LR\n|.
+        DATA(lv_loop_entry) = |loopentry{ ls_line-line }|.
+        rv_mm = rv_mm && |  { lv_loop_entry }("{ lv_label }")\n|.
+        IF lv_loop_previous IS NOT INITIAL.
+          lv_edges = lv_edges && |  { lv_loop_previous } --> { lv_loop_entry }\n|.
+        ENDIF.
+        lv_prev_node = lv_loop_entry.
+        lv_prev_line = ls_line-line.
         " A protected block is coloured apart from a loop
         IF ls_line-word = 'TRY'.
           lv_styles = lv_styles && |class g{ ls_line-line } tryblk\n|.

@@ -1,0 +1,1037 @@
+"! Static flow model of the program on display: which routine calls which,
+"! and what the control structure of every routine looks like.
+"!
+"! The model is built from the source, not from the recording, so the trees
+"! are complete before the first debugger step - branches that have not run
+"! yet are in the tree too. The recording is only used afterwards, to turn a
+"! node into a step (see ZCL_SMD_FLOW_VIEW).
+"!
+"! Everything comes out of what the project already parses:
+"! ZCL_SMD_SOURCE_PARSER fills ZCL_SMD_WINDOW=>MT_SOURCE with the statements
+"! of an include (T_KEYTOKENS, with the call target of every statement), and
+"! ZCL_SMD_CODE_SCHEME=>OUTLINE reports the nesting of every line. Includes
+"! that are only reached through a call are parsed on demand.
+CLASS zcl_smd_flow_model DEFINITION
+  PUBLIC
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    "! Where the tree comes from: the written source, or the recording of a
+    "! run that already happened.
+    CONSTANTS: c_src_static  TYPE string VALUE 'STATIC',
+               c_src_history TYPE string VALUE 'HISTORY'.
+
+    CONSTANTS: c_mode_classes    TYPE string VALUE 'CLASSES',
+               c_mode_methods    TYPE string VALUE 'METHODS',
+               c_mode_logic      TYPE string VALUE 'LOGIC',
+               c_mode_statements TYPE string VALUE 'STATEMENTS'.
+
+    "! One routine of one include. The body of a report outside any FORM or
+    "! METHOD is a unit too, with UTYPE 'PROGRAM'.
+    TYPES: BEGIN OF ts_unit,
+             include TYPE program,
+             utype   TYPE string,   " PROGRAM / METHOD / FORM / FUNCTION
+             uname   TYPE string,
+             owner   TYPE string,   " class name, or the program name
+             line    TYPE i,        " first line of the routine
+             last    TYPE i,        " last line of the routine
+           END OF ts_unit,
+           tt_unit TYPE STANDARD TABLE OF ts_unit WITH EMPTY KEY.
+
+    "! A node of the tree. PARENT is 0 for the root; the table is in
+    "! pre-order, so a renderer can walk it straight through.
+    TYPES: BEGIN OF ts_node,
+             id      TYPE i,
+             parent  TYPE i,
+             level   TYPE i,
+             kind    TYPE char1,    " P program  C class  U routine
+                                    " B block    S statement
+             text    TYPE string,
+             include TYPE program,
+             line    TYPE i,
+             utype   TYPE string,
+             uname   TYPE string,
+             owner   TYPE string,
+             step    TYPE i,       " recorded step, 0 when the tree is static
+             bse     TYPE abap_bool,
+           END OF ts_node,
+           tt_node TYPE STANDARD TABLE OF ts_node WITH EMPTY KEY.
+
+    "! A resolved call: the statement it sits on and the routine it reaches.
+    "! TARGET-INCLUDE is empty when the callee could not be resolved (an
+    "! object reference of an unknown type, standard code, a dynamic call);
+    "! such a call is shown as a leaf, never silently dropped.
+    TYPES: BEGIN OF ts_call,
+             line    TYPE i,
+             text    TYPE string,
+             utype   TYPE string,
+             uname   TYPE string,
+             owner   TYPE string,
+             target  TYPE ts_unit,
+           END OF ts_call,
+           tt_call TYPE STANDARD TABLE OF ts_call WITH EMPTY KEY.
+
+    DATA mv_root TYPE program READ-ONLY.
+
+    METHODS constructor
+      IMPORTING io_debugger TYPE REF TO zcl_smd_debugger_base.
+
+    "! Tree of the whole program in one of the four modes.
+    METHODS build
+      IMPORTING i_mode          TYPE string
+                i_depth         TYPE i DEFAULT 4
+                i_source        TYPE string DEFAULT c_src_static
+      RETURNING VALUE(rt_nodes) TYPE tt_node.
+
+    "! True when a run has been recorded, so the history source is available.
+    METHODS has_history
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! Parsed source of an include, parsing it on first use.
+    METHODS source
+      IMPORTING i_include     TYPE program
+      RETURNING VALUE(rs_src) TYPE zcl_smd_window=>ts_progs.
+
+    "! All routines of an include.
+    METHODS units
+      IMPORTING i_include      TYPE program
+      RETURNING VALUE(rt_unit) TYPE tt_unit.
+
+    "! The routine a line belongs to.
+    METHODS unit_at
+      IMPORTING i_include     TYPE program
+                i_line        TYPE i
+      RETURNING VALUE(rs_unit) TYPE ts_unit.
+
+    "! Calls made by one routine, already resolved to their callee.
+    METHODS calls_of
+      IMPORTING is_unit        TYPE ts_unit
+      RETURNING VALUE(rt_call) TYPE tt_call.
+
+    "! Variable names the static parser saw being assigned anywhere in the
+    "! reachable program - the choice offered by the variable list.
+    METHODS variables
+      IMPORTING i_depth        TYPE i DEFAULT 4
+      RETURNING VALUE(rt_name) TYPE string_table.
+
+    "! Program name of a class pool, e.g. ZCL_X => ZCL_X=====...=====CP
+    CLASS-METHODS class_program
+      IMPORTING i_class         TYPE string
+      RETURNING VALUE(rv_prog)  TYPE program.
+
+  PRIVATE SECTION.
+
+    TYPES: BEGIN OF ts_cache,
+             include TYPE program,
+             units   TYPE tt_unit,
+             calls   TYPE tt_call,
+             filled  TYPE abap_bool,
+           END OF ts_cache.
+
+    DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
+          mt_cache    TYPE STANDARD TABLE OF ts_cache WITH EMPTY KEY,
+          mt_nodes    TYPE tt_node,
+          mv_id       TYPE i,
+          mv_mode     TYPE string,
+          mv_source   TYPE string.
+
+    METHODS add_node
+      IMPORTING i_parent     TYPE i
+                i_level      TYPE i
+                i_kind       TYPE char1
+                i_text       TYPE string
+                i_include    TYPE program OPTIONAL
+                i_line       TYPE i OPTIONAL
+                i_utype      TYPE string OPTIONAL
+                i_uname      TYPE string OPTIONAL
+                i_owner      TYPE string OPTIONAL
+                i_step       TYPE i OPTIONAL
+      RETURNING VALUE(rv_id) TYPE i.
+
+    "! Builds the tree out of the recording instead of the source.
+    METHODS build_history.
+
+    "! Label and owner of one recorded frame.
+    METHODS frame_label
+      IMPORTING is_step  TYPE zcl_smd_appl=>t_step_counter
+      EXPORTING ev_label TYPE string
+                ev_owner TYPE string
+                ev_key   TYPE string.
+
+    "! Walks one routine: its control structure (LOGIC / STATEMENTS) and the
+    "! routines it calls, down to I_LEFT further call levels.
+    METHODS expand
+      IMPORTING is_unit  TYPE ts_unit
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    "! Emits the callee of one call under I_PARENT and recurses into it.
+    METHODS expand_call
+      IMPORTING is_call  TYPE ts_call
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    "! Class a call statement goes to, read back from the scanner tokens:
+    "! CLASS=>METHOD, lo_ref->METHOD with a declared TYPE REF TO, or
+    "! NEW zcl_x( ). Empty when the type cannot be told from the source.
+    METHODS called_class
+      IMPORTING is_src          TYPE zcl_smd_window=>ts_progs
+                is_kw           TYPE zcl_smd_window=>ts_kword
+      RETURNING VALUE(rv_class) TYPE string.
+
+    "! Include that holds the body of a function module.
+    METHODS function_include
+      IMPORTING i_function        TYPE string
+      RETURNING VALUE(rv_include) TYPE program.
+
+    METHODS line_text
+      IMPORTING is_src         TYPE zcl_smd_window=>ts_progs
+                i_line         TYPE i
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS unit_key
+      IMPORTING is_unit       TYPE ts_unit
+      RETURNING VALUE(rv_key) TYPE string.
+
+ENDCLASS.
+
+
+
+CLASS zcl_smd_flow_model IMPLEMENTATION.
+
+
+  METHOD constructor.
+
+    mo_debugger = io_debugger.
+    mv_root = mo_debugger->mo_window->m_prg-program.
+    IF mv_root IS INITIAL.
+      mv_root = mo_debugger->mo_window->m_prg-include.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD class_program.
+
+    DATA lv_name TYPE c LENGTH 30.
+
+    lv_name = to_upper( i_class ).
+    TRANSLATE lv_name USING ' ='.
+    CONCATENATE lv_name 'CP' INTO rv_prog.
+
+  ENDMETHOD.
+
+
+  METHOD source.
+
+    READ TABLE mo_debugger->mo_window->mt_source
+      WITH KEY include = i_include INTO rs_src.
+    IF sy-subrc = 0.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        zcl_smd_source_parser=>parse_tokens( i_program = i_include
+                                             io_debugger = mo_debugger ).
+      CATCH cx_root.
+        "an include that cannot be read stays unknown - its node is a leaf
+        CLEAR rs_src.
+        RETURN.
+    ENDTRY.
+
+    READ TABLE mo_debugger->mo_window->mt_source
+      WITH KEY include = i_include INTO rs_src.
+    IF sy-subrc <> 0.
+      CLEAR rs_src.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD line_text.
+
+    FIELD-SYMBOLS <lv_line> TYPE any.
+
+    CHECK is_src-source IS BOUND.
+    READ TABLE is_src-source->lines ASSIGNING <lv_line> INDEX i_line.
+    CHECK sy-subrc = 0.
+    rv_text = <lv_line>.
+    CONDENSE rv_text.
+
+  ENDMETHOD.
+
+
+  METHOD unit_key.
+
+    rv_key = |{ is_unit-include }|
+          && |/{ is_unit-utype }|
+          && |/{ is_unit-uname }|.
+
+  ENDMETHOD.
+
+
+  METHOD units.
+
+    FIELD-SYMBOLS <ls_cache> TYPE ts_cache.
+
+    READ TABLE mt_cache ASSIGNING <ls_cache> WITH KEY include = i_include.
+    IF sy-subrc = 0 AND <ls_cache>-filled = abap_true.
+      rt_unit = <ls_cache>-units.
+      RETURN.
+    ENDIF.
+
+    DATA(ls_src) = source( i_include ).
+    IF ls_src-source IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
+                                                     it_kw     = ls_src-t_keytokens
+                                                     io_scan   = ls_src-scan ).
+
+    DATA(lv_class) = ``.
+    LOOP AT lt_outline INTO DATA(ls_line).
+      IF ls_line-word = 'CLASS'.
+        "CLASS zcl_x IMPLEMENTATION / DEFINITION - remember the owner
+        DATA lt_words TYPE string_table.
+        SPLIT condense( ls_line-text ) AT space INTO TABLE lt_words.
+        IF lines( lt_words ) >= 2.
+          lv_class = to_upper( lt_words[ 2 ] ).
+        ENDIF.
+      ENDIF.
+      CHECK ls_line-kind = 'O'.
+      CHECK ls_line-word = 'METHOD' OR ls_line-word = 'FORM'
+         OR ls_line-word = 'FUNCTION' OR ls_line-word = 'MODULE'.
+      CLEAR lt_words.
+      SPLIT condense( ls_line-text ) AT space INTO TABLE lt_words.
+      CHECK lines( lt_words ) >= 2.
+      DATA(ls_unit) = VALUE ts_unit( include = i_include
+                                     utype   = ls_line-word
+                                     uname   = to_upper( lt_words[ 2 ] ) ).
+      REPLACE ALL OCCURRENCES OF '.' IN ls_unit-uname WITH ''.
+      ls_unit-line = ls_line-line.
+      ls_unit-last = ls_line-all.
+      IF ls_line-word = 'METHOD'.
+        ls_unit-owner = lv_class.
+        "a method written as "METHOD if_x~do." keeps its interface prefix
+        IF ls_unit-owner IS INITIAL.
+          ls_unit-owner = i_include.
+        ENDIF.
+      ELSE.
+        ls_unit-owner = i_include.
+      ENDIF.
+      APPEND ls_unit TO rt_unit.
+    ENDLOOP.
+
+    "the report body: everything that is not inside one of those routines
+    DATA(ls_body) = VALUE ts_unit( include = i_include
+                                   utype   = 'PROGRAM'
+                                   uname   = CONV string( i_include )
+                                   owner   = CONV string( i_include )
+                                   line    = 1
+                                   last    = lines( ls_src-source->lines ) ).
+    INSERT ls_body INTO rt_unit INDEX 1.
+
+    READ TABLE mt_cache ASSIGNING <ls_cache> WITH KEY include = i_include.
+    IF sy-subrc <> 0.
+      APPEND INITIAL LINE TO mt_cache ASSIGNING <ls_cache>.
+      <ls_cache>-include = i_include.
+    ENDIF.
+    <ls_cache>-units = rt_unit.
+    <ls_cache>-filled = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD unit_at.
+
+    DATA(lt_unit) = units( i_include ).
+    LOOP AT lt_unit INTO DATA(ls_unit) WHERE utype <> 'PROGRAM'.
+      IF ls_unit-line <= i_line AND ls_unit-last >= i_line.
+        rs_unit = ls_unit.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+    READ TABLE lt_unit INTO rs_unit WITH KEY utype = 'PROGRAM'.
+    IF sy-subrc <> 0.
+      CLEAR rs_unit.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD called_class.
+
+    DATA lt_part TYPE string_table.
+
+    DATA(ls_src) = is_src.
+    CHECK ls_src-scan IS BOUND.
+
+    DATA(lv_prev) = ``.
+    LOOP AT ls_src-scan->tokens INTO DATA(ls_token)
+      FROM is_kw-from TO is_kw-to.
+
+      DATA(lv_str) = to_upper( ls_token-str ).
+      REPLACE ALL OCCURRENCES OF '(' IN lv_str WITH ''.
+      REPLACE ALL OCCURRENCES OF ')' IN lv_str WITH ''.
+
+      "NEW zcl_x( ) / CREATE OBJECT ... TYPE zcl_x
+      IF lv_prev = 'NEW' OR lv_prev = 'TYPE'.
+        IF lv_str IS NOT INITIAL AND lv_str CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/'.
+          rv_class = lv_str.
+          RETURN.
+        ENDIF.
+      ENDIF.
+
+      IF lv_str CS '=>'.
+        SPLIT lv_str AT '=>' INTO TABLE lt_part.
+        IF lines( lt_part ) >= 1 AND lt_part[ 1 ] IS NOT INITIAL.
+          rv_class = lt_part[ 1 ].
+          RETURN.
+        ENDIF.
+      ENDIF.
+
+      IF lv_str CS '->'.
+        SPLIT lv_str AT '->' INTO TABLE lt_part.
+        CHECK lines( lt_part ) >= 1.
+        DATA(lv_ref) = lt_part[ 1 ].
+        CHECK lv_ref IS NOT INITIAL.
+        "the declared type of the reference, as the parser kept it
+        LOOP AT ls_src-tt_tabs INTO DATA(ls_tab)
+          WHERE name = lv_ref.
+          DATA(lv_type) = to_upper( ls_tab-type ).
+          CHECK lv_type CS 'REF TO'.
+          SPLIT lv_type AT 'REF TO' INTO TABLE lt_part.
+          CHECK lines( lt_part ) >= 2.
+          rv_class = condense( lt_part[ 2 ] ).
+          RETURN.
+        ENDLOOP.
+      ENDIF.
+
+      lv_prev = lv_str.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD function_include.
+
+    DATA: lv_pname    TYPE tfdir-pname,
+          lv_number   TYPE tfdir-include,
+          lv_function TYPE tfdir-funcname.
+
+    lv_function = to_upper( i_function ).
+    SELECT SINGLE pname include FROM tfdir
+      INTO (lv_pname, lv_number)
+      WHERE funcname = lv_function.
+    CHECK sy-subrc = 0 AND lv_pname IS NOT INITIAL.
+
+    "SAPLZFG -> LZFGU01
+    DATA(lv_area) = CONV string( lv_pname+4 ).
+    CONCATENATE 'L' lv_area 'U' lv_number INTO rv_include.
+    CONDENSE rv_include NO-GAPS.
+
+  ENDMETHOD.
+
+
+  METHOD calls_of.
+
+    FIELD-SYMBOLS <ls_cache> TYPE ts_cache.
+
+    READ TABLE mt_cache ASSIGNING <ls_cache> WITH KEY include = is_unit-include.
+    IF sy-subrc = 0.
+      LOOP AT <ls_cache>-calls INTO DATA(ls_cached)
+        WHERE line >= is_unit-line AND line <= is_unit-last.
+        APPEND ls_cached TO rt_call.
+      ENDLOOP.
+      IF rt_call IS NOT INITIAL.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    DATA(ls_src) = source( is_unit-include ).
+    CHECK ls_src-source IS BOUND.
+
+    LOOP AT ls_src-t_keytokens INTO DATA(ls_kw)
+      WHERE line >= is_unit-line AND line <= is_unit-last.
+
+      CHECK ls_kw-to_evname IS NOT INITIAL.
+
+      DATA(ls_call) = VALUE ts_call( line  = ls_kw-line
+                                     text  = line_text( is_src = ls_src i_line = ls_kw-line )
+                                     utype = ls_kw-to_evtype
+                                     uname = to_upper( ls_kw-to_evname ) ).
+
+      CASE ls_kw-to_evtype.
+
+        WHEN 'FORM'.
+          ls_call-owner = is_unit-include.
+          DATA(lt_unit) = units( is_unit-include ).
+          READ TABLE lt_unit INTO DATA(ls_target)
+            WITH KEY utype = 'FORM' uname = ls_call-uname.
+          IF sy-subrc = 0.
+            ls_call-target = ls_target.
+          ENDIF.
+
+        WHEN 'METHOD'.
+          DATA(lv_class) = called_class( is_src = ls_src is_kw = ls_kw ).
+          ls_call-owner = lv_class.
+          IF lv_class IS NOT INITIAL
+            AND mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
+            DATA(lv_prog) = class_program( lv_class ).
+            lt_unit = units( lv_prog ).
+            READ TABLE lt_unit INTO ls_target
+              WITH KEY utype = 'METHOD' uname = ls_call-uname.
+            IF sy-subrc = 0.
+              ls_call-target = ls_target.
+            ELSE.
+              "an interface implementation is written as "METHOD if~name"
+              LOOP AT lt_unit INTO ls_target WHERE utype = 'METHOD'.
+                IF ls_target-uname CP |*~{ ls_call-uname }|.
+                  ls_call-target = ls_target.
+                  EXIT.
+                ENDIF.
+              ENDLOOP.
+            ENDIF.
+          ENDIF.
+
+        WHEN 'FUNCTION'.
+          ls_call-owner = ls_call-uname.
+          IF mo_debugger->is_z_or_custom_code( ls_call-uname ) = abap_true.
+            DATA(lv_finc) = function_include( ls_call-uname ).
+            IF lv_finc IS NOT INITIAL.
+              lt_unit = units( lv_finc ).
+              READ TABLE lt_unit INTO ls_target
+                WITH KEY utype = 'FUNCTION' uname = ls_call-uname.
+              IF sy-subrc = 0.
+                ls_call-target = ls_target.
+              ELSE.
+                READ TABLE lt_unit INTO ls_target WITH KEY utype = 'PROGRAM'.
+                IF sy-subrc = 0.
+                  ls_call-target = ls_target.
+                ENDIF.
+              ENDIF.
+            ENDIF.
+          ENDIF.
+
+      ENDCASE.
+
+      IF ls_call-owner IS INITIAL.
+        ls_call-owner = is_unit-owner.
+      ENDIF.
+      APPEND ls_call TO rt_call.
+    ENDLOOP.
+
+    READ TABLE mt_cache ASSIGNING <ls_cache> WITH KEY include = is_unit-include.
+    IF sy-subrc <> 0.
+      APPEND INITIAL LINE TO mt_cache ASSIGNING <ls_cache>.
+      <ls_cache>-include = is_unit-include.
+    ENDIF.
+    LOOP AT rt_call INTO ls_call.
+      READ TABLE <ls_cache>-calls TRANSPORTING NO FIELDS
+        WITH KEY line = ls_call-line uname = ls_call-uname.
+      IF sy-subrc <> 0.
+        APPEND ls_call TO <ls_cache>-calls.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD add_node.
+
+    ADD 1 TO mv_id.
+    APPEND VALUE ts_node( id      = mv_id
+                          parent  = i_parent
+                          level   = i_level
+                          kind    = i_kind
+                          text    = i_text
+                          include = i_include
+                          line    = i_line
+                          utype   = i_utype
+                          uname   = i_uname
+                          owner   = i_owner
+                          step    = i_step ) TO mt_nodes.
+    rv_id = mv_id.
+
+  ENDMETHOD.
+
+
+  METHOD build.
+
+    CLEAR: mt_nodes, mv_id.
+    mv_mode = i_mode.
+    mv_source = i_source.
+
+    IF i_source = c_src_history.
+      IF has_history( ) = abap_false.
+        RETURN.
+      ENDIF.
+      build_history( ).
+      IF i_mode = c_mode_classes.
+        DELETE mt_nodes WHERE kind <> 'P' AND kind <> 'C'.
+      ENDIF.
+      rt_nodes = mt_nodes.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_unit) = units( mv_root ).
+    IF lt_unit IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    READ TABLE lt_unit INTO DATA(ls_body) WITH KEY utype = 'PROGRAM'.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_root) = add_node( i_parent  = 0
+                              i_level   = 0
+                              i_kind    = 'P'
+                              i_text    = CONV string( mv_root )
+                              i_include = mv_root
+                              i_line    = 1
+                              i_utype   = 'PROGRAM'
+                              i_uname   = CONV string( mv_root )
+                              i_owner   = CONV string( mv_root ) ).
+
+    DATA lt_path TYPE string_table.
+    APPEND unit_key( ls_body ) TO lt_path.
+
+    expand( is_unit  = ls_body
+            i_parent = lv_root
+            i_level  = 1
+            i_left   = i_depth
+            it_path  = lt_path ).
+
+    "in CLASSES mode only the program and the classes are kept; the routine
+    "nodes under them were needed to find the classes, not to be shown
+    IF i_mode = c_mode_classes.
+      DELETE mt_nodes WHERE kind <> 'P' AND kind <> 'C'.
+    ENDIF.
+
+    rt_nodes = mt_nodes.
+
+  ENDMETHOD.
+
+
+  METHOD expand.
+
+    DATA(lt_call) = calls_of( is_unit ).
+
+    IF mv_mode = c_mode_classes OR mv_mode = c_mode_methods.
+      LOOP AT lt_call INTO DATA(ls_call).
+        expand_call( is_call  = ls_call
+                     i_parent = i_parent
+                     i_level  = i_level
+                     i_left   = i_left
+                     it_path  = it_path ).
+      ENDLOOP.
+      RETURN.
+    ENDIF.
+
+    "LOGIC / STATEMENTS: the control structure of this routine, with the
+    "calls sitting inside the branch they are written in
+    DATA(ls_src) = source( is_unit-include ).
+    CHECK ls_src-source IS BOUND.
+
+    DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
+                                                     it_kw     = ls_src-t_keytokens
+                                                     io_scan   = ls_src-scan ).
+
+    TYPES: BEGIN OF lty_open,
+             depth TYPE i,
+             node  TYPE i,
+           END OF lty_open.
+    DATA lt_open TYPE STANDARD TABLE OF lty_open WITH EMPTY KEY.
+
+    LOOP AT lt_outline INTO DATA(ls_line)
+      WHERE line >= is_unit-line AND line <= is_unit-last.
+
+      "the routine header itself is already the parent node
+      IF ls_line-line = is_unit-line.
+        CONTINUE.
+      ENDIF.
+
+      DATA(lv_word) = ls_line-word.
+      IF lv_word IS INITIAL.
+        CONTINUE.
+      ENDIF.
+      IF zcl_smd_code_scheme=>c_decls CS | { lv_word } |.
+        CONTINUE.
+      ENDIF.
+
+      "parent = innermost block still open above this line
+      DELETE lt_open WHERE depth >= ls_line-depth.
+      DATA(lv_parent) = i_parent.
+      DATA(lv_level) = i_level.
+      READ TABLE lt_open INTO DATA(ls_open) INDEX lines( lt_open ).
+      IF sy-subrc = 0.
+        lv_parent = ls_open-node.
+        lv_level = i_level + lines( lt_open ).
+      ENDIF.
+
+      IF ls_line-kind = 'C'.
+        CONTINUE.
+      ENDIF.
+
+      DATA(lv_is_call) = abap_false.
+      READ TABLE lt_call INTO DATA(ls_at_line) WITH KEY line = ls_line-line.
+      IF sy-subrc = 0.
+        lv_is_call = abap_true.
+      ENDIF.
+
+      IF ls_line-kind = 'O' OR ls_line-kind = 'B'.
+        DATA(lv_node) = add_node( i_parent  = lv_parent
+                                  i_level   = lv_level
+                                  i_kind    = 'B'
+                                  i_text    = line_text( is_src = ls_src i_line = ls_line-line )
+                                  i_include = is_unit-include
+                                  i_line    = ls_line-line
+                                  i_utype   = is_unit-utype
+                                  i_uname   = is_unit-uname
+                                  i_owner   = is_unit-owner ).
+        IF ls_line-kind = 'O'.
+          APPEND VALUE lty_open( depth = ls_line-depth + 1 node = lv_node ) TO lt_open.
+        ELSE.
+          APPEND VALUE lty_open( depth = ls_line-depth + 1 node = lv_node ) TO lt_open.
+        ENDIF.
+        IF lv_is_call = abap_true.
+          expand_call( is_call  = ls_at_line
+                       i_parent = lv_node
+                       i_level  = lv_level + 1
+                       i_left   = i_left
+                       it_path  = it_path ).
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_is_call = abap_true.
+        expand_call( is_call  = ls_at_line
+                     i_parent = lv_parent
+                     i_level  = lv_level
+                     i_left   = i_left
+                     it_path  = it_path ).
+        CONTINUE.
+      ENDIF.
+
+      CHECK mv_mode = c_mode_statements.
+      add_node( i_parent  = lv_parent
+                i_level   = lv_level
+                i_kind    = 'S'
+                i_text    = line_text( is_src = ls_src i_line = ls_line-line )
+                i_include = is_unit-include
+                i_line    = ls_line-line
+                i_utype   = is_unit-utype
+                i_uname   = is_unit-uname
+                i_owner   = is_unit-owner ).
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD expand_call.
+
+    DATA(lv_label) = ``.
+    CASE is_call-utype.
+      WHEN 'METHOD'.
+        IF is_call-owner IS NOT INITIAL.
+          lv_label = |{ is_call-owner }=>{ is_call-uname }|.
+        ELSE.
+          lv_label = |{ is_call-uname }|.
+        ENDIF.
+      WHEN 'FORM'.
+        lv_label = |FORM { is_call-uname }|.
+      WHEN 'FUNCTION'.
+        lv_label = |FUNCTION { is_call-uname }|.
+      WHEN OTHERS.
+        lv_label = is_call-uname.
+    ENDCASE.
+
+    DATA(lv_parent) = i_parent.
+    DATA(lv_level) = i_level.
+
+    IF mv_mode = c_mode_classes.
+      "one node per class, and only when the class changes
+      READ TABLE mt_nodes INTO DATA(ls_parent) WITH KEY id = i_parent.
+      IF sy-subrc = 0 AND ls_parent-owner <> is_call-owner
+        AND is_call-owner IS NOT INITIAL.
+        "reuse the class node if this parent already has one
+        READ TABLE mt_nodes INTO DATA(ls_known)
+          WITH KEY parent = i_parent kind = 'C' owner = is_call-owner.
+        IF sy-subrc = 0.
+          lv_parent = ls_known-id.
+        ELSE.
+          lv_parent = add_node( i_parent  = i_parent
+                                i_level   = i_level
+                                i_kind    = 'C'
+                                i_text    = is_call-owner
+                                i_include = is_call-target-include
+                                i_line    = is_call-target-line
+                                i_utype   = is_call-utype
+                                i_uname   = is_call-uname
+                                i_owner   = is_call-owner ).
+        ENDIF.
+        lv_level = i_level + 1.
+      ENDIF.
+    ENDIF.
+
+    DATA lv_target TYPE program.
+    lv_target = is_call-target-include.
+
+    DATA(lv_node) = add_node( i_parent  = lv_parent
+                              i_level   = lv_level
+                              i_kind    = 'U'
+                              i_text    = lv_label
+                              i_include = lv_target
+                              i_line    = is_call-target-line
+                              i_utype   = is_call-utype
+                              i_uname   = is_call-uname
+                              i_owner   = is_call-owner ).
+
+    "unresolved callee: a leaf, labelled with what the source says
+    IF is_call-target-include IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    IF i_left <= 1.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_key) = unit_key( is_call-target ).
+    READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+    IF sy-subrc = 0.
+      "recursion - stop here rather than loop
+      RETURN.
+    ENDIF.
+
+    DATA(lt_path) = it_path.
+    APPEND lv_key TO lt_path.
+
+    expand( is_unit  = is_call-target
+            i_parent = lv_node
+            i_level  = lv_level + 1
+            i_left   = i_left - 1
+            it_path  = lt_path ).
+
+  ENDMETHOD.
+
+
+
+  METHOD has_history.
+    rv_yes = xsdbool( mo_debugger->mt_steps IS NOT INITIAL ).
+  ENDMETHOD.
+
+
+  METHOD frame_label.
+
+    DATA lt_part TYPE string_table.
+
+    CLEAR: ev_label, ev_owner, ev_key.
+
+    CASE is_step-eventtype.
+      WHEN 'METHOD'.
+        SPLIT is_step-program AT '=' INTO TABLE lt_part.
+        IF lines( lt_part ) >= 1 AND lt_part[ 1 ] IS NOT INITIAL.
+          ev_owner = lt_part[ 1 ].
+        ELSE.
+          ev_owner = is_step-program.
+        ENDIF.
+        ev_label = |{ ev_owner }=>{ is_step-eventname }|.
+      WHEN 'FUNCTION'.
+        ev_owner = is_step-program.
+        ev_label = |FUNCTION { is_step-eventname }|.
+      WHEN OTHERS.
+        ev_owner = is_step-program.
+        ev_label = |{ is_step-program }:{ is_step-eventname }|.
+    ENDCASE.
+
+    ev_key = |{ is_step-program }/{ is_step-eventtype }/{ is_step-eventname }|.
+
+  ENDMETHOD.
+
+
+  METHOD build_history.
+
+    TYPES: BEGIN OF lty_frame,
+             level TYPE i,
+             key   TYPE string,
+             owner TYPE string,
+             node  TYPE i,
+           END OF lty_frame.
+
+    DATA: lt_frame TYPE STANDARD TABLE OF lty_frame WITH EMPTY KEY,
+          ls_frame TYPE lty_frame.
+
+    DATA(lv_root) = add_node( i_parent  = 0
+                              i_level   = 0
+                              i_kind    = 'P'
+                              i_text    = CONV string( mv_root )
+                              i_include = mv_root
+                              i_line    = 1
+                              i_utype   = 'PROGRAM'
+                              i_uname   = CONV string( mv_root )
+                              i_owner   = CONV string( mv_root ) ).
+
+    DATA(lv_last_line) = 0.
+    DATA(lv_last_include) = ``.
+
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
+
+      "standard code is stepped straight out of - it would only add frames
+      "that are gone again on the next step
+      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_false.
+        CONTINUE.
+      ENDIF.
+
+      frame_label( EXPORTING is_step  = ls_step
+                   IMPORTING ev_label = DATA(lv_label)
+                             ev_owner = DATA(lv_owner)
+                             ev_key   = DATA(lv_key) ).
+
+      DATA(lv_level) = CONV i( ls_step-stacklevel ).
+      DELETE lt_frame WHERE level > lv_level.
+
+      READ TABLE lt_frame INTO DATA(ls_top) INDEX lines( lt_frame ).
+      DATA(lv_same) = abap_false.
+      IF sy-subrc = 0 AND ls_top-level = lv_level AND ls_top-key = lv_key.
+        lv_same = abap_true.
+      ELSEIF sy-subrc = 0 AND ls_top-level = lv_level.
+        "another routine now occupies this level - the old one has returned
+        DELETE lt_frame INDEX lines( lt_frame ).
+      ENDIF.
+
+      IF lv_same = abap_false.
+        READ TABLE lt_frame INTO DATA(ls_caller) INDEX lines( lt_frame ).
+        DATA(lv_parent) = COND i( WHEN sy-subrc = 0 THEN ls_caller-node ELSE lv_root ).
+        DATA(lv_depth) = lines( lt_frame ) + 1.
+
+        IF mv_mode = c_mode_classes AND lv_owner IS NOT INITIAL.
+          DATA(lv_parent_owner) = COND string( WHEN sy-subrc = 0 THEN ls_caller-owner
+                                               ELSE CONV string( mv_root ) ).
+          IF lv_parent_owner <> lv_owner.
+            READ TABLE mt_nodes INTO DATA(ls_known)
+              WITH KEY parent = lv_parent kind = 'C' owner = lv_owner.
+            IF sy-subrc = 0.
+              lv_parent = ls_known-id.
+            ELSE.
+              lv_parent = add_node( i_parent  = lv_parent
+                                    i_level   = lv_depth
+                                    i_kind    = 'C'
+                                    i_text    = lv_owner
+                                    i_include = ls_step-include
+                                    i_line    = ls_step-line
+                                    i_utype   = CONV string( ls_step-eventtype )
+                                    i_uname   = CONV string( ls_step-eventname )
+                                    i_owner   = lv_owner
+                                    i_step    = ls_step-step ).
+            ENDIF.
+            lv_depth = lv_depth + 1.
+          ENDIF.
+        ENDIF.
+
+        ls_frame-level = lv_level.
+        ls_frame-key   = lv_key.
+        ls_frame-owner = lv_owner.
+        ls_frame-node  = add_node( i_parent  = lv_parent
+                                   i_level   = lv_depth
+                                   i_kind    = 'U'
+                                   i_text    = lv_label
+                                   i_include = ls_step-include
+                                   i_line    = ls_step-line
+                                   i_utype   = CONV string( ls_step-eventtype )
+                                   i_uname   = CONV string( ls_step-eventname )
+                                   i_owner   = lv_owner
+                                   i_step    = ls_step-step ).
+        APPEND ls_frame TO lt_frame.
+        CLEAR: lv_last_line, lv_last_include.
+      ENDIF.
+
+      CHECK mv_mode = c_mode_logic OR mv_mode = c_mode_statements.
+
+      "the executed line itself, once per visit
+      IF lv_last_include = ls_step-include AND lv_last_line = ls_step-line.
+        CONTINUE.
+      ENDIF.
+      lv_last_include = ls_step-include.
+      lv_last_line = ls_step-line.
+
+      READ TABLE lt_frame INTO ls_top INDEX lines( lt_frame ).
+      CHECK sy-subrc = 0.
+
+      DATA(ls_src) = source( ls_step-include ).
+      CHECK ls_src-source IS BOUND.
+
+      DATA(lv_text) = line_text( is_src = ls_src i_line = ls_step-line ).
+      CHECK lv_text IS NOT INITIAL.
+
+      IF mv_mode = c_mode_logic.
+        "only the shape of the run: the branches it went through
+        DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
+                                                         it_kw     = ls_src-t_keytokens
+                                                         io_scan   = ls_src-scan ).
+        READ TABLE lt_outline INTO DATA(ls_out) WITH KEY line = ls_step-line.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+        IF ls_out-kind <> 'O' AND ls_out-kind <> 'B' AND ls_out-kind <> 'S'.
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+
+      READ TABLE mt_nodes INTO DATA(ls_owner_node) WITH KEY id = ls_top-node.
+      CHECK sy-subrc = 0.
+
+      add_node( i_parent  = ls_top-node
+                i_level   = ls_owner_node-level + 1
+                i_kind    = COND char1( WHEN mv_mode = c_mode_logic THEN 'B' ELSE 'S' )
+                i_text    = lv_text
+                i_include = ls_step-include
+                i_line    = ls_step-line
+                i_utype   = CONV string( ls_step-eventtype )
+                i_uname   = CONV string( ls_step-eventname )
+                i_owner   = ls_top-owner
+                i_step    = ls_step-step ).
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD variables.
+
+    DATA(lt_nodes) = build( i_mode = c_mode_methods i_depth = i_depth ).
+    DATA lt_done TYPE string_table.
+
+    LOOP AT lt_nodes INTO DATA(ls_node) WHERE include IS NOT INITIAL.
+      READ TABLE lt_done TRANSPORTING NO FIELDS
+        WITH KEY table_line = ls_node-include.
+      IF sy-subrc = 0.
+        CONTINUE.
+      ENDIF.
+      APPEND CONV string( ls_node-include ) TO lt_done.
+
+      DATA(ls_src) = source( ls_node-include ).
+      LOOP AT ls_src-t_calculated INTO DATA(ls_calc).
+        DATA(lv_name) = to_upper( ls_calc-name ).
+        CHECK lv_name IS NOT INITIAL.
+        CHECK lv_name CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-<>'.
+        READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+        IF sy-subrc <> 0.
+          APPEND lv_name TO rt_name.
+        ENDIF.
+      ENDLOOP.
+    ENDLOOP.
+
+    SORT rt_name.
+
+  ENDMETHOD.
+
+
+ENDCLASS.

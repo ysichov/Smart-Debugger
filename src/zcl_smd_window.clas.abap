@@ -157,10 +157,12 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mo_ai_agent            TYPE REF TO zcl_smd_ai_agent,
           mo_ai_log_viewer       TYPE REF TO zcl_smd_html_viewer,
           mo_hist_search         TYPE REF TO zcl_smd_hist_search,
+          mo_flow_view           TYPE REF TO zcl_smd_flow_view,
           mo_search_container    TYPE REF TO cl_gui_container,
           mo_hits_container      TYPE REF TO cl_gui_container,
           mo_settings            TYPE REF TO zcl_smd_settings,
           m_search_open          TYPE xfeld,
+          m_flow_open            TYPE xfeld,
           mt_ai_pending_actions  TYPE zif_smd_ai_agent_types=>tt_action,
           mo_code_viewer         TYPE REF TO cl_gui_abapedit,
           mt_stack               TYPE TABLE OF zcl_smd_appl=>t_stack,
@@ -194,6 +196,10 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       add_toolbar_buttons,
       "show the history-search strip and the hit list, building them once
       open_search,
+      "show the flow trees in the left panel, building them once. The panel
+      "shares its container with the hit list - only one of the two shows
+      open_flow,
+      close_flow,
       "drop the tree selection and disarm the search watchpoint
       clear_selected_vars,
       hnd_toolbar FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode,
@@ -495,6 +501,59 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD open_flow.
+
+    CHECK m_flow_open IS INITIAL.
+
+    "the left column is the one the hit list uses; the flow trees take it
+    "over while they are open
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_hits_width ).
+    IF mv_hide_variables IS INITIAL.
+      mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_narrow ).
+    ENDIF.
+
+    IF mo_hist_search IS BOUND AND mo_hist_search->mo_hits_alv IS BOUND.
+      mo_hist_search->mo_hits_alv->set_visible( abap_false ).
+    ENDIF.
+
+    IF mo_flow_view IS NOT BOUND.
+      mo_flow_view = NEW zcl_smd_flow_view( io_debugger  = mo_debugger
+                                            io_container = mo_hits_container ).
+    ENDIF.
+
+    mo_flow_view->set_visible( abap_true ).
+    mo_flow_view->refresh( ).
+
+    m_flow_open = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD close_flow.
+
+    CHECK m_flow_open IS NOT INITIAL.
+
+    IF mo_flow_view IS BOUND.
+      mo_flow_view->set_visible( abap_false ).
+    ENDIF.
+    CLEAR m_flow_open.
+
+    IF m_search_open IS NOT INITIAL.
+      "the hit list gets its panel back
+      IF mo_hist_search IS BOUND AND mo_hist_search->mo_hits_alv IS BOUND.
+        mo_hist_search->mo_hits_alv->set_visible( abap_true ).
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
+    IF mv_hide_variables IS INITIAL.
+      mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD open_search.
 
     CHECK m_search_open IS INITIAL.
@@ -540,6 +599,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
        THEN VALUE #( function = 'LIVEDBG' icon = icon_workflow_process text = 'Debug History' ) ) )
      ( butn_type = 3  )
+     ( function = 'FLOW' icon = CONV #( icon_tree ) quickinfo = 'Analyse flow path: call, logic and statement trees of the program, and where a value comes from' text = 'Flow' )
      ( function = 'HISTSRCH' icon = CONV #( icon_search ) quickinfo = 'Search variables history: when was a value / field / table cell written' text = 'Search' )
      ( function = 'HISTHELP' icon = CONV #( icon_information ) quickinfo = 'How to search the variables history' text = '' )
      ( butn_type = 3  )
@@ -1342,18 +1402,29 @@ CLASS zcl_smd_window IMPLEMENTATION.
                                     title       = 'Variables history search'
                                     size        = cl_abap_browser=>large ).
 
+      WHEN 'FLOW'.
+        IF m_flow_open IS INITIAL.
+          open_flow( ).
+        ELSE.
+          close_flow( ).
+        ENDIF.
+        RETURN.
+
       WHEN 'HISTSRCH'.
         "a dynpro (POPUP_GET_VALUES) cannot be opened from this handler - the
         "toolbar events are system events and the script has no screen of its
         "own - so the criteria live in a strip right under the toolbar,
         "built once and then only shown/hidden
         IF m_search_open IS INITIAL.
+          close_flow( ).
           open_search( ).
         ELSE.
           mo_splitter->set_row_height( id = 2 height = 0 ).
           mo_splitter->set_row_height( id = 3 height = c_code_height ).
-          mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
-          mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+          IF m_flow_open IS INITIAL.
+            mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
+            mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+          ENDIF.
           CLEAR m_search_open.
         ENDIF.
         RETURN.
