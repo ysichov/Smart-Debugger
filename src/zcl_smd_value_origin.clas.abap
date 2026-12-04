@@ -1,41 +1,71 @@
 "! Where a value comes from, read off the source.
 "!
 "! Starting from one variable, the analysis walks backwards: the statement
-"! that last assigned it, the variables that statement reads, the statement
-"! that assigned each of those, and so on. When the assigning statement is a
-"! call, the walk continues inside the callee, through its exporting and
-"! returning parameters.
+"! that last assigned it, the values that statement reads, the statement
+"! that produced each of those, and so on. A call is followed into the
+"! callee through its exporting, changing and returning parameters; a
+"! SELECT ends in the tables it reads; an assignment under IF, CASE, COND
+"! or LOOP carries the branch that has to hold for it to run.
 "!
-"! Two things come out of it:
+"! Three things come out of it:
 "!   * the set of statements that contribute to the value - the BSE slice,
 "!     which ZCL_SMD_FLOW_VIEW uses to grey out everything else;
-"!   * a derivation tree, where every node is one assignment and its children
-"!     are the values it was built from. Read bottom-up that tree is the
-"!     formula of the variable.
+"!   * a derivation tree, where every node is one step and its children are
+"!     the values it was built from;
+"!   * the formula: that tree written out as one expression, with the
+"!     branches spelled out and the database reads listed beside it.
 "!
 "! It is a static analysis of the written code, not a replay of a run: it
 "! says what could have produced the value, in the order the source implies.
+"! Ported from the VERTEX value-origin analysis.
 CLASS zcl_smd_value_origin DEFINITION
   PUBLIC
   CREATE PUBLIC.
 
   PUBLIC SECTION.
 
-    " One contributing assignment.
+    " What one node of the derivation stands for. The formula and the tree
+    " read it; the view colours by it.
+    CONSTANTS: c_kind_value  TYPE string VALUE 'V',  " the variable asked about
+               c_kind_calc   TYPE string VALUE 'A',  " an assignment
+               c_kind_select TYPE string VALUE 'Q',  " a SELECT into it
+               c_kind_call   TYPE string VALUE 'K',  " a call that returns it
+               c_kind_cond   TYPE string VALUE 'C',  " a branch that has to hold
+               c_kind_loop   TYPE string VALUE 'L',  " the loop it is read in
+               c_kind_param  TYPE string VALUE 'P',  " actual -> formal
+               c_kind_data   TYPE string VALUE 'D',  " the database rows
+               c_kind_input  TYPE string VALUE 'I',  " a declaration or input
+               c_kind_open   TYPE string VALUE 'X'.  " where the walk stopped
+
+    " One node of the derivation.
     TYPES: BEGIN OF ts_point,
              id      TYPE i,
              parent  TYPE i,
              level   TYPE i,
+             kind    TYPE string,
              var     TYPE string,
              include TYPE program,
              line    TYPE i,
              utype   TYPE string,
              uname   TYPE string,
+             owner   TYPE string,
              text    TYPE string,
+             expr    TYPE string,   " right-hand side, for the formula
+             cond    TYPE string,   " the branch, on a condition node
+             part    TYPE string,   " the component written, on a partial write
              step    TYPE i,        " recorded step, 0 when the walk is static
              note    TYPE string,   " why the walk stopped, when it did
            END OF ts_point,
            tt_point TYPE STANDARD TABLE OF ts_point WITH EMPTY KEY.
+
+    " One database read the value rests on - the "where the values come
+    " from" list beside the formula.
+    TYPES: BEGIN OF ts_source,
+             var   TYPE string,
+             text  TYPE string,
+             owner TYPE string,
+           END OF ts_source,
+           tt_source TYPE STANDARD TABLE OF ts_source WITH EMPTY KEY.
 
     TYPES: BEGIN OF ts_place,
              include TYPE program,
@@ -74,18 +104,60 @@ CLASS zcl_smd_value_origin DEFINITION
                 i_line        TYPE i
       RETURNING VALUE(rv_hit) TYPE abap_bool.
 
-    "! The derivation written out as one expression, innermost first.
+    "! The derivation written out as one expression, nothing simplified.
     METHODS formula
       RETURNING VALUE(rv_text) TYPE string.
 
+    "! The database reads the formula rests on, in the order they were met.
+    METHODS sources
+      RETURNING VALUE(rt_source) TYPE tt_source.
+
   PRIVATE SECTION.
+
+    " One token of the source, as CL_CI_SCAN read it.
+    TYPES: BEGIN OF ts_tok,
+             str  TYPE string,
+             line TYPE i,
+             type TYPE c LENGTH 1,
+           END OF ts_tok,
+           tt_tok TYPE STANDARD TABLE OF ts_tok WITH EMPTY KEY.
+
+    " One ABAP statement: the tokens the walk reads, and the text the tree
+    " shows. LINE is where it starts, LAST where its period is.
+    TYPES: BEGIN OF ts_stmt,
+             idx  TYPE i,
+             line TYPE i,
+             last TYPE i,
+             kw   TYPE string,
+             text TYPE string,
+             toks TYPE tt_tok,
+           END OF ts_stmt,
+           tt_stmt TYPE STANDARD TABLE OF ts_stmt WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ts_stmt_cache,
+             include TYPE program,
+             stmts   TYPE tt_stmt,
+           END OF ts_stmt_cache.
+
+    " A branch a statement sits in: the IF / CASE / LOOP that opens it and,
+    " for CASE and ELSE, the arm it is under.
+    TYPES: BEGIN OF ts_cond,
+             text   TYPE string,
+             branch TYPE string,
+             toks   TYPE tt_tok,
+             line   TYPE i,
+             loop   TYPE abap_bool,
+           END OF ts_cond,
+           tt_cond TYPE STANDARD TABLE OF ts_cond WITH EMPTY KEY.
 
     DATA: mo_model    TYPE REF TO zcl_smd_flow_model,
           mo_debugger TYPE REF TO zcl_smd_debugger_base,
-          mt_point  TYPE tt_point,
-          mt_place  TYPE tt_place,
-          mv_id     TYPE i,
-          mv_var    TYPE string.
+          mt_point    TYPE tt_point,
+          mt_place    TYPE tt_place,
+          mt_source   TYPE tt_source,
+          mt_stmt     TYPE STANDARD TABLE OF ts_stmt_cache WITH EMPTY KEY,
+          mv_id       TYPE i,
+          mv_var      TYPE string.
 
     "! Traces one variable inside one routine, upwards from I_UPTO.
     METHODS trace
@@ -108,13 +180,47 @@ CLASS zcl_smd_value_origin DEFINITION
                 i_left   TYPE i
                 it_path  TYPE string_table.
 
+    "! The branch nodes of one candidate, and the values its conditions read.
+    METHODS add_conds
+      IMPORTING it_cond  TYPE tt_cond
+                is_unit  TYPE zcl_smd_flow_model=>ts_unit
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    "! The tables a SELECT reads and the host variables it is given.
+    METHODS add_select
+      IMPORTING is_stmt  TYPE ts_stmt
+                is_unit  TYPE zcl_smd_flow_model=>ts_unit
+                i_var    TYPE string
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    "! Follows a call: into the callee for the parameter that carries the
+    "! value, and into the actual parameters the call is given.
+    METHODS add_call
+      IMPORTING is_stmt  TYPE ts_stmt
+                is_unit  TYPE zcl_smd_flow_model=>ts_unit
+                i_var    TYPE string
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
     METHODS add_point
       IMPORTING i_parent     TYPE i
                 i_level      TYPE i
+                i_kind       TYPE string
                 i_var        TYPE string
                 is_unit      TYPE zcl_smd_flow_model=>ts_unit
                 i_line       TYPE i
                 i_text       TYPE string
+                i_expr       TYPE string OPTIONAL
+                i_cond       TYPE string OPTIONAL
+                i_part       TYPE string OPTIONAL
                 i_note       TYPE string OPTIONAL
                 i_step       TYPE i OPTIONAL
       RETURNING VALUE(rv_id) TYPE i.
@@ -126,12 +232,79 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING i_var          TYPE string
       RETURNING VALUE(rt_name) TYPE string_table.
 
+    "! True when I_NAME is I_BASE itself or one of its components.
+    METHODS covers
+      IMPORTING i_base        TYPE string
+                i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The statements of an include, scanned once and kept.
+    METHODS stmts
+      IMPORTING i_include      TYPE program
+      RETURNING VALUE(rt_stmt) TYPE tt_stmt.
+
+    "! The token at I_INDEX, upper case; empty past the end.
+    METHODS tok
+      IMPORTING it_tok       TYPE tt_tok
+                i_index      TYPE i
+      RETURNING VALUE(rv_str) TYPE string.
+
+    "! Index of the first I_KW at or after I_FROM, 0 when there is none.
+    METHODS find_tok
+      IMPORTING it_tok          TYPE tt_tok
+                i_kw            TYPE string
+                i_from          TYPE i DEFAULT 1
+      RETURNING VALUE(rv_index) TYPE i.
+
+    "! True when a token reads as a variable rather than a keyword, a
+    "! literal or an operator.
+    METHODS is_name
+      IMPORTING is_tok        TYPE ts_tok
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! Every variable a run of tokens reads, without repetition.
+    METHODS refs_in
+      IMPORTING it_tok         TYPE tt_tok
+                i_from         TYPE i DEFAULT 1
+                i_to           TYPE i DEFAULT 0
+      RETURNING VALUE(rt_name) TYPE string_table.
+
+    "! The tokens of a statement written out as source text.
+    METHODS text_of
+      IMPORTING it_tok        TYPE tt_tok
+                i_from        TYPE i DEFAULT 1
+                i_to          TYPE i DEFAULT 0
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! Reads an assignment: the name written to, the expression written,
+    "! and whether the old value is part of it (X = X + 1, X += 1).
+    METHODS assign_of
+      IMPORTING is_stmt       TYPE ts_stmt
+      EXPORTING ev_name       TYPE string
+                et_expr       TYPE tt_tok
+                ev_compound   TYPE abap_bool
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The branches the statement at I_INDEX sits in, outermost first.
+    METHODS conds_at
+      IMPORTING it_stmt        TYPE tt_stmt
+                i_index        TYPE i
+                is_unit        TYPE zcl_smd_flow_model=>ts_unit
+      RETURNING VALUE(rt_cond) TYPE tt_cond.
+
+    "! The formula of one node, with its children substituted into it.
     METHODS formula_of
       IMPORTING i_id           TYPE i
+                it_seen        TYPE string_table
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The alternatives of one value node, written as { a | b when c }.
+    METHODS branches_of
+      IMPORTING i_id           TYPE i
+                it_seen        TYPE string_table
       RETURNING VALUE(rv_text) TYPE string.
 
 ENDCLASS.
-
 
 
 CLASS zcl_smd_value_origin IMPLEMENTATION.
@@ -153,10 +326,20 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD sources.
+    rt_source = mt_source.
+  ENDMETHOD.
+
+
   METHOD in_slice.
     READ TABLE mt_place TRANSPORTING NO FIELDS
       WITH KEY include = i_include line = i_line.
     rv_hit = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
+
+  METHOD covers.
+    rv_yes = xsdbool( i_name = i_base OR i_name CP |{ i_base }-*| ).
   ENDMETHOD.
 
 
@@ -184,12 +367,17 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     APPEND VALUE ts_point( id      = mv_id
                            parent  = i_parent
                            level   = i_level
+                           kind    = i_kind
                            var     = i_var
                            include = is_unit-include
                            line    = i_line
                            utype   = is_unit-utype
                            uname   = is_unit-uname
+                           owner   = is_unit-owner
                            text    = i_text
+                           expr    = i_expr
+                           cond    = i_cond
+                           part    = i_part
                            step    = i_step
                            note    = i_note ) TO mt_point.
     rv_id = mv_id.
@@ -205,9 +393,940 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD tok.
+    READ TABLE it_tok INTO DATA(ls_tok) INDEX i_index.
+    IF sy-subrc = 0.
+      rv_str = ls_tok-str.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD find_tok.
+
+    DATA(lv_i) = i_from.
+    WHILE lv_i <= lines( it_tok ).
+      IF tok( it_tok = it_tok i_index = lv_i ) = i_kw.
+        rv_index = lv_i.
+        RETURN.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+
+
+  METHOD is_name.
+
+    "only an identifier can be one, and never a literal, an operator or a
+    "functional call's own name - the call is followed separately
+    CHECK is_tok-type = 'I'.
+    DATA(lv_str) = is_tok-str.
+    CHECK lv_str IS NOT INITIAL.
+    CHECK lv_str NS '('.
+    CHECK lv_str NS ')'.
+    CHECK NOT lv_str CO '0123456789.,+-*/ '.
+    CHECK lv_str(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_</@'.
+
+    "the words of the language itself, met in the same expressions
+    CONSTANTS lc_kw TYPE string VALUE
+      ' IF ELSEIF ELSE ENDIF CASE WHEN OTHERS ENDCASE LOOP ENDLOOP DO WHILE ENDDO ENDWHILE' &&
+      ' AT ENDAT CHECK EXIT CONTINUE RETURN MOVE TO INTO FROM WHERE AND OR NOT IS INITIAL' &&
+      ' BOUND ASSIGNED REQUESTED SUPPLIED EQ NE LT GT LE GE CP NP CS NS CA NA CO CN BETWEEN' &&
+      ' IN DATA FIELD-SYMBOL FIELD-SYMBOLS TYPE TYPES REF LIKE VALUE DEFAULT OPTIONAL' &&
+      ' COND SWITCH NEW CORRESPONDING CONV EXACT REDUCE FILTER LINES FOR THEN LET BASE' &&
+      ' OF LINE TABLE SELECT SINGLE DISTINCT UP ROWS ORDER BY GROUP HAVING JOIN INNER' &&
+      ' LEFT RIGHT OUTER ON AS APPEND INSERT MODIFY DELETE UPDATE CLEAR FREE READ WITH' &&
+      ' KEY BINARY SEARCH TRANSPORTING NO FIELDS CALL METHOD FUNCTION PERFORM USING' &&
+      ' CHANGING EXPORTING IMPORTING RECEIVING EXCEPTIONS RAISING ENDMETHOD METHOD FORM' &&
+      ' ENDFORM CONCATENATE SPLIT CONDENSE TRANSLATE WRITE MESSAGE RAISE TRY CATCH' &&
+      ' ENDTRY CLEANUP PARAMETERS SELECT-OPTIONS CONSTANTS STATICS BEGIN END ASSIGN' &&
+      ' CREATE OBJECT SEPARATED ESCAPING ASCENDING DESCENDING ABAP_TRUE ABAP_FALSE' &&
+      ' ABAP_ON ABAP_OFF SPACE NULL '.
+    CHECK lc_kw NS | { lv_str } |.
+
+    rv_yes = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD refs_in.
+
+    DATA(lv_to) = i_to.
+    IF lv_to <= 0 OR lv_to > lines( it_tok ).
+      lv_to = lines( it_tok ).
+    ENDIF.
+
+    DATA(lv_i) = i_from.
+    WHILE lv_i <= lv_to.
+      READ TABLE it_tok INTO DATA(ls_tok) INDEX lv_i.
+      IF sy-subrc = 0 AND is_name( ls_tok ) = abap_true.
+        DATA(lv_name) = ls_tok-str.
+        IF lv_name(1) = '@'.
+          lv_name = lv_name+1.
+        ENDIF.
+        READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+        IF sy-subrc <> 0.
+          APPEND lv_name TO rt_name.
+        ENDIF.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+
+
+  METHOD text_of.
+
+    DATA(lv_to) = i_to.
+    IF lv_to <= 0 OR lv_to > lines( it_tok ).
+      lv_to = lines( it_tok ).
+    ENDIF.
+
+    DATA(lv_i) = i_from.
+    WHILE lv_i <= lv_to.
+      READ TABLE it_tok INTO DATA(ls_tok) INDEX lv_i.
+      IF sy-subrc = 0.
+        IF rv_text IS INITIAL.
+          rv_text = ls_tok-str.
+        ELSE.
+          rv_text = |{ rv_text } { ls_tok-str }|.
+        ENDIF.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+
+
+  METHOD stmts.
+
+    READ TABLE mt_stmt INTO DATA(ls_cache) WITH KEY include = i_include.
+    IF sy-subrc = 0.
+      rt_stmt = ls_cache-stmts.
+      RETURN.
+    ENDIF.
+
+    DATA(ls_src) = mo_model->source( i_include ).
+    IF ls_src-scan IS BOUND.
+
+      DATA(lv_idx) = 0.
+      LOOP AT ls_src-scan->statements INTO DATA(ls_scan).
+        CHECK ls_scan-type <> 'P' AND ls_scan-type <> 'S'.
+        CHECK ls_scan-from > 0 AND ls_scan-to >= ls_scan-from.
+
+        DATA ls_stmt TYPE ts_stmt.
+        CLEAR ls_stmt.
+        DATA(lv_i) = CONV i( ls_scan-from ).
+        WHILE lv_i <= ls_scan-to.
+          READ TABLE ls_src-scan->tokens INTO DATA(ls_tk) INDEX lv_i.
+          IF sy-subrc = 0 AND ls_tk-type <> 'C'.
+            APPEND VALUE ts_tok(
+              str  = COND string( WHEN ls_tk-type = 'I'
+                                  THEN to_upper( CONV string( ls_tk-str ) )
+                                  ELSE CONV string( ls_tk-str ) )
+              line = ls_tk-row
+              type = ls_tk-type ) TO ls_stmt-toks.
+          ENDIF.
+          ADD 1 TO lv_i.
+        ENDWHILE.
+        CHECK ls_stmt-toks IS NOT INITIAL.
+
+        ADD 1 TO lv_idx.
+        ls_stmt-idx  = lv_idx.
+        ls_stmt-line = ls_stmt-toks[ 1 ]-line.
+        ls_stmt-last = ls_stmt-toks[ lines( ls_stmt-toks ) ]-line.
+        ls_stmt-kw   = ls_stmt-toks[ 1 ]-str.
+        ls_stmt-text = |{ text_of( ls_stmt-toks ) }.|.
+        APPEND ls_stmt TO rt_stmt.
+      ENDLOOP.
+    ENDIF.
+
+    APPEND VALUE ts_stmt_cache( include = i_include stmts = rt_stmt ) TO mt_stmt.
+
+  ENDMETHOD.
+
+
+  METHOD assign_of.
+
+    CLEAR: ev_name, et_expr, ev_compound.
+
+    DATA(lt_tok) = is_stmt-toks.
+    DATA(lv_n) = lines( lt_tok ).
+    CHECK lv_n >= 3.
+
+    DATA(lv_from) = 0.
+    DATA(lv_to) = 0.
+
+    IF is_stmt-kw = 'MOVE'.
+      "MOVE a TO b - the written name comes last
+      DATA(lv_at) = find_tok( it_tok = lt_tok i_kw = 'TO' ).
+      CHECK lv_at > 2 AND lv_at < lv_n.
+      ev_name = tok( it_tok = lt_tok i_index = lv_at + 1 ).
+      lv_from = 2.
+      lv_to   = lv_at - 1.
+    ELSE.
+      DATA(lv_op) = tok( it_tok = lt_tok i_index = 2 ).
+      CHECK lv_op = '=' OR lv_op = '+=' OR lv_op = '-=' OR lv_op = '*='
+         OR lv_op = '/=' OR lv_op = '&&='.
+      ev_name = tok( it_tok = lt_tok i_index = 1 ).
+      IF lv_op <> '='.
+        ev_compound = abap_true.
+      ENDIF.
+      lv_from = 3.
+      lv_to   = lv_n.
+    ENDIF.
+
+    "an inline declaration writes the name inside the parentheses
+    IF ev_name CS '('.
+      SPLIT ev_name AT '(' INTO DATA(lv_head) DATA(lv_inner).
+      REPLACE ALL OCCURRENCES OF ')' IN lv_inner WITH ``.
+      IF lv_head = 'DATA' OR lv_head = 'FINAL' OR lv_head = 'FIELD-SYMBOL'.
+        ev_name = lv_inner.
+      ELSE.
+        "a functional call, not an assignment target
+        CLEAR ev_name.
+      ENDIF.
+    ENDIF.
+    CHECK ev_name IS NOT INITIAL.
+
+    "the trailing period is not part of the expression
+    IF lv_to >= lv_from
+      AND tok( it_tok = lt_tok i_index = lv_to ) = '.'.
+      SUBTRACT 1 FROM lv_to.
+    ENDIF.
+    CHECK lv_to >= lv_from.
+
+    DATA(lv_i) = lv_from.
+    WHILE lv_i <= lv_to.
+      READ TABLE lt_tok INTO DATA(ls_tok) INDEX lv_i.
+      IF sy-subrc = 0.
+        APPEND ls_tok TO et_expr.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    "X = X + 1 keeps the value it had
+    DATA(lt_read) = refs_in( et_expr ).
+    READ TABLE lt_read TRANSPORTING NO FIELDS WITH KEY table_line = ev_name.
+    IF sy-subrc = 0.
+      ev_compound = abap_true.
+    ENDIF.
+
+    rv_yes = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD conds_at.
+
+    TYPES: BEGIN OF lty_open,
+             kw     TYPE string,
+             text   TYPE string,
+             branch TYPE string,
+             toks   TYPE tt_tok,
+             btoks  TYPE tt_tok,
+             line   TYPE i,
+             loop   TYPE abap_bool,
+           END OF lty_open.
+    DATA lt_open TYPE STANDARD TABLE OF lty_open WITH EMPTY KEY.
+
+    LOOP AT it_stmt INTO DATA(ls_stmt)
+      WHERE idx < i_index
+        AND line >= is_unit-line
+        AND line <= is_unit-last.
+
+      CASE ls_stmt-kw.
+        WHEN 'IF' OR 'CASE' OR 'LOOP' OR 'DO' OR 'WHILE' OR 'TRY' OR 'AT'.
+          APPEND VALUE lty_open(
+            kw   = ls_stmt-kw
+            text = ls_stmt-text
+            toks = ls_stmt-toks
+            line = ls_stmt-line
+            loop = xsdbool( ls_stmt-kw = 'LOOP' OR ls_stmt-kw = 'DO'
+                         OR ls_stmt-kw = 'WHILE' ) ) TO lt_open.
+
+        WHEN 'ELSEIF' OR 'ELSE' OR 'WHEN' OR 'CATCH'.
+          IF lines( lt_open ) > 0.
+            READ TABLE lt_open ASSIGNING FIELD-SYMBOL(<ls_open>)
+              INDEX lines( lt_open ).
+            <ls_open>-branch = ls_stmt-text.
+            <ls_open>-btoks  = ls_stmt-toks.
+          ENDIF.
+
+        WHEN 'ENDIF' OR 'ENDCASE' OR 'ENDLOOP' OR 'ENDDO' OR 'ENDWHILE'
+          OR 'ENDTRY' OR 'ENDAT'.
+          IF lines( lt_open ) > 0.
+            DELETE lt_open INDEX lines( lt_open ).
+          ENDIF.
+      ENDCASE.
+
+    ENDLOOP.
+
+    LOOP AT lt_open INTO DATA(ls_open).
+      "TRY carries no condition of its own - only its CATCH arms do
+      CHECK ls_open-kw <> 'TRY' OR ls_open-branch IS NOT INITIAL.
+      APPEND VALUE ts_cond(
+        text   = ls_open-text
+        branch = ls_open-branch
+        toks   = COND tt_tok( WHEN ls_open-btoks IS NOT INITIAL
+                              THEN ls_open-btoks ELSE ls_open-toks )
+        line   = ls_open-line
+        loop   = ls_open-loop ) TO rt_cond.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD add_conds.
+
+    LOOP AT it_cond INTO DATA(ls_cond).
+
+      DATA(lv_text) = ls_cond-text.
+      IF ls_cond-branch IS NOT INITIAL.
+        lv_text = |{ lv_text } / { ls_cond-branch }|.
+      ENDIF.
+
+      DATA(lv_node) = add_point(
+        i_parent = i_parent
+        i_level  = i_level
+        i_kind   = COND string( WHEN ls_cond-loop = abap_true
+                                THEN c_kind_loop ELSE c_kind_cond )
+        i_var    = ``
+        is_unit  = is_unit
+        i_line   = ls_cond-line
+        i_text   = lv_text
+        i_cond   = lv_text
+        i_note   = COND string( WHEN ls_cond-loop = abap_true
+                     THEN `possible iteration - order and count are not evaluated` ) ).
+
+      CHECK i_left > 1.
+
+      "what the condition itself reads
+      DATA(lt_read) = refs_in( it_tok = ls_cond-toks i_from = 2 ).
+      LOOP AT lt_read INTO DATA(lv_read).
+        trace( i_var    = lv_read
+               is_unit  = is_unit
+               i_upto   = ls_cond-line - 1
+               i_parent = lv_node
+               i_level  = i_level + 1
+               i_left   = i_left - 1
+               it_path  = it_path ).
+      ENDLOOP.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD add_select.
+
+    DATA(lt_tok) = is_stmt-toks.
+
+    "the tables it reads
+    DATA lt_table TYPE string_table.
+    DATA(lv_i) = 1.
+    WHILE lv_i < lines( lt_tok ).
+      DATA(lv_kw) = tok( it_tok = lt_tok i_index = lv_i ).
+      IF lv_kw = 'FROM' OR lv_kw = 'JOIN'.
+        DATA(lv_tab) = tok( it_tok = lt_tok i_index = lv_i + 1 ).
+        IF lv_tab IS NOT INITIAL.
+          READ TABLE lt_table TRANSPORTING NO FIELDS WITH KEY table_line = lv_tab.
+          IF sy-subrc <> 0.
+            APPEND lv_tab TO lt_table.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    DATA(lv_tables) = concat_lines_of( table = lt_table sep = `, ` ).
+
+    add_point( i_parent = i_parent
+               i_level  = i_level
+               i_kind   = c_kind_data
+               i_var    = i_var
+               is_unit  = is_unit
+               i_line   = is_stmt-line
+               i_text   = |Database rows: { lv_tables }|
+               i_note   = `contents and sy-subrc need a run to be known` ).
+
+    APPEND VALUE ts_source( var   = i_var
+                            text  = is_stmt-text
+                            owner = COND string( WHEN is_unit-owner IS NOT INITIAL
+                                                 THEN is_unit-owner
+                                                 ELSE CONV string( is_unit-include ) )
+                          ) TO mt_source.
+
+    CHECK i_left > 1.
+
+    "the host variables it is given - everything the WHERE rests on
+    DATA(lv_into) = find_tok( it_tok = lt_tok i_kw = 'INTO' ).
+    LOOP AT lt_tok INTO DATA(ls_tok).
+      DATA(lv_at) = sy-tabix.
+      "only an escaped host variable is certainly a value of the program -
+      "a bare name after WHERE is a column of the table
+      DATA(lv_read) = ls_tok-str.
+      IF lv_read = '@'.
+        lv_read = tok( it_tok = lt_tok i_index = lv_at + 1 ).
+      ELSEIF lv_read CS '@'.
+        REPLACE ALL OCCURRENCES OF '@' IN lv_read WITH ``.
+      ELSE.
+        CONTINUE.
+      ENDIF.
+      "the target of the INTO is the value itself, not an input
+      CHECK lv_into = 0 OR lv_at < lv_into OR lv_at > lv_into + 2.
+      CHECK lv_read IS NOT INITIAL.
+      CHECK lv_read(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_<'.
+      CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
+      trace( i_var    = lv_read
+             is_unit  = is_unit
+             i_upto   = is_stmt-line - 1
+             i_parent = i_parent
+             i_level  = i_level
+             i_left   = i_left - 1
+             it_path  = it_path ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD add_call.
+
+    DATA(lt_call) = mo_model->calls_of( is_unit ).
+    DATA(lt_tok) = is_stmt-toks.
+
+    LOOP AT lt_call INTO DATA(ls_call) WHERE line = is_stmt-line.
+
+      DATA(lv_label) = COND string(
+        WHEN ls_call-owner IS NOT INITIAL
+        THEN |{ ls_call-owner }=>{ ls_call-uname }|
+        ELSE ls_call-uname ).
+
+      DATA(lv_node) = add_point( i_parent = i_parent
+                                 i_level  = i_level
+                                 i_kind   = c_kind_call
+                                 i_var    = i_var
+                                 is_unit  = is_unit
+                                 i_line   = is_stmt-line
+                                 i_text   = lv_label ).
+
+      IF ls_call-target-include IS INITIAL.
+        add_point( i_parent = lv_node
+                   i_level  = i_level + 1
+                   i_kind   = c_kind_open
+                   i_var    = i_var
+                   is_unit  = is_unit
+                   i_line   = 0
+                   i_text   = lv_label
+                   i_note   = `the callee is not in this program - the walk stops here` ).
+        CONTINUE.
+      ENDIF.
+
+      CHECK i_left > 1.
+
+      "the value leaves the callee through an exporting, changing or
+      "returning parameter - continue inside it
+      DATA(ls_callee) = mo_model->source( ls_call-target-include ).
+      LOOP AT ls_callee-t_params INTO DATA(ls_param)
+        WHERE name = ls_call-target-uname AND type = 'E'.
+        trace( i_var    = ls_param-param
+               is_unit  = ls_call-target
+               i_upto   = ls_call-target-last
+               i_parent = lv_node
+               i_level  = i_level + 1
+               i_left   = i_left - 1
+               it_path  = it_path ).
+      ENDLOOP.
+
+      "and it rests on what the call was given
+      DATA(lv_mode) = ``.
+      DATA(lv_i) = 1.
+      WHILE lv_i <= lines( lt_tok ).
+        DATA(lv_word) = tok( it_tok = lt_tok i_index = lv_i ).
+        CASE lv_word.
+          WHEN 'EXPORTING' OR 'USING' OR 'CHANGING'.
+            lv_mode = lv_word.
+          WHEN 'IMPORTING' OR 'RECEIVING' OR 'EXCEPTIONS'.
+            lv_mode = ``.
+        ENDCASE.
+        IF lv_mode IS NOT INITIAL
+          AND tok( it_tok = lt_tok i_index = lv_i + 1 ) = '='.
+          DATA(lv_formal) = lv_word.
+          DATA(lv_actual) = tok( it_tok = lt_tok i_index = lv_i + 2 ).
+          READ TABLE lt_tok INTO DATA(ls_actual) INDEX lv_i + 2.
+          IF sy-subrc = 0 AND is_name( ls_actual ) = abap_true.
+            DATA(lv_arg) = add_point(
+              i_parent = lv_node
+              i_level  = i_level + 1
+              i_kind   = c_kind_param
+              i_var    = lv_formal
+              is_unit  = is_unit
+              i_line   = is_stmt-line
+              i_text   = |{ lv_formal } = { lv_actual }| ).
+            trace( i_var    = lv_actual
+                   is_unit  = is_unit
+                   i_upto   = is_stmt-line - 1
+                   i_parent = lv_arg
+                   i_level  = i_level + 2
+                   i_left   = i_left - 1
+                   it_path  = it_path ).
+          ENDIF.
+          ADD 2 TO lv_i.
+        ENDIF.
+        ADD 1 TO lv_i.
+      ENDWHILE.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD trace.
+
+    DATA(lv_guard) = |{ is_unit-include }/{ is_unit-uname }/{ i_var }/{ i_upto }|.
+    READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
+    IF sy-subrc = 0.
+      RETURN.
+    ENDIF.
+    DATA(lt_path) = it_path.
+    APPEND lv_guard TO lt_path.
+
+    DATA(lt_name) = names_of( i_var ).
+    IF lt_name IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_stmt) = stmts( is_unit-include ).
+
+    DATA(lv_to) = i_upto.
+    IF lv_to > is_unit-last OR lv_to = 0.
+      lv_to = is_unit-last.
+    ENDIF.
+
+    "the value itself; every way it could have been produced hangs under it
+    DATA(lv_root) = add_point( i_parent = i_parent
+                               i_level  = i_level
+                               i_kind   = c_kind_value
+                               i_var    = i_var
+                               is_unit  = is_unit
+                               i_line   = 0
+                               i_text   = i_var ).
+
+    IF lt_stmt IS INITIAL.
+      add_point( i_parent = lv_root
+                 i_level  = i_level + 1
+                 i_kind   = c_kind_open
+                 i_var    = i_var
+                 is_unit  = is_unit
+                 i_line   = 0
+                 i_text   = i_var
+                 i_note   = |the source of { is_unit-include } could not be scanned| ).
+      RETURN.
+    ENDIF.
+
+    TYPES: BEGIN OF lty_cand,
+             stmt     TYPE ts_stmt,
+             kind     TYPE string,
+             part     TYPE string,
+             expr     TYPE tt_tok,
+             compound TYPE abap_bool,
+             clear    TYPE abap_bool,
+             conds    TYPE tt_cond,
+           END OF lty_cand.
+    DATA lt_cand TYPE STANDARD TABLE OF lty_cand WITH EMPTY KEY.
+
+    LOOP AT lt_stmt INTO DATA(ls_stmt)
+      WHERE line >= is_unit-line AND line <= lv_to.
+
+      DATA ls_cand TYPE lty_cand.
+      CLEAR ls_cand.
+      ls_cand-stmt = ls_stmt.
+      DATA(lv_hit) = abap_false.
+      DATA(lv_part_only) = abap_false.
+
+      "an assignment, whole or to one of its components
+      assign_of( EXPORTING is_stmt     = ls_stmt
+                 IMPORTING ev_name     = DATA(lv_written)
+                           et_expr     = DATA(lt_expr)
+                           ev_compound = DATA(lv_compound)
+                 RECEIVING rv_yes      = DATA(lv_written_here) ).
+      IF lv_written_here = abap_true.
+        IF covers( i_base = lv_written i_name = i_var ) = abap_true.
+          ls_cand-kind     = c_kind_calc.
+          ls_cand-expr     = lt_expr.
+          ls_cand-compound = lv_compound.
+          lv_hit = abap_true.
+        ELSEIF lv_written CP |{ i_var }-*|.
+          "a write to one component leaves the rest as it was: it is kept
+          "beside the definitions before it, not in their place
+          ls_cand-kind      = c_kind_calc.
+          ls_cand-expr      = lt_expr.
+          ls_cand-compound  = lv_compound.
+          ls_cand-part      = substring( val = lv_written off = strlen( i_var ) ).
+          lv_hit      = abap_true.
+          lv_part_only = abap_true.
+        ENDIF.
+      ENDIF.
+
+      "CLEAR / FREE put the initial value there
+      IF lv_hit = abap_false AND ( ls_stmt-kw = 'CLEAR' OR ls_stmt-kw = 'FREE' ).
+        IF covers( i_base = tok( it_tok = ls_stmt-toks i_index = 2 )
+                   i_name = i_var ) = abap_true.
+          ls_cand-kind  = c_kind_calc.
+          ls_cand-clear = abap_true.
+          lv_hit = abap_true.
+        ENDIF.
+      ENDIF.
+
+      "a SELECT that reads into it
+      IF lv_hit = abap_false AND ls_stmt-kw = 'SELECT'.
+        DATA(lv_into) = find_tok( it_tok = ls_stmt-toks i_kw = 'INTO' ).
+        IF lv_into > 0.
+          DATA(lv_at) = lv_into + 1.
+          WHILE tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'TABLE'
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'CORRESPONDING'
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'FIELDS'
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'OF'.
+            ADD 1 TO lv_at.
+          ENDWHILE.
+          DATA(lv_target) = tok( it_tok = ls_stmt-toks i_index = lv_at ).
+          REPLACE ALL OCCURRENCES OF '@' IN lv_target WITH ``.
+          IF lv_target CS '('.
+            SPLIT lv_target AT '(' INTO DATA(lv_head) DATA(lv_inner).
+            REPLACE ALL OCCURRENCES OF ')' IN lv_inner WITH ``.
+            IF lv_head = 'DATA' OR lv_head = 'FINAL'.
+              lv_target = lv_inner.
+            ENDIF.
+          ENDIF.
+          IF covers( i_base = lv_target i_name = i_var ) = abap_true.
+            ls_cand-kind = c_kind_select.
+            lv_hit = abap_true.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+
+      "a call that hands it back
+      IF lv_hit = abap_false.
+        DATA(lv_out) = 0.
+        LOOP AT ls_stmt-toks INTO DATA(ls_tok).
+          DATA(lv_ix) = sy-tabix.
+          IF ls_tok-str = 'IMPORTING' OR ls_tok-str = 'CHANGING'
+            OR ls_tok-str = 'RECEIVING'.
+            lv_out = lv_ix.
+          ELSEIF lv_out > 0 AND is_name( ls_tok ) = abap_true
+            AND covers( i_base = ls_tok-str i_name = i_var ) = abap_true.
+            ls_cand-kind = c_kind_call.
+            lv_hit = abap_true.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+      ENDIF.
+
+      CHECK lv_hit = abap_true.
+
+      ls_cand-conds = conds_at( it_stmt = lt_stmt
+                                i_index = ls_stmt-idx
+                                is_unit = is_unit ).
+
+      "a definition that always runs replaces everything before it
+      IF ls_cand-conds IS INITIAL AND lv_part_only = abap_false.
+        CLEAR lt_cand.
+      ENDIF.
+      APPEND ls_cand TO lt_cand.
+
+    ENDLOOP.
+
+    IF lt_cand IS INITIAL.
+
+      "not assigned here: a parameter, a loop row, a declaration, or
+      "something the scan does not read as an assignment. Said plainly
+      "instead of guessed at.
+      DATA(ls_src) = mo_model->source( is_unit-include ).
+      READ TABLE ls_src-t_params INTO DATA(ls_par)
+        WITH KEY name = is_unit-uname param = i_var.
+      IF sy-subrc = 0.
+        add_point( i_parent = lv_root
+                   i_level  = i_level + 1
+                   i_kind   = c_kind_param
+                   i_var    = i_var
+                   is_unit  = is_unit
+                   i_line   = 0
+                   i_text   = i_var
+                   i_note   = |{ i_var } is a parameter of { is_unit-uname }| ).
+        RETURN.
+      ENDIF.
+
+      LOOP AT lt_stmt INTO DATA(ls_loop)
+        WHERE kw = 'LOOP' AND line >= is_unit-line AND line <= lv_to.
+        DATA(lv_in) = find_tok( it_tok = ls_loop-toks i_kw = 'INTO' ).
+        CHECK lv_in > 0.
+        DATA(lv_row) = tok( it_tok = ls_loop-toks i_index = lv_in + 1 ).
+        IF lv_row = 'DATA' OR lv_row CP 'DATA(*)' OR lv_row CP 'FIELD-SYMBOL(*)'.
+          IF lv_row CS '('.
+            SPLIT lv_row AT '(' INTO DATA(lv_h) DATA(lv_name).
+            REPLACE ALL OCCURRENCES OF ')' IN lv_name WITH ``.
+            lv_row = lv_name.
+          ELSE.
+            lv_row = tok( it_tok = ls_loop-toks i_index = lv_in + 2 ).
+          ENDIF.
+        ENDIF.
+        CHECK covers( i_base = lv_row i_name = i_var ) = abap_true.
+        DATA(lv_lnode) = add_point( i_parent = lv_root
+                                    i_level  = i_level + 1
+                                    i_kind   = c_kind_loop
+                                    i_var    = i_var
+                                    is_unit  = is_unit
+                                    i_line   = ls_loop-line
+                                    i_text   = ls_loop-text
+                                    i_note   = `one row of the table read here` ).
+        IF i_left > 1.
+          DATA(lv_att) = find_tok( it_tok = ls_loop-toks i_kw = 'AT' ).
+          DATA(lt_tabname) = refs_in( it_tok = ls_loop-toks
+                                      i_from = lv_att + 1
+                                      i_to   = lv_in - 1 ).
+          LOOP AT lt_tabname INTO DATA(lv_tabname).
+            trace( i_var    = lv_tabname
+                   is_unit  = is_unit
+                   i_upto   = ls_loop-line - 1
+                   i_parent = lv_lnode
+                   i_level  = i_level + 2
+                   i_left   = i_left - 1
+                   it_path  = lt_path ).
+          ENDLOOP.
+        ENDIF.
+        RETURN.
+      ENDLOOP.
+
+      LOOP AT lt_stmt INTO DATA(ls_decl)
+        WHERE ( kw = 'DATA' OR kw = 'STATICS' OR kw = 'CONSTANTS'
+             OR kw = 'PARAMETERS' OR kw = 'SELECT-OPTIONS' OR kw = 'TYPES' )
+          AND line >= is_unit-line AND line <= lv_to.
+        CHECK covers( i_base = tok( it_tok = ls_decl-toks i_index = 2 )
+                      i_name = i_var ) = abap_true.
+        add_point( i_parent = lv_root
+                   i_level  = i_level + 1
+                   i_kind   = c_kind_input
+                   i_var    = i_var
+                   is_unit  = is_unit
+                   i_line   = ls_decl-line
+                   i_text   = ls_decl-text
+                   i_note   = `its initial or entered value` ).
+        RETURN.
+      ENDLOOP.
+
+      add_point( i_parent = lv_root
+                 i_level  = i_level + 1
+                 i_kind   = c_kind_open
+                 i_var    = i_var
+                 is_unit  = is_unit
+                 i_line   = 0
+                 i_text   = i_var
+                 i_note   = |not assigned in { is_unit-uname }| ).
+      RETURN.
+
+    ENDIF.
+
+    LOOP AT lt_cand INTO ls_cand.
+
+      DATA(lv_node) = add_point(
+        i_parent = lv_root
+        i_level  = i_level + 1
+        i_kind   = ls_cand-kind
+        i_var    = i_var
+        is_unit  = is_unit
+        i_line   = ls_cand-stmt-line
+        i_text   = ls_cand-stmt-text
+        i_expr   = text_of( ls_cand-expr )
+        i_part   = ls_cand-part ).
+
+      add_conds( it_cond  = ls_cand-conds
+                 is_unit  = is_unit
+                 i_parent = lv_node
+                 i_level  = i_level + 2
+                 i_left   = i_left
+                 it_path  = lt_path ).
+
+      IF ls_cand-clear = abap_true.
+        add_point( i_parent = lv_node
+                   i_level  = i_level + 2
+                   i_kind   = c_kind_input
+                   i_var    = i_var
+                   is_unit  = is_unit
+                   i_line   = 0
+                   i_text   = `initial value`
+                   i_expr   = `initial value` ).
+        CONTINUE.
+      ENDIF.
+
+      CHECK i_left > 1.
+
+      CASE ls_cand-kind.
+
+        WHEN c_kind_select.
+          add_select( is_stmt  = ls_cand-stmt
+                      is_unit  = is_unit
+                      i_var    = i_var
+                      i_parent = lv_node
+                      i_level  = i_level + 2
+                      i_left   = i_left
+                      it_path  = lt_path ).
+
+        WHEN c_kind_call.
+          add_call( is_stmt  = ls_cand-stmt
+                    is_unit  = is_unit
+                    i_var    = i_var
+                    i_parent = lv_node
+                    i_level  = i_level + 2
+                    i_left   = i_left
+                    it_path  = lt_path ).
+
+        WHEN OTHERS.
+          "everything the expression reads
+          DATA(lt_input) = refs_in( ls_cand-expr ).
+          LOOP AT lt_input INTO DATA(lv_read).
+            CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
+            CHECK covers( i_base = lv_read i_name = i_var ) = abap_false.
+            trace( i_var    = lv_read
+                   is_unit  = is_unit
+                   i_upto   = ls_cand-stmt-line - 1
+                   i_parent = lv_node
+                   i_level  = i_level + 2
+                   i_left   = i_left - 1
+                   it_path  = lt_path ).
+          ENDLOOP.
+
+          "a functional call on the same line hands a value over as well
+          IF ls_cand-stmt-text CS '(' .
+            add_call( is_stmt  = ls_cand-stmt
+                      is_unit  = is_unit
+                      i_var    = i_var
+                      i_parent = lv_node
+                      i_level  = i_level + 2
+                      i_left   = i_left
+                      it_path  = lt_path ).
+          ENDIF.
+
+      ENDCASE.
+
+      "X = X + 1 keeps what X was before this line
+      IF ls_cand-compound = abap_true.
+        trace( i_var    = i_var
+               is_unit  = is_unit
+               i_upto   = ls_cand-stmt-line - 1
+               i_parent = lv_node
+               i_level  = i_level + 2
+               i_left   = i_left - 1
+               it_path  = lt_path ).
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD trace_history.
+
+    DATA(lv_guard) = |{ i_var }/{ i_upto }|.
+    READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
+    IF sy-subrc = 0.
+      RETURN.
+    ENDIF.
+    DATA(lt_path) = it_path.
+    APPEND lv_guard TO lt_path.
+
+    DATA(lt_name) = names_of( i_var ).
+    IF lt_name IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    "the last recorded change of that variable at or before I_UPTO. The
+    "step reported is the one the history search reports as well, so both
+    "features point at the same place in the recording.
+    DATA(lv_step) = 0.
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
+      WHERE step <= i_upto.
+      DATA(lv_name) = to_upper( condense( CONV string( ls_hist-name ) ) ).
+      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+      IF sy-subrc <> 0.
+        DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
+        READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_full.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+      IF ls_hist-step > lv_step.
+        lv_step = ls_hist-step.
+      ENDIF.
+    ENDLOOP.
+
+    DATA ls_unit TYPE zcl_smd_flow_model=>ts_unit.
+
+    IF lv_step = 0.
+      add_point( i_parent = i_parent
+                 i_level  = i_level
+                 i_kind   = c_kind_open
+                 i_var    = i_var
+                 is_unit  = ls_unit
+                 i_line   = 0
+                 i_text   = i_var
+                 i_note   = 'no recorded change up to this point' ).
+      RETURN.
+    ENDIF.
+
+    READ TABLE mo_debugger->mt_steps INTO DATA(ls_step) WITH KEY step = lv_step.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    ls_unit-include = ls_step-include.
+    ls_unit-utype   = ls_step-eventtype.
+    ls_unit-uname   = ls_step-eventname.
+
+    DATA(ls_src) = mo_model->source( ls_step-include ).
+    DATA(lv_text) = ``.
+    IF ls_src-source IS BOUND.
+      FIELD-SYMBOLS <lv_line> TYPE any.
+      READ TABLE ls_src-source->lines ASSIGNING <lv_line> INDEX ls_step-line.
+      IF sy-subrc = 0.
+        lv_text = condense( CONV string( <lv_line> ) ).
+      ENDIF.
+    ENDIF.
+
+    DATA(lv_node) = add_point( i_parent = i_parent
+                               i_level  = i_level
+                               i_kind   = c_kind_calc
+                               i_var    = i_var
+                               is_unit  = ls_unit
+                               i_line   = ls_step-line
+                               i_text   = lv_text
+                               i_step   = lv_step ).
+
+    IF i_left <= 1.
+      RETURN.
+    ENDIF.
+
+    "what that statement reads, as the source parser saw it
+    LOOP AT ls_src-t_composed INTO DATA(ls_comp) WHERE line = ls_step-line.
+      DATA(lv_read) = to_upper( condense( ls_comp-name ) ).
+      CHECK lv_read IS NOT INITIAL.
+      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_read.
+      IF sy-subrc = 0.
+        CONTINUE.
+      ENDIF.
+      trace_history( i_var    = lv_read
+                     i_upto   = lv_step - 1
+                     i_parent = lv_node
+                     i_level  = i_level + 1
+                     i_left   = i_left - 1
+                     it_path  = lt_path ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
   METHOD analyse.
 
-    CLEAR: mt_point, mt_place, mv_id.
+    CLEAR: mt_point, mt_place, mt_source, mv_id.
     mv_var = to_upper( condense( i_var ) ).
     CHECK mv_var IS NOT INITIAL.
 
@@ -257,246 +1376,121 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD trace.
+  METHOD branches_of.
 
-    DATA(lv_guard) = |{ is_unit-include }/{ is_unit-uname }/{ i_var }/{ i_upto }|.
-    READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
-    IF sy-subrc = 0.
-      RETURN.
-    ENDIF.
-    DATA(lt_path) = it_path.
-    APPEND lv_guard TO lt_path.
+    DATA lt_branch TYPE string_table.
 
-    DATA(ls_src) = mo_model->source( is_unit-include ).
-    IF ls_src-source IS NOT BOUND.
-      RETURN.
-    ENDIF.
+    LOOP AT mt_point INTO DATA(ls_cand) WHERE parent = i_id.
 
-    DATA(lt_name) = names_of( i_var ).
-    IF lt_name IS INITIAL.
-      RETURN.
-    ENDIF.
-
-    DATA(lv_to) = i_upto.
-    IF lv_to > is_unit-last OR lv_to = 0.
-      lv_to = is_unit-last.
-    ENDIF.
-
-    "the last assignment of this variable at or before LV_TO
-    DATA(lv_at) = 0.
-    LOOP AT ls_src-t_calculated INTO DATA(ls_calc)
-      WHERE line >= is_unit-line AND line <= lv_to.
-      DATA(lv_calc) = to_upper( condense( ls_calc-name ) ).
-      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_calc.
-      IF sy-subrc = 0 AND ls_calc-line > lv_at.
-        lv_at = ls_calc-line.
-      ENDIF.
-    ENDLOOP.
-
-    IF lv_at = 0.
-      "not assigned here: a parameter, a global, or something the parser
-      "does not see as an assignment. Said plainly instead of guessed at.
-      add_point( i_parent = i_parent
-                 i_level  = i_level
-                 i_var    = i_var
-                 is_unit  = is_unit
-                 i_line   = 0
-                 i_text   = i_var
-                 i_note   = |not assigned in { is_unit-uname }| ).
-      RETURN.
-    ENDIF.
-
-    DATA(lv_text) = ``.
-    FIELD-SYMBOLS <lv_line> TYPE any.
-    READ TABLE ls_src-source->lines ASSIGNING <lv_line> INDEX lv_at.
-    IF sy-subrc = 0.
-      lv_text = condense( CONV string( <lv_line> ) ).
-    ENDIF.
-
-    DATA(lv_node) = add_point( i_parent = i_parent
-                               i_level  = i_level
-                               i_var    = i_var
-                               is_unit  = is_unit
-                               i_line   = lv_at
-                               i_text   = lv_text ).
-
-    IF i_left <= 1.
-      RETURN.
-    ENDIF.
-
-    "the statement on that line - is it a call?
-    READ TABLE ls_src-t_keytokens INTO DATA(ls_kw) WITH KEY line = lv_at.
-    IF sy-subrc = 0 AND ls_kw-to_evname IS NOT INITIAL.
-
-      DATA(ls_caller_unit) = is_unit.
-      DATA(lt_call) = mo_model->calls_of( ls_caller_unit ).
-      READ TABLE lt_call INTO DATA(ls_call) WITH KEY line = lv_at.
-      IF sy-subrc = 0 AND ls_call-target-include IS NOT INITIAL.
-
-        "the value left the callee through an exporting or returning
-        "parameter - continue there
-        DATA(ls_callee_src) = mo_model->source( ls_call-target-include ).
-        LOOP AT ls_callee_src-t_params INTO DATA(ls_param)
-          WHERE name = ls_call-target-uname AND type = 'E'.
-          trace( i_var    = ls_param-param
-                 is_unit  = ls_call-target
-                 i_upto   = ls_call-target-last
-                 i_parent = lv_node
-                 i_level  = i_level + 1
-                 i_left   = i_left - 1
-                 it_path  = lt_path ).
-        ENDLOOP.
-      ENDIF.
-    ENDIF.
-
-    "every variable read on that line
-    LOOP AT ls_src-t_composed INTO DATA(ls_comp) WHERE line = lv_at.
-      DATA(lv_read) = to_upper( condense( ls_comp-name ) ).
-      CHECK lv_read IS NOT INITIAL.
-      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_read.
-      IF sy-subrc = 0.
-        CONTINUE. "the variable itself
-      ENDIF.
-      trace( i_var    = lv_read
-             is_unit  = is_unit
-             i_upto   = lv_at - 1
-             i_parent = lv_node
-             i_level  = i_level + 1
-             i_left   = i_left - 1
-             it_path  = lt_path ).
-    ENDLOOP.
-
-  ENDMETHOD.
-
-
-
-  METHOD trace_history.
-
-    DATA(lv_guard) = |{ i_var }/{ i_upto }|.
-    READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
-    IF sy-subrc = 0.
-      RETURN.
-    ENDIF.
-    DATA(lt_path) = it_path.
-    APPEND lv_guard TO lt_path.
-
-    DATA(lt_name) = names_of( i_var ).
-    IF lt_name IS INITIAL.
-      RETURN.
-    ENDIF.
-
-    "the last recorded change of that variable at or before I_UPTO. The
-    "step reported is the one the history search reports as well, so both
-    "features point at the same place in the recording.
-    DATA(lv_step) = 0.
-    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
-      WHERE step <= i_upto.
-      DATA(lv_name) = to_upper( condense( CONV string( ls_hist-name ) ) ).
-      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
-      IF sy-subrc <> 0.
-        DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
-        READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_full.
-        IF sy-subrc <> 0.
-          CONTINUE.
+      "the branch nodes under a candidate say when it runs
+      DATA lt_when TYPE string_table.
+      CLEAR lt_when.
+      LOOP AT mt_point INTO DATA(ls_cond)
+        WHERE parent = ls_cand-id
+          AND ( kind = c_kind_cond OR kind = c_kind_loop ).
+        DATA(lv_when) = ls_cond-cond.
+        "the keyword that opens the branch is not part of the condition
+        DATA(lv_space) = find( val = lv_when sub = ` ` ).
+        IF lv_space > 0.
+          lv_when = substring( val = lv_when off = lv_space + 1 ).
         ENDIF.
+        REPLACE ALL OCCURRENCES OF `.` IN lv_when WITH ``.
+        CHECK lv_when IS NOT INITIAL.
+        APPEND condense( lv_when ) TO lt_when.
+      ENDLOOP.
+
+      DATA(lv_text) = formula_of( i_id = ls_cand-id it_seen = it_seen ).
+      IF ls_cand-part IS NOT INITIAL.
+        lv_text = |{ lv_text } (component { ls_cand-part })|.
       ENDIF.
-      IF ls_hist-step > lv_step.
-        lv_step = ls_hist-step.
+      IF lt_when IS NOT INITIAL.
+        lv_text = |{ lv_text } when { concat_lines_of( table = lt_when sep = ` AND ` ) }|.
+      ELSE.
+        lv_text = |{ lv_text } otherwise|.
       ENDIF.
+      APPEND lv_text TO lt_branch.
+
     ENDLOOP.
 
-    DATA ls_unit TYPE zcl_smd_flow_model=>ts_unit.
-
-    IF lv_step = 0.
-      add_point( i_parent = i_parent
-                 i_level  = i_level
-                 i_var    = i_var
-                 is_unit  = ls_unit
-                 i_line   = 0
-                 i_text   = i_var
-                 i_note   = 'no recorded change up to this point' ).
+    IF lt_branch IS INITIAL.
+      READ TABLE mt_point INTO DATA(ls_self) WITH KEY id = i_id.
+      rv_text = ls_self-var.
       RETURN.
     ENDIF.
 
-    READ TABLE mo_debugger->mt_steps INTO DATA(ls_step) WITH KEY step = lv_step.
-    IF sy-subrc <> 0.
+    IF lines( lt_branch ) = 1.
+      "one way in, no need to write out that it always holds
+      rv_text = lt_branch[ 1 ].
+      REPLACE FIRST OCCURRENCE OF REGEX ` otherwise$` IN rv_text WITH ``.
       RETURN.
     ENDIF.
 
-    ls_unit-include = ls_step-include.
-    ls_unit-utype   = ls_step-eventtype.
-    ls_unit-uname   = ls_step-eventname.
-
-    DATA(ls_src) = mo_model->source( ls_step-include ).
-    DATA(lv_text) = ``.
-    IF ls_src-source IS BOUND.
-      FIELD-SYMBOLS <lv_line> TYPE any.
-      READ TABLE ls_src-source->lines ASSIGNING <lv_line> INDEX ls_step-line.
-      IF sy-subrc = 0.
-        lv_text = condense( CONV string( <lv_line> ) ).
-      ENDIF.
-    ENDIF.
-
-    DATA(lv_node) = add_point( i_parent = i_parent
-                               i_level  = i_level
-                               i_var    = i_var
-                               is_unit  = ls_unit
-                               i_line   = ls_step-line
-                               i_text   = lv_text
-                               i_step   = lv_step ).
-
-    IF i_left <= 1.
-      RETURN.
-    ENDIF.
-
-    "what that statement reads, as the source parser saw it
-    LOOP AT ls_src-t_composed INTO DATA(ls_comp) WHERE line = ls_step-line.
-      DATA(lv_read) = to_upper( condense( ls_comp-name ) ).
-      CHECK lv_read IS NOT INITIAL.
-      READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_read.
-      IF sy-subrc = 0.
-        CONTINUE.
-      ENDIF.
-      trace_history( i_var    = lv_read
-                     i_upto   = lv_step - 1
-                     i_parent = lv_node
-                     i_level  = i_level + 1
-                     i_left   = i_left - 1
-                     it_path  = lt_path ).
-    ENDLOOP.
+    rv_text = |\{ { concat_lines_of( table = lt_branch sep = ` | ` ) } \}|.
 
   ENDMETHOD.
 
 
   METHOD formula_of.
 
+    DATA(lv_key) = |{ i_id }|.
+    READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+    IF sy-subrc = 0.
+      RETURN.
+    ENDIF.
+    DATA(lt_seen) = it_seen.
+    APPEND lv_key TO lt_seen.
+
     READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
 
-    DATA lt_child TYPE string_table.
-    LOOP AT mt_point INTO DATA(ls_child) WHERE parent = i_id.
-      APPEND formula_of( ls_child-id ) TO lt_child.
-    ENDLOOP.
+    CASE ls_point-kind.
 
-    IF ls_point-line = 0.
-      rv_text = ls_point-var.
-      RETURN.
-    ENDIF.
+      WHEN c_kind_value.
+        rv_text = branches_of( i_id = i_id it_seen = lt_seen ).
+        RETURN.
 
-    rv_text = |{ ls_point-var } = { ls_point-text }|.
-    IF lt_child IS NOT INITIAL.
-      DATA(lv_inner) = ``.
-      LOOP AT lt_child INTO DATA(lv_child).
-        IF lv_inner IS INITIAL.
-          lv_inner = lv_child.
-        ELSE.
-          lv_inner = |{ lv_inner }, { lv_child }|.
+      WHEN c_kind_select OR c_kind_data OR c_kind_open OR c_kind_param.
+        "a value that comes from outside the code is named, not written out
+        rv_text = ls_point-var.
+        RETURN.
+
+      WHEN c_kind_input.
+        rv_text = COND string( WHEN ls_point-expr IS NOT INITIAL
+                               THEN ls_point-expr ELSE ls_point-var ).
+        RETURN.
+
+      WHEN c_kind_call.
+        "what the callee handed back, when the walk reached it
+        LOOP AT mt_point INTO DATA(ls_ret)
+          WHERE parent = i_id AND kind = c_kind_value.
+          rv_text = formula_of( i_id = ls_ret-id it_seen = lt_seen ).
+          IF rv_text IS NOT INITIAL AND rv_text <> ls_ret-var.
+            RETURN.
+          ENDIF.
+        ENDLOOP.
+        IF rv_text IS INITIAL.
+          rv_text = ls_point-text.
         ENDIF.
-      ENDLOOP.
-      rv_text = |{ rv_text } [ { lv_inner } ]|.
-    ENDIF.
+        RETURN.
+
+    ENDCASE.
+
+    "an assignment: its own expression, with every value it reads written
+    "into it
+    rv_text = COND string( WHEN ls_point-expr IS NOT INITIAL
+                           THEN ls_point-expr ELSE ls_point-text ).
+
+    LOOP AT mt_point INTO DATA(ls_child)
+      WHERE parent = i_id AND kind = c_kind_value.
+      DATA(lv_sub) = formula_of( i_id = ls_child-id it_seen = lt_seen ).
+      CHECK lv_sub IS NOT INITIAL AND lv_sub <> ls_child-var.
+      rv_text = | { rv_text } |.
+      REPLACE ALL OCCURRENCES OF | { ls_child-var } | IN rv_text
+        WITH | ( { lv_sub } ) |.
+      rv_text = condense( rv_text ).
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -507,7 +1501,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
-    rv_text = formula_of( ls_root-id ).
+
+    DATA lt_seen TYPE string_table.
+    rv_text = |{ ls_root-var } = { formula_of( i_id = ls_root-id it_seen = lt_seen ) }|.
 
   ENDMETHOD.
 

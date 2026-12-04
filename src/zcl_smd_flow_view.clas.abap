@@ -350,13 +350,30 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       IF ls_node-line > 0.
         lv_label = |{ lv_label } <span class="ln">{ ls_node-line }</span>|.
       ENDIF.
+      DATA(lv_pick) = ``.
       IF ls_node-kind = 'U' AND ls_node-include IS INITIAL.
-        lv_label = |{ lv_label } <span class="ext">not in this program</span>|.
+        "an interface call several Z classes answer: the tree cannot know
+        "which one runs, so the choice is offered right here
+        DATA(lt_impl) = COND string_table(
+          WHEN ls_node-owner IS NOT INITIAL
+          THEN mo_model->implementors( ls_node-owner ) ).
+        IF lines( lt_impl ) > 1.
+          LOOP AT lt_impl INTO DATA(lv_impl).
+            DATA(lv_ix) = sy-tabix.
+            lv_pick = |{ lv_pick } <a class="pick" |
+                   && |href="sapevent:SMDFIMPL_{ ls_node-id }_{ lv_ix }">|
+                   && |{ escape( lv_impl ) }</a>|.
+          ENDLOOP.
+          lv_pick = | <span class="ext">which class?</span>{ lv_pick }|.
+        ELSE.
+          lv_label = |{ lv_label } <span class="ext">not in this program</span>|.
+        ENDIF.
       ENDIF.
 
       rv_html = rv_html
         && |<div class="row" style="margin-left:{ lv_indent }px">|
         && |<a class="{ lv_class }" href="sapevent:SMDFNODE_{ ls_node-id }">{ lv_label }</a>|
+        && lv_pick
         && |</div>|.
 
     ENDLOOP.
@@ -388,19 +405,49 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     LOOP AT lt_point INTO DATA(ls_point).
       DATA(lv_indent) = ls_point-level * 14.
-      DATA(lv_label) = |<b>{ escape( ls_point-var ) }</b>|.
+
+      DATA(lv_kcls) = SWITCH string( ls_point-kind
+        WHEN zcl_smd_value_origin=>c_kind_value  THEN 'k-val'
+        WHEN zcl_smd_value_origin=>c_kind_select THEN 'k-sql'
+        WHEN zcl_smd_value_origin=>c_kind_data   THEN 'k-db'
+        WHEN zcl_smd_value_origin=>c_kind_call   THEN 'k-call'
+        WHEN zcl_smd_value_origin=>c_kind_cond   THEN 'k-cond'
+        WHEN zcl_smd_value_origin=>c_kind_loop   THEN 'k-cond'
+        WHEN zcl_smd_value_origin=>c_kind_param  THEN 'k-par'
+        WHEN zcl_smd_value_origin=>c_kind_input  THEN 'k-in'
+        WHEN zcl_smd_value_origin=>c_kind_open   THEN 'k-open'
+        ELSE 'k-calc' ).
+
+      DATA(lv_label) = ``.
+      IF ls_point-kind = zcl_smd_value_origin=>c_kind_cond
+        OR ls_point-kind = zcl_smd_value_origin=>c_kind_loop.
+        lv_label = |<i>{ escape( ls_point-text ) }</i>|.
+      ELSEIF ls_point-var IS NOT INITIAL.
+        lv_label = |<b>{ escape( ls_point-var ) }</b>|.
+        IF ls_point-part IS NOT INITIAL.
+          lv_label = |{ lv_label }<span class="ln">{ escape( ls_point-part ) }</span>|.
+        ENDIF.
+      ELSE.
+        lv_label = escape( ls_point-text ).
+      ENDIF.
+
       IF ls_point-line > 0.
-        lv_label = |{ lv_label } = { escape( ls_point-text ) }|
-                && | <span class="ln">{ ls_point-uname }:{ ls_point-line }</span>|.
+        IF ls_point-kind <> zcl_smd_value_origin=>c_kind_cond
+          AND ls_point-kind <> zcl_smd_value_origin=>c_kind_loop
+          AND ls_point-var IS NOT INITIAL.
+          lv_label = |{ lv_label } = { escape( ls_point-text ) }|.
+        ENDIF.
+        lv_label = |{ lv_label } <span class="ln">{ ls_point-uname }:{ ls_point-line }</span>|.
         IF ls_point-step > 0.
           lv_label = |{ lv_label } <span class="ln">step { ls_point-step }</span>|.
         ENDIF.
-      ELSE.
+      ENDIF.
+      IF ls_point-note IS NOT INITIAL.
         lv_label = |{ lv_label } <span class="ext">{ escape( ls_point-note ) }</span>|.
       ENDIF.
       rv_html = rv_html
         && |<div class="row" style="margin-left:{ lv_indent }px">|
-        && |<a class="stmt" href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|
+        && |<a class="{ lv_kcls }" href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|
         && |</div>|.
     ENDLOOP.
 
@@ -421,8 +468,22 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    rv_html = |<div class="formula">{ escape( lv_formula ) }</div>|
-           && points_html( ).
+    rv_html = |<p class="note">Expression - the derivation written out, |
+           && |nothing simplified</p>|
+           && |<div class="formula">{ escape( lv_formula ) }</div>|.
+
+    DATA(lt_source) = mo_origin->sources( ).
+    IF lt_source IS NOT INITIAL.
+      rv_html = rv_html && |<p class="note">Where the values come from</p>|.
+      LOOP AT lt_source INTO DATA(ls_source).
+        rv_html = rv_html
+          && |<div class="row"><b>{ escape( ls_source-var ) }</b> |
+          && |<span class="k-sql">&#8592; { escape( ls_source-text ) }</span> |
+          && |<span class="ln">{ escape( ls_source-owner ) }</span></div>|.
+      ENDLOOP.
+    ENDIF.
+
+    rv_html = rv_html && points_html( ).
 
   ENDMETHOD.
 
@@ -456,6 +517,17 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |.stmt\{color:#444\}|
       && |.ln\{color:#999\}|
       && |.ext\{color:#b00\}|
+      && |.k-val\{color:#000;font-weight:bold\}|
+      && |.k-calc\{color:#444\}|
+      && |.k-sql\{color:#1a7f37\}|
+      && |.k-db\{color:#8a5a00\}|
+      && |.k-call\{color:#2f6fb5\}|
+      && |.k-cond\{color:#7a4fb5\}|
+      && |.k-par\{color:#2f6fb5\}|
+      && |.k-in\{color:#666\}|
+      && |.k-open\{color:#b00\}|
+      && |.pick\{display:inline-block;margin-left:4px;padding:0 4px;border:1px solid #bbb;|
+      && |border-radius:3px;color:#1a7f37;background:#f4f4f4\}|
       && |.note\{color:#666\}|
       && |.formula\{border:1px solid #bbb;background:#fbfbf0;padding:4px;margin:4px 0;|
       && |white-space:normal\}|
@@ -579,6 +651,20 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF lv_action CP 'SMDFDEPTH_*'.
       mv_depth = CONV i( lv_action+10 ).
       refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFIMPL_*'.
+      SPLIT lv_action+9 AT '_' INTO DATA(lv_node) DATA(lv_pos).
+      READ TABLE mt_nodes INTO DATA(ls_pick) WITH KEY id = CONV i( lv_node ).
+      IF sy-subrc = 0.
+        DATA(lt_cand) = mo_model->implementors( ls_pick-owner ).
+        READ TABLE lt_cand INTO DATA(lv_cls) INDEX CONV i( lv_pos ).
+        IF sy-subrc = 0.
+          mo_model->set_impl( i_intf = ls_pick-owner i_class = lv_cls ).
+          refresh( ).
+        ENDIF.
+      ENDIF.
       RETURN.
     ENDIF.
 

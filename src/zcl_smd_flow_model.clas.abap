@@ -125,7 +125,26 @@ CLASS zcl_smd_flow_model DEFINITION
                 i_method          TYPE string
       RETURNING VALUE(rv_include) TYPE program.
 
+    "! Z classes that implement an interface, in name order. Empty when
+    "! I_INTF is not an interface or nothing custom implements it.
+    METHODS implementors
+      IMPORTING i_intf          TYPE string
+      RETURNING VALUE(rt_class) TYPE string_table.
+
+    "! Picks the class an interface call runs into, for the trees that
+    "! follow it. Only needed when several Z classes implement the
+    "! interface - with exactly one, that one is taken on its own.
+    METHODS set_impl
+      IMPORTING i_intf  TYPE string
+                i_class TYPE string.
+
   PRIVATE SECTION.
+
+    TYPES: BEGIN OF ts_impl,
+             intf   TYPE string,
+             class  TYPE string,
+             chosen TYPE abap_bool,
+           END OF ts_impl.
 
     TYPES: BEGIN OF ts_cache,
              include TYPE program,
@@ -138,6 +157,7 @@ CLASS zcl_smd_flow_model DEFINITION
                c_btick TYPE c LENGTH 1 VALUE '`'.
 
     DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
+          mt_impl     TYPE STANDARD TABLE OF ts_impl WITH EMPTY KEY,
           mt_cache    TYPE STANDARD TABLE OF ts_cache WITH EMPTY KEY,
           mt_nodes    TYPE tt_node,
           mv_id       TYPE i,
@@ -156,6 +176,12 @@ CLASS zcl_smd_flow_model DEFINITION
                 i_owner      TYPE string OPTIONAL
                 i_step       TYPE i OPTIONAL
       RETURNING VALUE(rv_id) TYPE i.
+
+    "! The class an interface call is followed into: the one chosen with
+    "! SET_IMPL, or the single Z implementation. Empty otherwise.
+    METHODS impl_of
+      IMPORTING i_intf          TYPE string
+      RETURNING VALUE(rv_class) TYPE string.
 
     "! Builds the tree out of the recording instead of the source.
     METHODS build_history.
@@ -784,8 +810,22 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
             DATA(lv_class) = ls_call-owner.
             IF lv_class IS NOT INITIAL
               AND mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
+              DATA(lv_mname) = ls_call-uname.
+              "an interface has no body - follow the call into the class
+              "that implements it, and ask for the method under its
+              "interface name
+              DATA(lv_impl) = impl_of( lv_class ).
+              IF lv_impl IS NOT INITIAL.
+                lv_mname = |{ lv_class }~{ ls_call-uname }|.
+                lv_class = lv_impl.
+              ENDIF.
               DATA(lv_minc) = method_include( i_class  = lv_class
-                                              i_method = ls_call-uname ).
+                                              i_method = lv_mname ).
+              IF lv_minc IS INITIAL AND lv_impl IS NOT INITIAL.
+                "an alias, or the interface method named plainly
+                lv_minc = method_include( i_class  = lv_class
+                                          i_method = ls_call-uname ).
+              ENDIF.
               IF lv_minc IS NOT INITIAL.
                 lt_unit = units( lv_minc ).
                 "one method per include - the first routine in it is the one
@@ -798,6 +838,10 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                   "to come from the call site
                   ls_target-owner = lv_class.
                   ls_call-target = ls_target.
+                  IF lv_impl IS NOT INITIAL.
+                    "the tree names the class that runs, not the interface
+                    ls_call-owner = lv_class.
+                  ENDIF.
                 ENDIF.
               ENDIF.
               "a class without an own constructor is not a call at all -
@@ -856,6 +900,75 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         APPEND ls_call TO <ls_cache>-calls.
       ENDIF.
     ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD implementors.
+
+    DATA lt_impl TYPE STANDARD TABLE OF seoclsname WITH EMPTY KEY.
+    DATA lv_intf TYPE seoclsname.
+
+    READ TABLE mt_impl TRANSPORTING NO FIELDS WITH KEY intf = i_intf.
+    IF sy-subrc = 0.
+      "already asked - an interface with no Z implementation is held as
+      "one row with an empty class, so the select runs once per name
+      LOOP AT mt_impl INTO DATA(ls_known)
+        WHERE intf = i_intf AND class IS NOT INITIAL.
+        APPEND ls_known-class TO rt_class.
+      ENDLOOP.
+      RETURN.
+    ENDIF.
+
+    lv_intf = to_upper( i_intf ).
+    SELECT clsname FROM seometarel
+      INTO TABLE lt_impl
+      WHERE refclsname = @lv_intf
+        AND version    = 1
+        AND reltype    = 1
+      ORDER BY clsname.
+
+    LOOP AT lt_impl INTO DATA(lv_class).
+      IF mo_debugger->is_z_or_custom_code( CONV #( lv_class ) ) = abap_true.
+        APPEND CONV string( lv_class ) TO rt_class.
+      ENDIF.
+    ENDLOOP.
+
+    IF rt_class IS INITIAL.
+      APPEND VALUE ts_impl( intf = i_intf ) TO mt_impl.
+      RETURN.
+    ENDIF.
+    LOOP AT rt_class INTO DATA(lv_name).
+      APPEND VALUE ts_impl( intf = i_intf class = lv_name ) TO mt_impl.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD set_impl.
+
+    LOOP AT mt_impl ASSIGNING FIELD-SYMBOL(<ls_impl>) WHERE intf = i_intf.
+      <ls_impl>-chosen = xsdbool( <ls_impl>-class = i_class ).
+    ENDLOOP.
+    "the calls of every routine were resolved with the old choice
+    CLEAR mt_cache.
+
+  ENDMETHOD.
+
+
+  METHOD impl_of.
+
+    READ TABLE mt_impl INTO DATA(ls_impl)
+      WITH KEY intf = i_intf chosen = abap_true.
+    IF sy-subrc = 0.
+      rv_class = ls_impl-class.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_class) = implementors( i_intf ).
+    IF lines( lt_class ) = 1.
+      rv_class = lt_class[ 1 ].
+    ENDIF.
 
   ENDMETHOD.
 
