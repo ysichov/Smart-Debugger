@@ -185,14 +185,15 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
 
         DATA ls_stmt TYPE ts_stmt.
         CLEAR ls_stmt.
-        DATA(lv_i) = CONV i( ls_scan-from ).
+        DATA lv_i TYPE i.
+        lv_i = ls_scan-from.
         WHILE lv_i <= ls_scan-to.
           READ TABLE ls_src-scan->tokens INTO DATA(ls_tk) INDEX lv_i.
           IF sy-subrc = 0 AND ls_tk-type <> 'C'.
             APPEND VALUE ts_tok(
               str  = COND string( WHEN ls_tk-type = 'I'
-                                  THEN to_upper( CONV string( ls_tk-str ) )
-                                  ELSE CONV string( ls_tk-str ) )
+                                  THEN to_upper( ls_tk-str )
+                                  ELSE ls_tk-str )
               line = ls_tk-row
               type = ls_tk-type ) TO ls_stmt-toks.
           ENDIF.

@@ -1629,7 +1629,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         SPLIT lv_rout AT '->' INTO lv_rout DATA(lv_rest).
         CLEAR lv_rest.
       ENDIF.
-      lv_group = |{ lv_low }|{ lv_rout }|.
+      lv_group = |{ lv_low }\|{ lv_rout }|.
     ENDIF.
 
     DATA(lv_key) = COND string( WHEN ls_at-node-outside = abap_true
