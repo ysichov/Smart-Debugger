@@ -396,6 +396,9 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
     ENDIF.
     CHECK lv_end >= 1.
 
+    "the token places that are not reads: what the statement writes, and the
+    "formal names of a call - in m( iv_x = lv_y ) the statement reads LV_Y,
+    "while IV_X is a name of the routine being called
     DATA lt_write TYPE int4_table.
 
     "--- what a call binds to its parameters. The mode is kept for the
@@ -430,6 +433,7 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
         IF lv_act(1) = '@'.
           lv_act = substring( val = lv_act off = 1 ).
         ENDIF.
+        APPEND lv_i TO lt_write.
         APPEND VALUE ts_bind( formal = lv_str
                               actual = lv_act
                               mode   = COND string( WHEN lv_mode IS NOT INITIAL

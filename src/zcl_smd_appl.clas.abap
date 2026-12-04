@@ -10,6 +10,10 @@ CLASS zcl_smd_appl DEFINITION PUBLIC CREATE PUBLIC.
              program(40)   TYPE c,
              eventtype(30) TYPE c,
              eventname(61) TYPE c,
+             "which run of that routine the value belongs to - the same routine
+             "called twice at the same stack level is two activations, and its
+             "locals must not share a history
+             activation    TYPE i,
              first         TYPE xfeld,
              is_appear     TYPE xfeld,
              del           TYPE xfeld,
@@ -105,6 +109,7 @@ CLASS zcl_smd_appl DEFINITION PUBLIC CREATE PUBLIC.
            BEGIN OF t_step_counter,
              step       TYPE i,
              stacklevel TYPE tpda_stack_level,
+             activation TYPE i,
              line       TYPE tpda_sc_line,
              eventtype  TYPE string,
              eventname  TYPE string,

@@ -56,6 +56,11 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
 
     DATA mt_origins TYPE HASHED TABLE OF t_origin WITH UNIQUE KEY program.
 
+    TYPES: BEGIN OF t_activation,
+             level TYPE i,
+             act   TYPE i,
+           END OF t_activation.
+
     DATA: mt_obj            TYPE TABLE OF t_obj,
           mt_compo          TYPE TABLE OF scompo,
           mt_locals         TYPE tpda_scr_locals_it,
@@ -74,6 +79,11 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           is_step           TYPE xfeld,
           ms_stack_prev     TYPE   zcl_smd_appl=>t_stack,
           ms_stack          TYPE   zcl_smd_appl=>t_stack,
+          "activation of the current frame, and the activation each stack level
+          "is running - see NOTE_ACTIVATION
+          m_activation      TYPE i,
+          m_act_now         TYPE i,
+          mt_activation     TYPE SORTED TABLE OF t_activation WITH UNIQUE KEY level,
           is_history        TYPE xfeld,
           m_hist_step       TYPE i,
           m_step_delta      TYPE i,
@@ -174,6 +184,8 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       disarm_live_search.
 
   PRIVATE SECTION.
+
+    METHODS note_activation.
 
     METHODS: collect_hist_leaves IMPORTING ir_data   TYPE REF TO data
                                            i_path    TYPE string
@@ -1227,6 +1239,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         READ TABLE mo_window->mt_stack INDEX 1 ASSIGNING FIELD-SYMBOL(<stack>).
         <stack>-step = m_step.
         ms_stack = <stack>.
+        note_activation( ).
 
         CALL METHOD cl_tpda_script_bp_services=>get_all_bps RECEIVING p_bps_it = mo_window->mt_breaks.
 
@@ -1250,6 +1263,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
                   APPEND INITIAL LINE TO mt_steps ASSIGNING FIELD-SYMBOL(<step>).
                   MOVE-CORRESPONDING ms_stack TO <step>.
+                  <step>-activation = m_act_now.
                   <step>-line = key-line.
                   <step>-time = sy-uzeit.
                   <step>-step = m_step.
@@ -1261,6 +1275,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
           APPEND INITIAL LINE TO mt_steps ASSIGNING <step>.
           MOVE-CORRESPONDING ms_stack TO <step>.
+          <step>-activation = m_act_now.
           <step>-time = sy-uzeit.
           <step>-step = m_step.
           CLEAR is_step.
@@ -2368,9 +2383,17 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       APPEND INITIAL LINE TO mt_state ASSIGNING <state>.
       <state>-stack = ms_stack-stacklevel.
       <state>-step  = m_step - m_step_delta.
-      <state>-program   = mo_window->m_prg-program.
-      <state>-eventtype = mo_window->m_prg-eventtype.
-      <state>-eventname = mo_window->m_prg-eventname.
+      "the frame the variable belongs to, from the stack - the same source the
+      "READ TABLE above looks it up by, and the same one MT_STEPS is filled
+      "from. Taken from M_PRG, the window's current program, it did not match
+      "either: inside a method the row was never found again, so a new one was
+      "appended at every step, and MT_STEPS and MT_VARS_HIST disagreed about
+      "the routine a recorded value came from.
+      <state>-program   = ms_stack-program.
+      <state>-eventtype = ms_stack-eventtype.
+      <state>-eventname = ms_stack-eventname.
+      "the run of that routine - see NOTE_ACTIVATION
+      <state>-activation = m_act_now.
       <state>-name = full_name.
 
       IF i_name IS NOT INITIAL.
@@ -2435,6 +2458,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
            WITH KEY stack = <state>-stack
                     name = i_fullname
                     program = <state>-program
+                    activation = <state>-activation
                     eventtype = <state>-eventtype
                     eventname = <state>-eventname
                     INTO DATA(hist).
@@ -2482,11 +2506,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         "the view table only needs the latest full value per variable (it is used
         "for change detection above) - drop superseded entries to save memory
         IF <state>-leaf NE 'GLOBAL' AND <state>-leaf NE 'CLASS'.
-          DELETE mt_vars_hist_view WHERE name      = <state>-name
-                                     AND stack     = <state>-stack
-                                     AND program   = <state>-program
-                                     AND eventtype = <state>-eventtype
-                                     AND eventname = <state>-eventname.
+          DELETE mt_vars_hist_view WHERE name       = <state>-name
+                                     AND stack      = <state>-stack
+                                     AND program    = <state>-program
+                                     AND activation = <state>-activation
+                                     AND eventtype  = <state>-eventtype
+                                     AND eventname  = <state>-eventname.
         ELSE.
           DELETE mt_vars_hist_view WHERE name    = <state>-name
                                      AND program = <state>-program.
@@ -2562,10 +2587,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF is_a-leaf = 'GLOBAL' OR is_a-leaf = 'CLASS'.
       RETURN.
     ENDIF.
-    IF is_a-stack     <> is_b-stack
-    OR is_a-eventtype <> is_b-eventtype
-    OR is_a-eventname <> is_b-eventname.
-      CLEAR r_same.
+    IF is_a-stack      <> is_b-stack
+    OR is_a-activation <> is_b-activation
+    OR is_a-eventtype  <> is_b-eventtype
+    OR is_a-eventname  <> is_b-eventname.
+      CLEAR r_same. "another run of the routine = another local
     ENDIF.
 
   ENDMETHOD.
@@ -3115,7 +3141,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF ls_hist-leaf = 'GLOBAL' OR ls_hist-leaf = 'CLASS' OR ls_hist-name(3) = '{O:'.
         lv_varkey = |{ ls_hist-name }/{ ls_hist-program }|.
       ELSE.
-        lv_varkey = |{ ls_hist-name }/{ ls_hist-program }/{ ls_hist-stack }/{ ls_hist-eventtype }/{ ls_hist-eventname }|.
+        lv_varkey = |{ ls_hist-name }/{ ls_hist-program }/{ ls_hist-stack }/{ ls_hist-activation }/{ ls_hist-eventtype }/{ ls_hist-eventname }|.
       ENDIF.
 
       LOOP AT lt_leaves INTO DATA(ls_leaf).
@@ -3492,6 +3518,47 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                          i_cl_leaf     = i_cl_leaf
                          i_instance     = i_instance ).
 
+  ENDMETHOD.
+
+  METHOD note_activation.
+    "A local belongs to one run of its routine. The stack level alone does not
+    "say which run: the same routine called twice in a row at the same level
+    "has the same program, eventtype, eventname and stacklevel, and the locals
+    "of the two calls would become one variable with one shared history.
+    "So every entry into a routine gets a number of its own, and the level it
+    "runs at remembers it.
+    "Going deeper is a call, and so is another routine appearing at the same
+    "level. Coming back is not: the caller's activation goes on, and the number
+    "kept for its level is the one it was entered with.
+    READ TABLE mt_activation ASSIGNING FIELD-SYMBOL(<act>)
+         WITH TABLE KEY level = ms_stack-stacklevel.
+    IF sy-subrc <> 0.
+      INSERT VALUE #( level = ms_stack-stacklevel ) INTO TABLE mt_activation
+             ASSIGNING <act>.
+    ENDIF.
+
+    DATA(lv_new) = abap_false.
+    IF <act>-act = 0.
+      lv_new = abap_true.
+    ELSEIF ms_stack-stacklevel > ms_stack_prev-stacklevel.
+      lv_new = abap_true.
+    ELSEIF ms_stack-stacklevel = ms_stack_prev-stacklevel
+       AND ( ms_stack-program   <> ms_stack_prev-program
+          OR ms_stack-eventtype <> ms_stack_prev-eventtype
+          OR ms_stack-eventname <> ms_stack_prev-eventname ).
+      lv_new = abap_true.
+    ENDIF.
+
+    IF lv_new = abap_true.
+      ADD 1 TO m_activation.
+      <act>-act = m_activation.
+    ENDIF.
+
+    m_act_now = <act>-act.
+
+    "levels below the current one belong to calls that have returned - their
+    "numbers must not be reused when a new call reaches the same depth
+    DELETE mt_activation WHERE level > ms_stack-stacklevel.
   ENDMETHOD.
 
 ENDCLASS.
