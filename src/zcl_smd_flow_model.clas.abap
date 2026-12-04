@@ -115,10 +115,15 @@ CLASS zcl_smd_flow_model DEFINITION
       IMPORTING i_depth        TYPE i DEFAULT 4
       RETURNING VALUE(rt_name) TYPE string_table.
 
-    "! Program name of a class pool, e.g. ZCL_X => ZCL_X=====...=====CP
-    CLASS-METHODS class_program
-      IMPORTING i_class         TYPE string
-      RETURNING VALUE(rv_prog)  TYPE program.
+    " Include that holds the body of one method. A class pool's main program
+    " only carries INCLUDE statements - every method lives in its own CM
+    " include - so the body is asked for by name. Alias and interface names
+    " are resolved by the service, and an inherited method answers with the
+    " include of the class that implements it.
+    CLASS-METHODS method_include
+      IMPORTING i_class           TYPE string
+                i_method          TYPE string
+      RETURNING VALUE(rv_include) TYPE program.
 
   PRIVATE SECTION.
 
@@ -196,6 +201,23 @@ CLASS zcl_smd_flow_model DEFINITION
                 i_ref           TYPE string
       RETURNING VALUE(rv_class) TYPE string.
 
+    " Class a reference was filled with inside the routine: an inline
+    " DATA(lo_x) = NEW zcl_y( ), a CREATE OBJECT ... TYPE, or the class
+    " returned by the method on the right-hand side. There is no declaration
+    " to read for those, so the assignment is the only source.
+    METHODS assigned_class
+      IMPORTING is_src          TYPE zcl_smd_window=>ts_progs
+                is_unit         TYPE ts_unit
+                i_ref           TYPE string
+      RETURNING VALUE(rv_class) TYPE string.
+
+    " Class of the RETURNING parameter of one method, read from the type
+    " description. Empty when the method returns no reference.
+    METHODS returning_class
+      IMPORTING i_class         TYPE string
+                i_method        TYPE string
+      RETURNING VALUE(rv_class) TYPE string.
+
     "! Include that holds the body of a function module.
     METHODS function_include
       IMPORTING i_function        TYPE string
@@ -228,13 +250,25 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD class_program.
+  METHOD method_include.
 
-    DATA lv_name TYPE c LENGTH 30.
+    DATA ls_mtdkey TYPE seocpdkey.
 
-    lv_name = to_upper( i_class ).
-    TRANSLATE lv_name USING ' ='.
-    CONCATENATE lv_name 'CP' INTO rv_prog.
+    ls_mtdkey-clsname = to_upper( i_class ).
+    ls_mtdkey-cpdname = to_upper( i_method ).
+
+    CALL METHOD cl_oo_classname_service=>get_method_include
+      EXPORTING
+        mtdkey               = ls_mtdkey
+      RECEIVING
+        result               = rv_include
+      EXCEPTIONS
+        class_not_existing   = 1
+        method_not_existing  = 2
+        OTHERS               = 3.
+    IF sy-subrc <> 0.
+      CLEAR rv_include.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -396,6 +430,150 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       CHECK lines( lt_part ) >= 2.
       rv_class = condense( lt_part[ 2 ] ).
       RETURN.
+    ENDLOOP.
+
+    rv_class = assigned_class( is_src  = is_src
+                               is_unit = is_unit
+                               i_ref   = lv_ref ).
+
+  ENDMETHOD.
+
+
+  METHOD assigned_class.
+
+    DATA: lt_tok  TYPE string_table,
+          lt_part TYPE string_table.
+
+    DATA(lv_inline) = |DATA({ i_ref })|.
+
+    LOOP AT is_src-t_keytokens INTO DATA(ls_kw)
+      WHERE line >= is_unit-line AND line <= is_unit-last.
+
+      CLEAR lt_tok.
+      LOOP AT is_src-scan->tokens INTO DATA(ls_token)
+        FROM ls_kw-from TO ls_kw-to.
+        DATA(lv_tok) = to_upper( ls_token-str ).
+        REPLACE ALL OCCURRENCES OF '(' IN lv_tok WITH ''.
+        REPLACE ALL OCCURRENCES OF ')' IN lv_tok WITH ''.
+        APPEND lv_tok TO lt_tok.
+      ENDLOOP.
+      IF lines( lt_tok ) < 3.
+        CONTINUE.
+      ENDIF.
+
+      "----------------------------------- CREATE OBJECT lo_x TYPE zcl_y
+      IF lt_tok[ 1 ] = 'CREATE' AND lt_tok[ 2 ] = 'OBJECT' AND lt_tok[ 3 ] = i_ref.
+        LOOP AT lt_tok INTO DATA(lv_one) FROM 4.
+          IF lv_one = 'TYPE' AND sy-tabix < lines( lt_tok ).
+            rv_class = lt_tok[ sy-tabix + 1 ].
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+        IF rv_class IS NOT INITIAL.
+          RETURN.
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+
+      "------------------------------ lo_x = ... / DATA(lo_x) = ...
+      IF lt_tok[ 2 ] <> '='.
+        CONTINUE.
+      ENDIF.
+      IF lt_tok[ 1 ] <> i_ref AND lt_tok[ 1 ] <> lv_inline.
+        CONTINUE.
+      ENDIF.
+
+      "NEW zcl_y( )
+      LOOP AT lt_tok INTO lv_one FROM 3.
+        IF lv_one = 'NEW' AND sy-tabix < lines( lt_tok ).
+          rv_class = lt_tok[ sy-tabix + 1 ].
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      IF rv_class IS NOT INITIAL.
+        RETURN.
+      ENDIF.
+
+      "The reference carries what the right-hand side returns. Only a call
+      "that names its class on the spot is followed - zcl_x=>m( ) or a
+      "method of the routine's own class. Going after lo_y->m( ) would mean
+      "resolving one reference through another, which can run in a circle.
+      LOOP AT lt_tok INTO lv_one FROM 3.
+        IF lv_one CS '->'.
+          RETURN.
+        ENDIF.
+        IF lv_one CS '=>'.
+          SPLIT lv_one AT '=>' INTO TABLE lt_part.
+          IF lines( lt_part ) >= 2.
+            rv_class = returning_class( i_class  = lt_part[ 1 ]
+                                        i_method = lt_part[ 2 ] ).
+          ENDIF.
+          RETURN.
+        ENDIF.
+        IF lv_one CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'
+          AND is_unit-owner IS NOT INITIAL.
+          rv_class = returning_class( i_class  = is_unit-owner
+                                      i_method = lv_one ).
+          RETURN.
+        ENDIF.
+      ENDLOOP.
+      RETURN.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD returning_class.
+
+    DATA: lo_type TYPE REF TO cl_abap_typedescr,
+          lo_obj  TYPE REF TO cl_abap_objectdescr,
+          lo_par  TYPE REF TO cl_abap_typedescr,
+          lo_ref  TYPE REF TO cl_abap_refdescr.
+
+    DATA(lv_class) = to_upper( condense( i_class ) ).
+    DATA(lv_method) = to_upper( condense( i_method ) ).
+    CHECK lv_class IS NOT INITIAL AND lv_method IS NOT INITIAL.
+
+    cl_abap_typedescr=>describe_by_name(
+      EXPORTING  p_name         = lv_class
+      RECEIVING  p_descr_ref    = lo_type
+      EXCEPTIONS type_not_found = 1
+                 OTHERS         = 2 ).
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        lo_obj ?= lo_type.
+      CATCH cx_sy_move_cast_error.
+        RETURN.
+    ENDTRY.
+
+    READ TABLE lo_obj->methods INTO DATA(ls_mtd) WITH KEY name = lv_method.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    LOOP AT ls_mtd-parameters INTO DATA(ls_par)
+      WHERE parm_kind = cl_abap_objectdescr=>returning.
+      lo_obj->get_method_parameter_type(
+        EXPORTING  p_method_name    = lv_method
+                   p_parameter_name = ls_par-name
+        RECEIVING  p_descr_ref      = lo_par
+        EXCEPTIONS OTHERS           = 1 ).
+      IF sy-subrc <> 0.
+        EXIT.
+      ENDIF.
+      IF lo_par->kind = cl_abap_typedescr=>kind_ref.
+        TRY.
+            lo_ref ?= lo_par.
+            rv_class = lo_ref->get_referenced_type( )->get_relative_name( ).
+          CATCH cx_sy_move_cast_error.
+            CLEAR rv_class.
+        ENDTRY.
+      ENDIF.
+      EXIT.
     ENDLOOP.
 
   ENDMETHOD.
@@ -587,20 +765,21 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
             DATA(lv_class) = ls_call-owner.
             IF lv_class IS NOT INITIAL
               AND mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
-              DATA(lv_prog) = class_program( lv_class ).
-              lt_unit = units( lv_prog ).
-              READ TABLE lt_unit INTO ls_target
-                WITH KEY utype = 'METHOD' uname = ls_call-uname.
-              IF sy-subrc = 0.
-                ls_call-target = ls_target.
-              ELSE.
-                "an interface implementation is written as METHOD if~name
-                LOOP AT lt_unit INTO ls_target WHERE utype = 'METHOD'.
-                  IF ls_target-uname CP |*~{ ls_call-uname }|.
-                    ls_call-target = ls_target.
-                    EXIT.
-                  ENDIF.
-                ENDLOOP.
+              DATA(lv_minc) = method_include( i_class  = lv_class
+                                              i_method = ls_call-uname ).
+              IF lv_minc IS NOT INITIAL.
+                lt_unit = units( lv_minc ).
+                "one method per include - the first routine in it is the one
+                READ TABLE lt_unit INTO ls_target WITH KEY utype = 'METHOD'.
+                IF sy-subrc <> 0.
+                  READ TABLE lt_unit INTO ls_target WITH KEY utype = 'PROGRAM'.
+                ENDIF.
+                IF sy-subrc = 0.
+                  "the include carries no CLASS statement, so the owner has
+                  "to come from the call site
+                  ls_target-owner = lv_class.
+                  ls_call-target = ls_target.
+                ENDIF.
               ENDIF.
               "a class without an own constructor is not a call at all -
               "reporting it would put a node there that does not exist

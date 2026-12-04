@@ -313,6 +313,10 @@ the variable last changed, and the last change of every variable that step
 reads. Either way, a variable the analysis cannot follow is written out as
 such instead of being left silently out.
 
+The variable selector lists what the chosen source offers, and the variables
+entered in the `Search` criteria come first, so the value a session is already
+watching is the one `BSE` starts with.
+
 ---
 
 ## Coverage

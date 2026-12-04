@@ -187,6 +187,14 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       mt_vars = mo_model->variables( mv_depth ).
     ENDIF.
 
+    "the variables picked in the search panel lead the selector, whichever
+    "source the trees come from - they are what the user is slicing for
+    DATA(lt_crit) = zcl_smd_hist_search=>criteria_names( ).
+    LOOP AT lt_crit INTO DATA(lv_crit).
+      DELETE mt_vars WHERE table_line = lv_crit.
+    ENDLOOP.
+    INSERT LINES OF lt_crit INTO mt_vars INDEX 1.
+
     IF mv_var IS INITIAL AND mt_vars IS NOT INITIAL.
       mv_var = mt_vars[ 1 ].
     ENDIF.
