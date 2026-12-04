@@ -831,6 +831,31 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       SUBTRACT 1 FROM lv_made.
     ENDWHILE.
 
+    "VERTEX compares a stop with the one before it, so the statement it lands
+    "on always wrote the value. Here the recording says only at which stop the
+    "change was seen, and the debugger may read the value later than the
+    "statement that made it: the stop before can be an unrelated statement.
+    "So the statement has to own the write - and where no statement of this
+    "routine does, the value came out of the call that ran in between, which
+    "RETURNED_BY then follows.
+    IF writes_at( i_index = lv_made i_name = i_name ) = abap_false.
+      DATA(lv_own) = depth_of( lv_seen ).
+      DATA(lv_try) = lv_made.
+      WHILE lv_try >= 1.
+        DATA(lv_deep) = depth_of( lv_try ).
+        IF lv_deep < lv_own.
+          "left the routine the value belongs to
+          EXIT.
+        ENDIF.
+        IF lv_deep = lv_own
+          AND writes_at( i_index = lv_try i_name = i_name ) = abap_true.
+          lv_made = lv_try.
+          EXIT.
+        ENDIF.
+        SUBTRACT 1 FROM lv_try.
+      ENDWHILE.
+    ENDIF.
+
     "the value is there from the stop after the statement that made it
     ev_after = lv_made + 1.
 
@@ -1038,12 +1063,18 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     APPEND lv_guard TO lt_path.
 
     "--- changed by a call: the value came back from the routine it ran
+    "a call ran between the statement and the stop the value is seen at: the
+    "recording went deeper in between
     DATA(lv_called) = abap_false.
-    IF mv_values = abap_true.
-      lv_called = xsdbool( lv_seen - 1 > lv_made ).
-    ELSE.
-      lv_called = xsdbool( depth_of( lv_made + 1 ) > depth_of( lv_made )
-                           AND ls_int-node-parameter = abap_false ).
+    IF ls_int-node-parameter = abap_false.
+      DATA(lv_i) = lv_made + 1.
+      WHILE lv_i < lv_seen.
+        IF depth_of( lv_i ) > depth_of( lv_made ).
+          lv_called = abap_true.
+          EXIT.
+        ENDIF.
+        ADD 1 TO lv_i.
+      ENDWHILE.
     ENDIF.
 
     IF lv_called = abap_true.
