@@ -117,6 +117,7 @@ CLASS zcl_smd_rec_formula DEFINITION
              line    TYPE i,
              read    TYPE abap_bool,   " the recording read values at it
              owner   TYPE string,
+             program TYPE c LENGTH 40, " the routine a recorded value belongs to
            END OF ts_step,
            tt_step TYPE STANDARD TABLE OF ts_step WITH EMPTY KEY.
 
@@ -160,6 +161,23 @@ CLASS zcl_smd_rec_formula DEFINITION
     METHODS depth_of
       IMPORTING i_index         TYPE i
       RETURNING VALUE(rv_depth) TYPE i.
+
+    "! The recorded change of a name at or before a stop - the only place the
+    "! recording is searched.
+    "!
+    "! A name belongs to one run of one routine: LS_CONTEXT of the facade and
+    "! CS_CONTEXT of a modifier are two variables, and so is IV_SCENARIO of a
+    "! routine called twice. The recording keeps every one of them under its
+    "! own name in one table, so the search is held to the routine the stop is
+    "! in - its program and its level in the stack. EV_OTHER counts the rows
+    "! that carry the name somewhere else, so the log can say they were left.
+    METHODS hist_row
+      IMPORTING i_name   TYPE string
+                i_index  TYPE i
+      EXPORTING ev_step  TYPE i
+                er_ref   TYPE REF TO data
+                ev_found TYPE abap_bool
+                ev_other TYPE i.
 
     "! What the record holds for a name at a stop: the latest change at or
     "! before it. EV_FOUND tells an empty value from no value at all.
@@ -554,6 +572,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                             include = ls_step-include
                             line    = ls_step-line
                             owner   = ls_step-eventname
+                            program = ls_step-program
                             read    = xsdbool( sy-subrc = 0 ) ) TO mt_step.
     ENDLOOP.
 
@@ -603,72 +622,62 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD value_at.
+  METHOD hist_row.
+
+    CLEAR: ev_step, er_ref, ev_found, ev_other.
 
     DATA(lt_step) = steps( ).
-    READ TABLE lt_step INTO DATA(ls_at) WITH KEY index = i_index.
-    IF sy-subrc <> 0.
-      READ TABLE lt_step INTO ls_at INDEX lines( lt_step ).
-      CHECK sy-subrc = 0.
+    DATA(lv_index) = i_index.
+    IF lv_index > lines( lt_step ).
+      lv_index = lines( lt_step ).
     ENDIF.
+    READ TABLE lt_step INTO DATA(ls_at) WITH KEY index = lv_index.
+    CHECK sy-subrc = 0.
 
     DATA(lv_name) = to_upper( condense( i_name ) ).
-    DATA(lv_base) = mo_stmt->head( lv_name ).
-    DATA(lv_rank) = 0.
-    DATA(lv_step) = 0.
-    DATA lr_ref TYPE REF TO data.
 
     LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
       WHERE step <= ls_at-step.
 
+      "the name, whole: a component is its own row, not the structure's
       DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
       DATA(lv_own)  = to_upper( condense( CONV string( ls_hist-name ) ) ).
+      CHECK lv_full = lv_name OR lv_own = lv_name.
 
-      "the component itself beats the structure that holds it
-      DATA(lv_this) = 0.
-      IF lv_full = lv_name OR lv_own = lv_name.
-        lv_this = 2.
-      ELSEIF lv_own = lv_base OR mo_stmt->covers( i_base = lv_own i_name = lv_name ).
-        lv_this = 1.
+      "and from this run of this routine
+      IF ls_hist-program <> ls_at-program OR ls_hist-stack <> ls_at-depth.
+        ADD 1 TO ev_other.
+        CONTINUE.
       ENDIF.
-      CHECK lv_this > 0.
 
-      IF lv_this > lv_rank OR ( lv_this = lv_rank AND ls_hist-step >= lv_step ).
-        lv_rank  = lv_this.
-        lv_step  = ls_hist-step.
-        lr_ref   = ls_hist-ref.
+      IF ls_hist-step >= ev_step.
+        ev_step = ls_hist-step.
+        er_ref  = ls_hist-ref.
       ENDIF.
 
     ENDLOOP.
 
-    CHECK lr_ref IS BOUND.
-    rv_value = shown( lr_ref ).
+    ev_found = xsdbool( ev_step > 0 ).
+
+  ENDMETHOD.
+
+
+  METHOD value_at.
+
+    hist_row( EXPORTING i_name  = i_name
+                        i_index = i_index
+              IMPORTING er_ref  = DATA(lr_data) ).
+    CHECK lr_data IS BOUND.
+    rv_value = shown( lr_data ).
 
   ENDMETHOD.
 
 
   METHOD value_known.
 
-    DATA(lt_step) = steps( ).
-    READ TABLE lt_step INTO DATA(ls_at) WITH KEY index = i_index.
-    IF sy-subrc <> 0.
-      READ TABLE lt_step INTO ls_at INDEX lines( lt_step ).
-      CHECK sy-subrc = 0.
-    ENDIF.
-
-    DATA(lv_name) = to_upper( condense( i_name ) ).
-    DATA(lv_base) = mo_stmt->head( lv_name ).
-
-    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
-      WHERE step <= ls_at-step.
-      DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
-      DATA(lv_own)  = to_upper( condense( CONV string( ls_hist-name ) ) ).
-      IF lv_full = lv_name OR lv_own = lv_name OR lv_own = lv_base
-        OR mo_stmt->covers( i_base = lv_own i_name = lv_name ).
-        rv_yes = abap_true.
-        RETURN.
-      ENDIF.
-    ENDLOOP.
+    hist_row( EXPORTING i_name   = i_name
+                        i_index  = i_index
+              IMPORTING ev_found = rv_yes ).
 
   ENDMETHOD.
 
@@ -804,37 +813,16 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "--- the recording is a change log: the row written for the name is the
     "--- stop the change is seen at. VERTEX has to find it by comparing a
     "--- stop with the one before; here it is recorded.
-    READ TABLE lt_step INTO DATA(ls_upto) WITH KEY index = lv_upto.
-    CHECK sy-subrc = 0.
+    hist_row( EXPORTING i_name   = i_name
+                        i_index  = lv_upto
+              IMPORTING ev_step  = DATA(lv_step)
+                        ev_other = DATA(lv_other) ).
 
-    DATA(lv_name) = to_upper( condense( i_name ) ).
-    DATA(lv_base) = mo_stmt->head( lv_name ).
-    DATA(lv_rank) = 0.
-    DATA(lv_step) = 0.
+    IF lv_other > 0.
+      note( i_why = |{ lv_other } change(s) of this name belong to another |
+                 && |routine or call and were left out| ).
+    ENDIF.
 
-    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
-      WHERE step <= ls_upto-step.
-
-      DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
-      DATA(lv_own)  = to_upper( condense( CONV string( ls_hist-name ) ) ).
-
-      DATA(lv_this) = 0.
-      IF lv_full = lv_name OR lv_own = lv_name.
-        lv_this = 2.
-      ELSEIF lv_own = lv_base OR mo_stmt->covers( i_base = lv_own i_name = lv_name ).
-        lv_this = 1.
-      ENDIF.
-      CHECK lv_this > 0.
-
-      IF lv_this > lv_rank OR ( lv_this = lv_rank AND ls_hist-step >= lv_step ).
-        lv_rank = lv_this.
-        lv_step = ls_hist-step.
-      ENDIF.
-
-    ENDLOOP.
-
-    "never changed up to here: the value came from before the recording, or
-    "from code the recording did not stop in
     IF lv_step = 0.
       note( i_why = |no change recorded for { to_lower( i_name ) } up to this stop| ).
       RETURN.
@@ -994,7 +982,10 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           IF lv_hit IS INITIAL.
             LOOP AT ls_stmt-targets INTO lv_target
               WHERE table_line NS '-' AND table_line NS '('.
-              lv_hit = |{ lv_target }-{ lv_part }|.
+              DATA(lv_try) = |{ lv_target }-{ lv_part }|.
+              "the structure that holds it, only if the recording has it
+              CHECK value_known( i_name = lv_try i_index = lv_i ) = abap_true.
+              lv_hit = lv_try.
               EXIT.
             ENDLOOP.
           ENDIF.
@@ -1230,7 +1221,13 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     LOOP AT ls_stmt-reads INTO DATA(lv_read).
       DATA(lv_name) = lv_read.
       IF lv_whole = abap_true AND lv_name NS '-' AND lv_name NS '('.
-        lv_name = |{ lv_name }-{ lv_part }|.
+        "a structure copied whole carries the component - but only where the
+        "recording holds that component of it; otherwise the name is read as
+        "it stands, and IO_LOG does not become IO_LOG-AMOUNT
+        DATA(lv_part_of) = |{ lv_name }-{ lv_part }|.
+        IF value_known( i_name = lv_part_of i_index = lv_made ) = abap_true.
+          lv_name = lv_part_of.
+        ENDIF.
       ENDIF.
       IF known( lv_name ) = abap_false.
         note( i_why = |reads { to_lower( lv_name ) }, which the record |

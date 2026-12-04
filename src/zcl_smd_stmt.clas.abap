@@ -561,11 +561,26 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
-    "--- what it reads: every name that does not stand in a written place
+    "--- what it reads: every name that does not stand in a written place.
+    "--- In a SELECT only the host variables are names of the program; the
+    "--- rest are columns and tables of the database.
+    DATA(lv_sql) = xsdbool( lv_kw = 'SELECT' OR lv_kw = 'WITH'
+                            OR lv_kw = 'UPDATE' OR lv_kw = 'DELETE'
+                            OR lv_kw = 'INSERT' OR lv_kw = 'MODIFY' ).
+    IF lv_sql = abap_true.
+      READ TABLE lt_tok TRANSPORTING NO FIELDS
+        WITH KEY str = 'FROM'.
+      IF sy-subrc <> 0 AND lv_kw <> 'SELECT'.
+        "INSERT itab / DELETE itab is no database statement
+        CLEAR lv_sql.
+      ENDIF.
+    ENDIF.
+
     lv_i = 1.
     WHILE lv_i <= lv_end.
       READ TABLE lt_tok INTO DATA(ls_tok) INDEX lv_i.
-      IF sy-subrc = 0 AND is_name( ls_tok ) = abap_true.
+      IF sy-subrc = 0 AND is_name( ls_tok ) = abap_true
+        AND ( lv_sql = abap_false OR ls_tok-str CS '@' ).
         READ TABLE lt_write TRANSPORTING NO FIELDS WITH KEY table_line = lv_i.
         IF sy-subrc <> 0.
           DATA(lv_rd) = ls_tok-str.
