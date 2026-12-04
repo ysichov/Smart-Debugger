@@ -645,6 +645,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     CHECK sy-subrc = 0.
 
     DATA(lv_name) = to_upper( condense( i_name ) ).
+    DATA lv_seen_rows TYPE string.
 
     LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
       WHERE step <= ls_at-step.
@@ -655,12 +656,28 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       CHECK lv_full = lv_name OR lv_own = lv_name.
 
       "and from this run of this routine
+      DATA(lv_mine) = abap_true.
       IF ls_hist-leaf <> 'GLOBAL' AND ls_hist-leaf <> 'CLASS'
      AND ls_hist-name(3) <> '{O:'
      AND ls_hist-activation <> ls_at-act.
+        CLEAR lv_mine.
         ADD 1 TO ev_other.
-        CONTINUE.
       ENDIF.
+
+      "every row the name has, with the frame and the run it was recorded in,
+      "so the log says which one was taken and why the others were not
+      DATA(lv_row) = |[step { ls_hist-step }|.
+      lv_row = |{ lv_row } act { ls_hist-activation }|.
+      lv_row = |{ lv_row } st { ls_hist-stack }|.
+      lv_row = |{ lv_row } { condense( CONV string( ls_hist-eventname ) ) }|.
+      lv_row = |{ lv_row } { ls_hist-leaf }|.
+      lv_row = |{ lv_row } = { shown( ls_hist-ref ) }|.
+      IF lv_mine = abap_false.
+        lv_row = |{ lv_row } LEFT|.
+      ENDIF.
+      lv_seen_rows = |{ lv_seen_rows } { lv_row }]|.
+
+      CHECK lv_mine = abap_true.
 
       IF ls_hist-step >= ev_step.
         ev_step = ls_hist-step.
@@ -670,6 +687,12 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ENDLOOP.
 
     ev_found = xsdbool( ev_step > 0 ).
+
+    IF lv_seen_rows IS NOT INITIAL.
+      DATA(lv_head) = |{ to_lower( i_name ) } at stop { ls_at-step }|.
+      lv_head = |{ lv_head } (act { ls_at-act }):|.
+      note( i_why = |{ lv_head }{ lv_seen_rows }| ).
+    ENDIF.
 
   ENDMETHOD.
 
