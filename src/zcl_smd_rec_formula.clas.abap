@@ -1286,17 +1286,19 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         "node is dated by the stop the value was seen at, and for a parameter
         "that is the entry into the routine.
         "The value an operand holds is the last one written before the
-        "statement that reads it, so LV_MADE bounds the search, exclusively:
-        "a row on that step is what the statement itself wrote - its result,
-        "not its input. MODE is the caller's side of the call, so the routine
-        "writes the parameter for all of them but EXPORTING.
+        "statement that reads it. A value written at a stop is first seen at
+        "the next one, so the statement at LV_MADE has its own result dated
+        "LV_MADE + 1 - that row is the result, not the input, and the bound
+        "is that step, exclusively. MODE is the caller's side of the call, so
+        "the routine writes the parameter for all of them but EXPORTING.
+        DATA(lv_bound) = lv_made + 1.
         IF mv_values = abap_true AND ls_bind-mode <> 'EXPORTING'
           AND known_in_act( i_name   = i_name
                             i_index  = lv_seen
-                            i_before = lv_made ) = abap_true.
+                            i_before = lv_bound ) = abap_true.
           DATA(lv_out_val) = value_in_act( i_name   = i_name
                                            i_index  = lv_seen
-                                           i_before = lv_made ).
+                                           i_before = lv_bound ).
           IF lv_out_val <> ls_int-node-value.
             note( i_why = |written by the routine, not brought in: | &&
                           |{ ls_int-node-value } -> { lv_out_val }| ).
