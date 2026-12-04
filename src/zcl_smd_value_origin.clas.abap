@@ -428,7 +428,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     CHECK lv_str(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_</@'.
 
     "the words of the language itself, met in the same expressions
-    CONSTANTS lc_kw TYPE string VALUE
+    DATA(lv_kw) =
       ' IF ELSEIF ELSE ENDIF CASE WHEN OTHERS ENDCASE LOOP ENDLOOP DO WHILE ENDDO ENDWHILE' &&
       ' AT ENDAT CHECK EXIT CONTINUE RETURN MOVE TO INTO FROM WHERE AND OR NOT IS INITIAL' &&
       ' BOUND ASSIGNED REQUESTED SUPPLIED EQ NE LT GT LE GE CP NP CS NS CA NA CO CN BETWEEN' &&
@@ -442,7 +442,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       ' ENDTRY CLEANUP PARAMETERS SELECT-OPTIONS CONSTANTS STATICS BEGIN END ASSIGN' &&
       ' CREATE OBJECT SEPARATED ESCAPING ASCENDING DESCENDING ABAP_TRUE ABAP_FALSE' &&
       ' ABAP_ON ABAP_OFF SPACE NULL '.
-    CHECK lc_kw NS | { lv_str } |.
+    CHECK lv_kw NS | { lv_str } |.
 
     rv_yes = abap_true.
 
@@ -462,7 +462,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       IF sy-subrc = 0 AND is_name( ls_tok ) = abap_true.
         DATA(lv_name) = ls_tok-str.
         IF lv_name(1) = '@'.
-          lv_name = lv_name+1.
+          lv_name = substring( val = lv_name off = 1 ).
         ENDIF.
         READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
         IF sy-subrc <> 0.
