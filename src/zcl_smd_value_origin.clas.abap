@@ -54,6 +54,7 @@ CLASS zcl_smd_value_origin DEFINITION
              cond    TYPE string,   " the branch, on a condition node
              part    TYPE string,   " the component written, on a partial write
              value   TYPE string,   " what it held at that step, over the recording
+             plain   TYPE abap_bool, " its expression is arithmetic, so it can be written out
              step    TYPE i,        " recorded step, 0 when the walk is static
              note    TYPE string,   " why the walk stopped, when it did
            END OF ts_point,
@@ -223,6 +224,7 @@ CLASS zcl_smd_value_origin DEFINITION
                 i_cond       TYPE string OPTIONAL
                 i_part       TYPE string OPTIONAL
                 i_value      TYPE string OPTIONAL
+                i_plain      TYPE abap_bool OPTIONAL
                 i_note       TYPE string OPTIONAL
                 i_step       TYPE i OPTIONAL
       RETURNING VALUE(rv_id) TYPE i.
@@ -299,6 +301,14 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING i_id           TYPE i
                 it_seen        TYPE string_table
       RETURNING VALUE(rv_text) TYPE string.
+
+    "! True when an expression is plain arithmetic over values - names,
+    "! numbers, literals and operators. A COND, a constructor expression
+    "! or a call is not: over a recording those stand for one value the
+    "! run produced, and writing their source out again says nothing.
+    METHODS is_plain
+      IMPORTING it_tok        TYPE tt_tok
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
 
     "! A variable as the formula writes it: with the value the recording
     "! has for it, when there is one.
@@ -406,6 +416,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                            cond    = i_cond
                            part    = i_part
                            value   = i_value
+                           plain   = i_plain
                            step    = i_step
                            note    = i_note ) TO mt_point.
     rv_id = mv_id.
@@ -1252,6 +1263,33 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD is_plain.
+
+    CHECK it_tok IS NOT INITIAL.
+
+    DATA(lv_not_arith) =
+      ' COND SWITCH NEW VALUE CONV EXACT REDUCE FILTER CORRESPONDING WHEN THEN ELSE' &&
+      ' LET FOR BASE EXPORTING IMPORTING CHANGING RECEIVING BOOLC XSDBOOL '.
+
+    LOOP AT it_tok INTO DATA(ls_tok).
+      DATA(lv_str) = ls_tok-str.
+
+      "a call, a component selector of a call, or an inline constructor
+      IF lv_str CS '(' OR lv_str CS ')' OR lv_str CS '->' OR lv_str CS '=>'
+        OR lv_str CS '~'.
+        RETURN.
+      ENDIF.
+
+      IF lv_not_arith CS | { lv_str } |.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    rv_yes = abap_true.
+
+  ENDMETHOD.
+
+
   METHOD named.
 
     rv_text = COND string( WHEN is_point-value IS NOT INITIAL
@@ -1429,6 +1467,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     assign_of( EXPORTING is_stmt = ls_stmt
                IMPORTING et_expr = DATA(lt_expr) ).
 
+    DATA(lv_plain) = is_plain( lt_expr ).
+
     DATA(lv_node) = add_point( i_parent = lv_root
                                i_level  = i_level + 1
                                i_kind   = c_kind_calc
@@ -1439,10 +1479,34 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                                i_expr   = text_of( lt_expr )
                                i_value  = value_at( i_var  = i_var
                                                     i_step = lv_step )
+                               i_plain  = lv_plain
                                i_step   = lv_step ).
 
     IF i_left <= 1.
       RETURN.
+    ENDIF.
+
+    IF lv_plain = abap_false.
+      "the value was not computed on this line - a call made it. Follow
+      "what the callee handed back, where the recording kept it.
+      DATA(ls_caller) = mo_model->unit_at( i_include = ls_step-include
+                                           i_line    = ls_step-line ).
+      IF ls_caller-include IS NOT INITIAL.
+        DATA(lt_call) = mo_model->calls_of( ls_caller ).
+        LOOP AT lt_call INTO DATA(ls_call)
+          WHERE line = ls_step-line AND target-include IS NOT INITIAL.
+          DATA(ls_callee) = mo_model->source( ls_call-target-include ).
+          LOOP AT ls_callee-t_params INTO DATA(ls_param)
+            WHERE name = ls_call-target-uname AND type = 'E'.
+            trace_history( i_var    = ls_param-param
+                           i_upto   = lv_step - 1
+                           i_parent = lv_node
+                           i_level  = i_level + 2
+                           i_left   = i_left - 1
+                           it_path  = lt_path ).
+          ENDLOOP.
+        ENDLOOP.
+      ENDIF.
     ENDIF.
 
     "every value that statement reads. The tokens are taken over the
@@ -1618,6 +1682,16 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     "an assignment: its own expression, with every value it reads written
     "into it
+    IF ls_point-value IS NOT INITIAL
+      AND ls_point-plain = abap_false
+      AND ls_point-step > 0.
+      "a COND, a constructor expression or a call: over a recording it
+      "stands for the one value it produced, and that is what a formula
+      "with no second reading can say about it
+      rv_text = named( ls_point ).
+      RETURN.
+    ENDIF.
+
     rv_text = COND string( WHEN ls_point-expr IS NOT INITIAL
                            THEN ls_point-expr ELSE ls_point-text ).
 

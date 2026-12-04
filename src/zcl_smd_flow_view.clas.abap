@@ -45,6 +45,8 @@ CLASS zcl_smd_flow_view DEFINITION
     DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
           mo_model    TYPE REF TO zcl_smd_flow_model,
           mo_origin   TYPE REF TO zcl_smd_value_origin,
+          mo_rec      TYPE REF TO zcl_smd_rec_formula,
+          mv_recerr   TYPE string,
           mv_mode     TYPE string,
           mv_source   TYPE string,
           mv_view     TYPE string,
@@ -212,15 +214,23 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     IF mv_var IS NOT INITIAL
       AND ( mv_bse = abap_true OR mv_view <> c_view_flow ).
-      IF mo_origin IS NOT BOUND.
-        mo_origin = NEW zcl_smd_value_origin( io_model    = mo_model
-                                              io_debugger = mo_debugger ).
+      IF mv_source = zcl_smd_flow_model=>c_src_history.
+        "the recorded run makes the value; the source only says how
+        IF mo_rec IS NOT BOUND.
+          mo_rec = NEW zcl_smd_rec_formula( io_model    = mo_model
+                                            io_debugger = mo_debugger ).
+        ENDIF.
+        CLEAR mv_recerr.
+        mo_rec->build( EXPORTING i_var    = mv_var
+                       IMPORTING ev_error = mv_recerr ).
+      ELSE.
+        IF mo_origin IS NOT BOUND.
+          mo_origin = NEW zcl_smd_value_origin( io_model    = mo_model
+                                                io_debugger = mo_debugger ).
+        ENDIF.
+        mo_origin->analyse( i_var    = mv_var
+                            i_source = zcl_smd_value_origin=>c_src_static ).
       ENDIF.
-      DATA(lv_osrc) = COND string(
-        WHEN mv_source = zcl_smd_flow_model=>c_src_history
-        THEN zcl_smd_value_origin=>c_src_history
-        ELSE zcl_smd_value_origin=>c_src_static ).
-      mo_origin->analyse( i_var = mv_var i_source = lv_osrc ).
       mark_bse( ).
     ENDIF.
 
@@ -233,11 +243,22 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     FIELD-SYMBOLS <ls_node> TYPE zcl_smd_flow_model=>ts_node.
 
-    CHECK mo_origin IS BOUND.
+    DATA(lv_hist) = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history ).
+    IF lv_hist = abap_true.
+      CHECK mo_rec IS BOUND.
+      DATA(lt_rec) = mo_rec->nodes( ).
+    ELSE.
+      CHECK mo_origin IS BOUND.
+    ENDIF.
 
     LOOP AT mt_nodes ASSIGNING <ls_node>.
       CLEAR <ls_node>-bse.
-      IF <ls_node>-include IS NOT INITIAL AND <ls_node>-line > 0.
+      CHECK <ls_node>-include IS NOT INITIAL AND <ls_node>-line > 0.
+      IF lv_hist = abap_true.
+        READ TABLE lt_rec TRANSPORTING NO FIELDS
+          WITH KEY include = <ls_node>-include line = <ls_node>-line.
+        <ls_node>-bse = xsdbool( sy-subrc = 0 ).
+      ELSE.
         <ls_node>-bse = mo_origin->in_slice( i_include = <ls_node>-include
                                              i_line    = <ls_node>-line ).
       ENDIF.
@@ -393,6 +414,17 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
   METHOD points_html.
 
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      IF mv_var IS INITIAL.
+        rv_html = |<p class="note">Choose a variable.</p>|.
+      ELSEIF mv_recerr IS NOT INITIAL.
+        rv_html = |<p class="note">{ escape( mv_recerr ) }</p>|.
+      ELSEIF mo_rec IS BOUND.
+        rv_html = mo_rec->formula_pane( ).
+      ENDIF.
+      RETURN.
+    ENDIF.
+
     IF mo_origin IS NOT BOUND OR mv_var IS INITIAL.
       rv_html = |<p class="note">Choose a variable.</p>|.
       RETURN.
@@ -460,6 +492,17 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
 
   METHOD formula_html.
+
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      IF mv_var IS INITIAL.
+        rv_html = |<p class="note">Choose a variable.</p>|.
+      ELSEIF mv_recerr IS NOT INITIAL.
+        rv_html = |<p class="note">{ escape( mv_recerr ) }</p>|.
+      ELSEIF mo_rec IS BOUND.
+        rv_html = mo_rec->expression_pane( ).
+      ENDIF.
+      RETURN.
+    ENDIF.
 
     IF mo_origin IS NOT BOUND OR mv_var IS INITIAL.
       rv_html = |<p class="note">Choose a variable.</p>|.
@@ -536,6 +579,26 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |.formula\{border:1px solid #bbb;background:#fbfbf0;padding:4px;margin:4px 0;|
       && |white-space:normal\}|
       && |select\{font:12px Arial\}|
+      && |.pt\{color:#0b57d0;text-decoration:none\}|
+      && |.pt:hover\{text-decoration:underline\}|
+      && |.edge\{color:#888;font-size:11px\}|
+      && |.rf-value\{color:#1a7f37\}|
+      && |.rf-empty\{background:#fde8e8;border-radius:2px\}|
+      && |.rf-assigned\{color:#1a7f37;font-weight:bold\}|
+      && |.rf-pending\{color:#b00;font-weight:bold\}|
+      && |.rf-keyword\{color:#7a3e9d\}|
+      && |.rf-string\{color:#b35c00\}|
+      && |.rf-number\{color:#0b57d0\}|
+      && |.rf-step\{border:1px solid #bbb;background:#fbfbf0;padding:4px;margin:4px 0\}|
+      && |.formula-node>summary\{cursor:pointer\}|
+      && |.formula-children\{margin-left:14px;border-left:1px dotted #ccc;|
+      && |padding-left:6px\}|
+      && |.formula-leaf\{margin-left:2px\}|
+      && |.formula-expression\{font-weight:normal\}|
+      && |ul.expression-decode\{margin:2px 0 2px 14px;padding:0;|
+      && |list-style:none\}|
+      && |ul.expression-decode li\{margin:1px 0\}|
+      && |ul.expression-where,ol.expression-steps\{margin:2px 0 2px 18px;padding:0\}|
       && |</style></head><body>|
       && controls_html( )
       && |<hr style="border:0;border-top:1px solid #ddd">|
@@ -669,6 +732,12 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
           refresh( ).
         ENDIF.
       ENDIF.
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFGO_*'.
+      SPLIT lv_action+7 AT '_' INTO DATA(lv_inc) DATA(lv_ln) DATA(lv_stop).
+      jump( i_include = CONV program( lv_inc ) i_line = CONV i( lv_ln ) ).
       RETURN.
     ENDIF.
 

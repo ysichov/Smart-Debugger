@@ -1,0 +1,2609 @@
+"! The formula of a value as the recorded run made it - not as the source
+"! says it could have been made.
+"!
+"! Ported from VERTEX's RECORD-FORMULA. There the record holds the whole set
+"! of values at every stop, so a change has to be found by comparing a stop
+"! with the one before it. Here the recording is a change log: a row is
+"! written for a variable at the step its value changed. The change itself
+"! therefore needs no diffing - but everything VERTEX infers around it still
+"! does, and that is what is ported:
+"!
+"!   * MADE and SEEN are two different stops. The record keeps a value from
+"!     the stop it is seen at; the statement that made it ran at the stop
+"!     before. When that earlier stop is deeper in the stack, the change was
+"!     made by the call, not by a statement of this routine: the walk steps
+"!     out to the caller's depth.
+"!   * SAP stops on the calling line again when a call returns, before the
+"!     assignment. That stop is no statement of its own.
+"!   * A value first seen on entering a routine is a parameter: it was given
+"!     by the call's argument, and the walk goes on in the caller.
+"!   * A value changed by a call came back from the routine the call ran. The
+"!     last stop inside that call holds it under the routine's own name - the
+"!     same component of its returning structure, else the variable that had
+"!     it.
+"!
+"! What a statement writes and reads comes from ZCL_SMD_STMT, which does with
+"! CL_CI_SCAN what VERTEX does with abaplint.
+CLASS zcl_smd_rec_formula DEFINITION
+  PUBLIC
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    " One node of the derivation, as the panes and the diagram read it.
+    TYPES: BEGIN OF ts_node,
+             id        TYPE i,
+             parent    TYPE i,
+             level     TYPE i,
+             var       TYPE string,   " the name this node stands for
+             value     TYPE string,   " what the record holds for it
+             before    TYPE string,   " what it held before this assignment
+             text      TYPE string,   " the statement that made it
+             include   TYPE program,
+             line      TYPE i,
+             location  TYPE string,   " routine the statement sits in
+             stop      TYPE i,        " recorded step of that statement
+             seen      TYPE i,        " step the value is there from
+             outside   TYPE abap_bool, " not changed in the record
+             pending   TYPE abap_bool, " still to run at the step shown
+             parameter TYPE abap_bool,
+             returned  TYPE abap_bool,
+             passed    TYPE abap_bool,
+             subrc     TYPE string,
+             has_rhs   TYPE abap_bool,
+           END OF ts_node,
+           tt_node TYPE STANDARD TABLE OF ts_node WITH EMPTY KEY.
+
+    METHODS constructor
+      IMPORTING io_model    TYPE REF TO zcl_smd_flow_model
+                io_debugger TYPE REF TO zcl_smd_debugger_base
+                io_stmt     TYPE REF TO zcl_smd_stmt OPTIONAL.
+
+    "! Builds the derivation of one variable over the whole recording. I_AT
+    "! is the step the panes are shown at: a value a statement has not
+    "! reached yet is marked as not computed. 0 means the last step.
+    "! EV_ERROR carries what stopped it, in VERTEX's words.
+    METHODS build
+      IMPORTING i_var       TYPE string
+                i_at        TYPE i DEFAULT 0
+      EXPORTING ev_error    TYPE string.
+
+    "! The tree as it is shown, in pre-order: a node that leads to the same
+    "! code as its only child has given way to that child.
+    METHODS nodes
+      RETURNING VALUE(rt_node) TYPE tt_node.
+
+    "! True when the recording kept values, not only the steps it ran.
+    METHODS has_values
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! "From the run - each value, the statement that set it, and what that
+    "! statement read": the tree as HTML.
+    METHODS formula_pane
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The formula itself: the last statement with the values it read, what
+    "! each computed name stands for, the result, the values it started from,
+    "! and the statements in the order they ran.
+    METHODS expression_pane
+      RETURNING VALUE(rv_html) TYPE string.
+
+  PRIVATE SECTION.
+
+    " One recorded stop. INDEX runs 1..n so that the arithmetic of the
+    " original - the stop before, the stop after - carries over unchanged.
+    TYPES: BEGIN OF ts_step,
+             index   TYPE i,
+             step    TYPE i,
+             depth   TYPE i,
+             include TYPE program,
+             line    TYPE i,
+             read    TYPE abap_bool,   " the recording read values at it
+             owner   TYPE string,
+           END OF ts_step,
+           tt_step TYPE STANDARD TABLE OF ts_step WITH EMPTY KEY.
+
+    " The derivation while it is built: children are kept by id, in the
+    " order they were added.
+    TYPES: BEGIN OF ts_int,
+             node     TYPE ts_node,
+             rhs      TYPE zcl_smd_stmt=>tt_piece,
+             children TYPE int4_table,
+           END OF ts_int,
+           tt_int TYPE STANDARD TABLE OF ts_int WITH EMPTY KEY.
+
+    CONSTANTS c_max_node TYPE i VALUE 400.
+
+    DATA: mo_model    TYPE REF TO zcl_smd_flow_model,
+          mo_debugger TYPE REF TO zcl_smd_debugger_base,
+          mo_stmt     TYPE REF TO zcl_smd_stmt,
+          mt_step     TYPE tt_step,
+          mt_int      TYPE tt_int,
+          mt_shown    TYPE tt_node,
+          mv_root     TYPE i,
+          mv_at       TYPE i,
+          mv_values   TYPE abap_bool,
+          mv_count    TYPE i,
+          mt_said     TYPE string_table.
+
+    "! The recorded stops, 1..n. Cached.
+    METHODS steps
+      RETURNING VALUE(rt_step) TYPE tt_step.
+
+    METHODS depth_of
+      IMPORTING i_index         TYPE i
+      RETURNING VALUE(rv_depth) TYPE i.
+
+    "! What the record holds for a name at a stop: the latest change at or
+    "! before it. EV_FOUND tells an empty value from no value at all.
+    METHODS value_at
+      IMPORTING i_name          TYPE string
+                i_index         TYPE i
+      RETURNING VALUE(rv_value) TYPE string.
+
+    "! True when the recording holds a value for the name at the stop - an
+    "! empty value is not the same as no value.
+    METHODS value_known
+      IMPORTING i_name        TYPE string
+                i_index       TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! A value as the formula writes it: a table by its rows, an object as
+    "! an object, a packed number without its trailing zeros.
+    METHODS shown
+      IMPORTING ir_data         TYPE REF TO data
+      RETURNING VALUE(rv_value) TYPE string.
+
+    "! The statement the stop is at.
+    METHODS stmt_at
+      IMPORTING i_index        TYPE i
+      RETURNING VALUE(rs_stmt) TYPE zcl_smd_stmt=>ts_stmt.
+
+    METHODS writes_at
+      IMPORTING i_index       TYPE i
+                i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The recording holds a value for the name, or a statement of it writes
+    "! the name: a name it says nothing about is not followed.
+    METHODS known
+      IMPORTING i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The call at the stop before passes the name in: one of its
+    "! parameters.
+    METHODS entered
+      IMPORTING i_name        TYPE string
+                i_index       TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The last change of a value at or before a stop. EV_MADE is the stop
+    "! whose statement made it, EV_SEEN the stop it is there from.
+    METHODS change_of
+      IMPORTING i_name   TYPE string
+                i_upto   TYPE i
+      EXPORTING ev_made  TYPE i
+                ev_seen  TYPE i
+                ev_after TYPE i
+                ev_found TYPE abap_bool.
+
+    "! The name a call gave the value back under, and the stop that made it
+    "! inside the call.
+    METHODS returned_by
+      IMPORTING i_name   TYPE string
+                i_seen   TYPE i
+                i_made   TYPE i
+      EXPORTING ev_name  TYPE string
+                ev_made  TYPE i
+                ev_found TYPE abap_bool.
+
+    "! One node of the derivation and everything under it. I_FORCED_MADE
+    "! says the stop and the value when the caller already knows them.
+    METHODS derive
+      IMPORTING i_name          TYPE string
+                i_upto          TYPE i
+                i_level         TYPE i
+                it_walked       TYPE string_table
+                i_forced_made   TYPE i DEFAULT 0
+                i_forced_value  TYPE string OPTIONAL
+      RETURNING VALUE(rv_id)    TYPE i.
+
+    "! A node that leads to the same code as its only child says nothing the
+    "! child does not, and gives way to it.
+    METHODS shrink
+      IMPORTING i_id      TYPE i
+                i_level   TYPE i
+                i_parent  TYPE i
+                it_above  TYPE int4_table.
+
+    METHODS kept
+      IMPORTING i_id         TYPE i
+                it_above     TYPE int4_table
+      RETURNING VALUE(rv_id) TYPE i.
+
+    METHODS same_code
+      IMPORTING i_a           TYPE i
+                i_b           TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    " One computed name a line reads, to be opened one level down.
+    TYPES: BEGIN OF ts_name,
+             name   TYPE string,
+             node   TYPE i,
+             early  TYPE abap_bool,
+             reader TYPE i,
+           END OF ts_name,
+           tt_name TYPE STANDARD TABLE OF ts_name WITH EMPTY KEY.
+
+    " A place left after a name, to be filled with its subscript once every
+    " value of its group is known.
+    TYPES: BEGIN OF ts_mark,
+             group TYPE string,
+             key   TYPE string,
+           END OF ts_mark,
+           BEGIN OF ts_ver,
+             group TYPE string,
+             key   TYPE string,
+             stop  TYPE i,
+           END OF ts_ver.
+
+    DATA: mt_mark  TYPE STANDARD TABLE OF ts_mark WITH EMPTY KEY,
+          mt_ver   TYPE STANDARD TABLE OF ts_ver WITH EMPTY KEY,
+          mv_num   TYPE abap_bool,
+          mt_later   TYPE tt_name,
+          mt_collect TYPE tt_name,
+          mv_show    TYPE abap_bool.
+
+    "! Where the value was made: the routine, the line and the stop; or that
+    "! the recording never changed it.
+    METHODS where
+      IMPORTING i_id           TYPE i
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! A decimal value as the formula writes it: four places at most.
+    METHODS rounded
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The value in brackets after a name, the whole value on hover.
+    METHODS value_span
+      IMPORTING i_value        TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! Literal fragments of the source coloured; a name keeps its own styling.
+    METHODS source_text
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! A name, linked to the statement that set it, with the value the
+    "! recording holds for it. I_READ is the value's own node when the link
+    "! leads elsewhere - to the statement that read it.
+    METHODS named
+      IMPORTING i_name         TYPE string
+                i_value        TYPE string
+                i_id           TYPE i
+                i_mark         TYPE string OPTIONAL
+                i_read         TYPE i DEFAULT 0
+                i_known        TYPE abap_bool DEFAULT abap_true
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS link
+      IMPORTING i_id           TYPE i
+                i_label        TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS equals
+      IMPORTING i_id           TYPE i
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The node the value was really made at: a value a call changed is made
+    "! where the routine computed it.
+    METHODS made
+      IMPORTING i_id         TYPE i
+      RETURNING VALUE(rv_id) TYPE i.
+
+    METHODS carrier_of
+      IMPORTING i_id         TYPE i
+      RETURNING VALUE(rv_id) TYPE i.
+
+    METHODS key_of
+      IMPORTING i_id          TYPE i
+      RETURNING VALUE(rv_key) TYPE string.
+
+    METHODS read_in
+      IMPORTING i_id         TYPE i
+                i_chain      TYPE string
+      RETURNING VALUE(rv_id) TYPE i.
+
+    "! Its step is a sum or a product, not one name: it is worth opening.
+    METHODS is_compound
+      IMPORTING i_id          TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! One step of the derivation: the right-hand side of the statement that
+    "! made the value, each name with the value it read.
+    METHODS step_text
+      IMPORTING i_id           TYPE i
+                i_collect      TYPE abap_bool DEFAULT abap_false
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! What the computed names of a step stand for, level by level.
+    METHODS decoding
+      IMPORTING it_name        TYPE tt_name
+                it_done        TYPE string_table
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS decode_list
+      IMPORTING it_entry       TYPE tt_name
+                it_done        TYPE string_table
+                i_level        TYPE i
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! Leaves a place after a name; FILL numbers it once every value of its
+    "! group is known.
+    METHODS mark
+      IMPORTING i_name         TYPE string
+                i_id           TYPE i
+                i_reader       TYPE i DEFAULT 0
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS fill
+      IMPORTING i_html         TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The statement that sets the name later in the run, for a value that
+    "! was read before it was set.
+    METHODS later_of
+      IMPORTING i_id         TYPE i
+      RETURNING VALUE(rv_id) TYPE i.
+
+    METHODS read_before_set
+      IMPORTING i_id           TYPE i
+                i_value        TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS empty_from_select
+      IMPORTING i_id           TYPE i
+                i_value        TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS is_empty
+      IMPORTING i_value       TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! What the run writes, by name: the first stop of each, so that a value
+    "! read before it was set can say where it was set.
+    METHODS written_later.
+
+    "! One node of the formula pane and everything under it.
+    " The value built up in one variable step after step, written as one
+    " product: each step read as K * A + C in the value before it.
+    TYPES: BEGIN OF ts_factor,
+             html TYPE string,
+             div  TYPE abap_bool,
+           END OF ts_factor,
+           tt_factor TYPE STANDARD TABLE OF ts_factor WITH EMPTY KEY,
+           BEGIN OF ts_term,
+             neg     TYPE abap_bool,
+             factors TYPE tt_factor,
+           END OF ts_term,
+           tt_term TYPE STANDARD TABLE OF ts_term WITH EMPTY KEY,
+           BEGIN OF ts_lin,
+             k TYPE tt_term,
+             c TYPE tt_term,
+           END OF ts_lin.
+
+    " One token of the right-hand side while it is read.
+    TYPES: BEGIN OF ts_ptok,
+             chain TYPE string,
+             text  TYPE string,
+           END OF ts_ptok,
+           tt_ptok TYPE STANDARD TABLE OF ts_ptok WITH EMPTY KEY.
+
+    " ABAP has no closures: what READ needs while the right-hand side is
+    " read is kept here, and saved and restored around a nested read.
+    DATA: mt_ptok    TYPE tt_ptok,
+          mv_pi      TYPE i,
+          mv_lin_err TYPE string,
+          mv_lin_key TYPE string,
+          mv_lin_at  TYPE i,
+          mt_lin_pth TYPE string_table.
+
+    METHODS term_html
+      IMPORTING is_term        TYPE ts_term
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS sum_html
+      IMPORTING it_sum         TYPE tt_term
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS negated
+      IMPORTING it_sum        TYPE tt_term
+      RETURNING VALUE(rt_sum) TYPE tt_term.
+
+    METHODS times
+      IMPORTING it_x          TYPE tt_term
+                it_y          TYPE tt_term
+      RETURNING VALUE(rt_sum) TYPE tt_term.
+
+    METHODS over
+      IMPORTING it_x          TYPE tt_term
+                it_y          TYPE tt_term
+      RETURNING VALUE(rt_sum) TYPE tt_term.
+
+    "! The right-hand side of a statement read as K * A + C in the value A
+    "! it carries. MV_LIN_ERR says why it is no product.
+    METHODS linear_in
+      IMPORTING i_id         TYPE i
+      RETURNING VALUE(rs_lin) TYPE ts_lin.
+
+    METHODS lin_sum     RETURNING VALUE(rs_lin) TYPE ts_lin.
+    METHODS lin_product RETURNING VALUE(rs_lin) TYPE ts_lin.
+    METHODS lin_factor  RETURNING VALUE(rs_lin) TYPE ts_lin.
+    METHODS lin_peek    RETURNING VALUE(rv_str) TYPE string.
+
+    METHODS lin_read
+      IMPORTING i_chain       TYPE string
+      RETURNING VALUE(rs_lin) TYPE ts_lin.
+
+    "! The value's own step depends on the value KEY stands for.
+    METHODS depends
+      IMPORTING i_id          TYPE i
+                i_key         TYPE string
+                it_seen       TYPE string_table
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! "the same as one rule": the first value and the rates, the sums in
+    "! between folded in.
+    METHODS product_form
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The whole derivation as one line, behind Optimized.
+    METHODS inline_text
+      IMPORTING i_id           TYPE i
+                it_seen        TYPE string_table
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS pane_node
+      IMPORTING i_id           TYPE i
+                i_root         TYPE abap_bool DEFAULT abap_false
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS plain_text
+      IMPORTING i_html         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS esc
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS int
+      IMPORTING i_id          TYPE i
+      RETURNING VALUE(rs_int) TYPE ts_int.
+
+    "! Hangs a node under its parent, keeping the order it was added in.
+    METHODS mark_child
+      IMPORTING i_parent   TYPE i
+                i_child    TYPE i
+                i_returned TYPE abap_bool DEFAULT abap_false
+                i_passed   TYPE abap_bool DEFAULT abap_false.
+
+ENDCLASS.
+
+
+CLASS zcl_smd_rec_formula IMPLEMENTATION.
+
+  METHOD constructor.
+
+    mo_model    = io_model.
+    mo_debugger = io_debugger.
+    mo_stmt     = io_stmt.
+    IF mo_stmt IS NOT BOUND.
+      mo_stmt = NEW zcl_smd_stmt( io_model ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD steps.
+
+    IF mt_step IS NOT INITIAL.
+      rt_step = mt_step.
+      RETURN.
+    ENDIF.
+
+    CHECK mo_debugger IS BOUND.
+
+    DATA(lv_index) = 0.
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
+      ADD 1 TO lv_index.
+      "a stop the recording read no values at only carries the value from
+      "before: the change was made later than it
+      READ TABLE mo_debugger->mt_vars_hist TRANSPORTING NO FIELDS
+        WITH KEY step = ls_step-step.
+      APPEND VALUE ts_step( index   = lv_index
+                            step    = ls_step-step
+                            depth   = ls_step-stacklevel
+                            include = ls_step-include
+                            line    = ls_step-line
+                            owner   = ls_step-eventname
+                            read    = xsdbool( sy-subrc = 0 ) ) TO mt_step.
+    ENDLOOP.
+
+    rt_step = mt_step.
+
+  ENDMETHOD.
+
+
+  METHOD depth_of.
+    READ TABLE steps( ) INTO DATA(ls_step) WITH KEY index = i_index.
+    IF sy-subrc = 0.
+      rv_depth = ls_step-depth.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD int.
+    READ TABLE mt_int INTO rs_int WITH KEY node-id = i_id.
+  ENDMETHOD.
+
+
+  METHOD has_values.
+    rv_yes = mv_values.
+  ENDMETHOD.
+
+
+  METHOD nodes.
+    rt_node = mt_shown.
+  ENDMETHOD.
+
+
+  METHOD value_at.
+
+    DATA(lt_step) = steps( ).
+    READ TABLE lt_step INTO DATA(ls_at) WITH KEY index = i_index.
+    IF sy-subrc <> 0.
+      READ TABLE lt_step INTO ls_at INDEX lines( lt_step ).
+      CHECK sy-subrc = 0.
+    ENDIF.
+
+    DATA(lv_name) = to_upper( condense( i_name ) ).
+    DATA(lv_base) = mo_stmt->head( lv_name ).
+    DATA(lv_rank) = 0.
+    DATA(lv_step) = 0.
+    DATA lr_ref TYPE REF TO data.
+
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
+      WHERE step <= ls_at-step.
+
+      DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
+      DATA(lv_own)  = to_upper( condense( CONV string( ls_hist-name ) ) ).
+
+      "the component itself beats the structure that holds it
+      DATA(lv_this) = 0.
+      IF lv_full = lv_name OR lv_own = lv_name.
+        lv_this = 2.
+      ELSEIF lv_own = lv_base OR mo_stmt->covers( i_base = lv_own i_name = lv_name ).
+        lv_this = 1.
+      ENDIF.
+      CHECK lv_this > 0.
+
+      IF lv_this > lv_rank OR ( lv_this = lv_rank AND ls_hist-step >= lv_step ).
+        lv_rank  = lv_this.
+        lv_step  = ls_hist-step.
+        lr_ref   = ls_hist-ref.
+      ENDIF.
+
+    ENDLOOP.
+
+    CHECK lr_ref IS BOUND.
+    rv_value = shown( lr_ref ).
+
+  ENDMETHOD.
+
+
+  METHOD value_known.
+
+    DATA(lt_step) = steps( ).
+    READ TABLE lt_step INTO DATA(ls_at) WITH KEY index = i_index.
+    IF sy-subrc <> 0.
+      READ TABLE lt_step INTO ls_at INDEX lines( lt_step ).
+      CHECK sy-subrc = 0.
+    ENDIF.
+
+    DATA(lv_name) = to_upper( condense( i_name ) ).
+    DATA(lv_base) = mo_stmt->head( lv_name ).
+
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
+      WHERE step <= ls_at-step.
+      DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
+      DATA(lv_own)  = to_upper( condense( CONV string( ls_hist-name ) ) ).
+      IF lv_full = lv_name OR lv_own = lv_name OR lv_own = lv_base
+        OR mo_stmt->covers( i_base = lv_own i_name = lv_name ).
+        rv_yes = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD shown.
+
+    FIELD-SYMBOLS <lv_any> TYPE any.
+
+    CHECK ir_data IS BOUND.
+
+    DATA(lo_descr) = cl_abap_typedescr=>describe_by_data_ref( ir_data ).
+
+    CASE lo_descr->type_kind.
+
+      WHEN cl_abap_typedescr=>typekind_table.
+        FIELD-SYMBOLS <lt_any> TYPE ANY TABLE.
+        ASSIGN ir_data->* TO <lt_any>.
+        IF sy-subrc = 0.
+          rv_value = |{ lines( <lt_any> ) } rows|.
+        ENDIF.
+
+      WHEN cl_abap_typedescr=>typekind_struct1
+        OR cl_abap_typedescr=>typekind_struct2.
+        rv_value = `structure`.
+
+      WHEN cl_abap_typedescr=>typekind_oref
+        OR cl_abap_typedescr=>typekind_iref.
+        rv_value = `object`.
+
+      WHEN OTHERS.
+        ASSIGN ir_data->* TO <lv_any>.
+        CHECK sy-subrc = 0.
+        rv_value = condense( CONV string( <lv_any> ) ).
+        "a packed number keeps its decimals as zeros (1200.000): the formula
+        "writes it without them
+        IF rv_value CS '.' AND rv_value CO '0123456789.- '.
+          WHILE strlen( rv_value ) > 1 AND substring( val = rv_value
+                                                      off = strlen( rv_value ) - 1 ) = '0'.
+            rv_value = substring( val = rv_value len = strlen( rv_value ) - 1 ).
+          ENDWHILE.
+          IF strlen( rv_value ) > 1 AND substring( val = rv_value
+                                                   off = strlen( rv_value ) - 1 ) = '.'.
+            rv_value = substring( val = rv_value len = strlen( rv_value ) - 1 ).
+          ENDIF.
+        ENDIF.
+
+    ENDCASE.
+
+  ENDMETHOD.
+
+
+  METHOD stmt_at.
+
+    READ TABLE steps( ) INTO DATA(ls_step) WITH KEY index = i_index.
+    CHECK sy-subrc = 0.
+    CHECK ls_step-include IS NOT INITIAL.
+
+    rs_stmt = mo_stmt->at( i_include = ls_step-include i_line = ls_step-line ).
+
+    IF rs_stmt IS INITIAL.
+      "no source for the include: the pane says its statements are shown by
+      "line
+      READ TABLE mt_said TRANSPORTING NO FIELDS
+        WITH KEY table_line = ls_step-include.
+      IF sy-subrc <> 0.
+        APPEND CONV string( ls_step-include ) TO mt_said.
+      ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD writes_at.
+    DATA(ls_stmt) = stmt_at( i_index ).
+    CHECK ls_stmt IS NOT INITIAL.
+    rv_yes = mo_stmt->writes( is_stmt = ls_stmt i_name = i_name ).
+  ENDMETHOD.
+
+
+  METHOD known.
+
+    IF mv_values = abap_true.
+      rv_yes = value_known( i_name = i_name i_index = lines( steps( ) ) ).
+      RETURN.
+    ENDIF.
+
+    LOOP AT steps( ) INTO DATA(ls_step).
+      IF writes_at( i_index = ls_step-index i_name = i_name ) = abap_true.
+        rv_yes = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD entered.
+    DATA(ls_stmt) = stmt_at( i_index - 1 ).
+    CHECK ls_stmt IS NOT INITIAL.
+    READ TABLE ls_stmt-binds TRANSPORTING NO FIELDS
+      WITH KEY formal = mo_stmt->head( i_name ).
+    rv_yes = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
+  METHOD change_of.
+
+    CLEAR: ev_made, ev_seen, ev_after, ev_found.
+
+    DATA(lt_step) = steps( ).
+    DATA(lv_upto) = i_upto.
+    IF lv_upto > lines( lt_step ).
+      lv_upto = lines( lt_step ).
+    ENDIF.
+    CHECK lv_upto >= 1.
+
+    "--- a recording of steps alone still says which statements ran: the
+    "--- value is then derived from the last of them that wrote it
+    IF mv_values = abap_false.
+      DATA(lv_i) = lv_upto - 1.
+      WHILE lv_i >= 1.
+        IF writes_at( i_index = lv_i i_name = i_name ) = abap_true.
+          ev_made  = lv_i.
+          ev_seen  = lv_i + 1.
+          ev_after = lv_i + 1.
+          ev_found = abap_true.
+          RETURN.
+        ENDIF.
+        SUBTRACT 1 FROM lv_i.
+      ENDWHILE.
+      RETURN.
+    ENDIF.
+
+    "--- the recording is a change log: the row written for the name is the
+    "--- stop the change is seen at. VERTEX has to find it by comparing a
+    "--- stop with the one before; here it is recorded.
+    READ TABLE lt_step INTO DATA(ls_upto) WITH KEY index = lv_upto.
+    CHECK sy-subrc = 0.
+
+    DATA(lv_name) = to_upper( condense( i_name ) ).
+    DATA(lv_base) = mo_stmt->head( lv_name ).
+    DATA(lv_rank) = 0.
+    DATA(lv_step) = 0.
+
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
+      WHERE step <= ls_upto-step.
+
+      DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
+      DATA(lv_own)  = to_upper( condense( CONV string( ls_hist-name ) ) ).
+
+      DATA(lv_this) = 0.
+      IF lv_full = lv_name OR lv_own = lv_name.
+        lv_this = 2.
+      ELSEIF lv_own = lv_base OR mo_stmt->covers( i_base = lv_own i_name = lv_name ).
+        lv_this = 1.
+      ENDIF.
+      CHECK lv_this > 0.
+
+      IF lv_this > lv_rank OR ( lv_this = lv_rank AND ls_hist-step >= lv_step ).
+        lv_rank = lv_this.
+        lv_step = ls_hist-step.
+      ENDIF.
+
+    ENDLOOP.
+
+    "never changed up to here: the value came from before the recording, or
+    "from code the recording did not stop in
+    CHECK lv_step > 0.
+
+    READ TABLE lt_step INTO DATA(ls_seen) WITH KEY step = lv_step.
+    CHECK sy-subrc = 0.
+    DATA(lv_seen) = ls_seen-index.
+
+    "the statement that made it ran at the stop before
+    DATA(lv_made) = lv_seen - 1.
+    CHECK lv_made >= 1.
+
+    "a stop the recording read no values at only carries the value from
+    "before: the change was made after the last stop that was read, by the
+    "last statement since then that writes the name
+    READ TABLE lt_step INTO DATA(ls_made) WITH KEY index = lv_made.
+    IF sy-subrc = 0 AND ls_made-read = abap_false.
+      DATA(lv_last) = lv_made.
+      WHILE lv_last > 1.
+        READ TABLE lt_step INTO DATA(ls_back) WITH KEY index = lv_last.
+        IF sy-subrc <> 0 OR ls_back-read = abap_true.
+          EXIT.
+        ENDIF.
+        SUBTRACT 1 FROM lv_last.
+      ENDWHILE.
+      lv_made = lv_last.
+      DATA(lv_between) = lv_seen - 1.
+      WHILE lv_between > lv_last.
+        IF depth_of( lv_between ) = depth_of( lv_seen )
+          AND writes_at( i_index = lv_between i_name = i_name ) = abap_true.
+          lv_made = lv_between.
+          EXIT.
+        ENDIF.
+        SUBTRACT 1 FROM lv_between.
+      ENDWHILE.
+    ENDIF.
+
+    "a change seen on coming back from a call was made by the call: the
+    "statement is the last stop at the depth the change is seen at
+    WHILE lv_made > 1 AND depth_of( lv_made ) > depth_of( lv_seen ).
+      SUBTRACT 1 FROM lv_made.
+    ENDWHILE.
+
+    "the value is there from the stop after the statement that made it
+    ev_after = lv_made + 1.
+
+    "SAP stops on the calling line again when the call returns, before the
+    "assignment: that stop is no statement of its own - the call is the stop
+    "before the routine was entered
+    DATA(lv_entry) = lv_made - 1.
+    WHILE lv_entry > 1 AND depth_of( lv_entry ) > depth_of( lv_made ).
+      SUBTRACT 1 FROM lv_entry.
+    ENDWHILE.
+    IF lv_entry >= 1 AND lv_entry < lv_made - 1
+      AND depth_of( lv_entry ) = depth_of( lv_made ).
+      READ TABLE lt_step INTO DATA(ls_entry) WITH KEY index = lv_entry.
+      READ TABLE lt_step INTO DATA(ls_here) WITH KEY index = lv_made.
+      IF ls_entry-include = ls_here-include AND ls_entry-line = ls_here-line.
+        lv_made = lv_entry.
+      ENDIF.
+    ENDIF.
+
+    ev_made  = lv_made.
+    ev_seen  = lv_seen.
+    ev_found = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD returned_by.
+
+    CLEAR: ev_name, ev_made, ev_found.
+
+    DATA(lt_step) = steps( ).
+    DATA(lv_part) = mo_stmt->tail( i_name ).
+
+    "the routine's stops: from the call to the first stop back at its depth
+    DATA(lv_end) = i_made + 1.
+    WHILE lv_end <= lines( lt_step ) AND depth_of( lv_end ) > depth_of( i_made ).
+      ADD 1 TO lv_end.
+    ENDWHILE.
+    DATA(lv_inside) = lv_end - 1.
+    CHECK lv_inside > i_made.
+
+    "the routine's own name for the value: the statement that last wrote the
+    "same component inside the call, or the whole structure that holds it
+    IF lv_part IS NOT INITIAL.
+      DATA(lv_i) = lv_end - 1.
+      WHILE lv_i > i_made.
+        IF depth_of( lv_i ) = depth_of( i_made ) + 1.
+          DATA(ls_stmt) = stmt_at( lv_i ).
+          DATA(lv_hit) = ``.
+          LOOP AT ls_stmt-targets INTO DATA(lv_target).
+            IF lv_target CP |*-{ lv_part }|.
+              lv_hit = lv_target.
+              EXIT.
+            ENDIF.
+          ENDLOOP.
+          IF lv_hit IS INITIAL.
+            LOOP AT ls_stmt-targets INTO lv_target
+              WHERE table_line NS '-' AND table_line NS '('.
+              lv_hit = |{ lv_target }-{ lv_part }|.
+              EXIT.
+            ENDLOOP.
+          ENDIF.
+          IF lv_hit IS NOT INITIAL.
+            ev_name  = lv_hit.
+            ev_made  = lv_i.
+            ev_found = abap_true.
+            RETURN.
+          ENDIF.
+        ENDIF.
+        SUBTRACT 1 FROM lv_i.
+      ENDWHILE.
+    ENDIF.
+
+    CHECK mv_values = abap_true.
+
+    "a value with no component is matched by value at the routine's last stop
+    CHECK value_known( i_name = i_name i_index = i_seen ) = abap_true.
+    DATA(lv_want) = value_at( i_name = i_name i_index = i_seen ).
+
+    READ TABLE lt_step INTO DATA(ls_inside) WITH KEY index = lv_inside.
+    CHECK sy-subrc = 0.
+
+    DATA(lv_head) = mo_stmt->head( i_name ).
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
+      WHERE step <= ls_inside-step.
+
+      DATA(lv_cand) = to_upper( condense( CONV string( ls_hist-name ) ) ).
+      CHECK lv_cand <> lv_head.
+      IF lv_part IS NOT INITIAL.
+        lv_cand = |{ lv_cand }-{ lv_part }|.
+      ENDIF.
+
+      CHECK value_known( i_name = lv_cand i_index = lv_inside ) = abap_true.
+      CHECK value_at( i_name = lv_cand i_index = lv_inside ) = lv_want.
+
+      change_of( EXPORTING i_name   = lv_cand
+                           i_upto   = lv_inside
+                 IMPORTING ev_made  = DATA(lv_made)
+                           ev_found = DATA(lv_has) ).
+      CHECK lv_has = abap_true.
+
+      ev_name  = lv_cand.
+      ev_made  = lv_made.
+      ev_found = abap_true.
+      RETURN.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD derive.
+
+    ADD 1 TO mv_count.
+    rv_id = mv_count.
+
+    DATA(lt_step) = steps( ).
+    DATA(lv_upto) = i_upto.
+    IF lv_upto > lines( lt_step ).
+      lv_upto = lines( lt_step ).
+    ENDIF.
+
+    DATA ls_int TYPE ts_int.
+    ls_int-node-id    = rv_id.
+    ls_int-node-level = i_level.
+    ls_int-node-var   = i_name.
+    ls_int-node-value = value_at( i_name = i_name i_index = lv_upto ).
+
+    DATA(lv_made) = 0.
+    DATA(lv_seen) = 0.
+    DATA(lv_after) = 0.
+    DATA(lv_found) = abap_false.
+
+    IF i_forced_made > 0.
+      lv_made  = i_forced_made.
+      lv_seen  = i_forced_made + 1.
+      lv_after = lv_seen.
+      lv_found = abap_true.
+    ELSE.
+      change_of( EXPORTING i_name   = i_name
+                           i_upto   = lv_upto
+                 IMPORTING ev_made  = lv_made
+                           ev_seen  = lv_seen
+                           ev_after = lv_after
+                           ev_found = lv_found ).
+    ENDIF.
+
+    "the guard is the name at a stop, not the name: X = X + Y reads the X of
+    "an earlier stop, which is derived too
+    DATA(lv_guard) = |{ to_upper( i_name ) }@{ lv_made }|.
+    IF lv_found = abap_true.
+      READ TABLE it_walked TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
+      IF sy-subrc = 0.
+        lv_found = abap_false.
+      ENDIF.
+    ENDIF.
+
+    IF lv_found = abap_false OR mv_count > c_max_node.
+      ls_int-node-outside = abap_true.
+      ls_int-node-text    = i_name.
+      APPEND ls_int TO mt_int.
+      RETURN.
+    ENDIF.
+
+    READ TABLE lt_step INTO DATA(ls_made) WITH KEY index = lv_made.
+    DATA(ls_stmt) = stmt_at( lv_made ).
+
+    ls_int-node-include  = ls_made-include.
+    ls_int-node-line     = ls_made-line.
+    ls_int-node-location = ls_made-owner.
+    ls_int-node-stop     = lv_made.
+    ls_int-node-seen     = COND i( WHEN lv_after > 0 THEN lv_after ELSE lv_seen ).
+    ls_int-node-before   = value_at( i_name = i_name i_index = lv_made ).
+    IF i_forced_made > 0 AND i_forced_value IS SUPPLIED.
+      ls_int-node-value = i_forced_value.
+    ELSE.
+      ls_int-node-value = value_at( i_name = i_name i_index = lv_seen ).
+    ENDIF.
+
+    IF value_known( i_name = 'SY-SUBRC' i_index = lv_made ) = abap_true.
+      ls_int-node-subrc = value_at( i_name = 'SY-SUBRC' i_index = lv_made ).
+    ENDIF.
+
+    IF ls_stmt IS INITIAL.
+      ls_int-node-text = |line { ls_made-line }|.
+    ELSE.
+      ls_int-node-text = ls_stmt-text.
+      ls_int-rhs       = ls_stmt-pieces.
+      ls_int-node-has_rhs = xsdbool( ls_stmt-pieces IS NOT INITIAL ).
+    ENDIF.
+
+    "set on entering a call: a parameter, given by the call's arguments. In
+    "the expression it stays a name.
+    IF mv_values = abap_true AND i_forced_made = 0
+      AND depth_of( lv_seen ) > depth_of( lv_made ).
+      ls_int-node-parameter = abap_true.
+      ls_int-node-has_rhs   = abap_false.
+      CLEAR ls_int-rhs.
+      ls_int-node-text      = |parameter of { ls_int-node-text }|.
+    ENDIF.
+
+    APPEND ls_int TO mt_int.
+
+    DATA(lt_path) = it_walked.
+    APPEND lv_guard TO lt_path.
+
+    "--- changed by a call: the value came back from the routine it ran
+    DATA(lv_called) = abap_false.
+    IF mv_values = abap_true.
+      lv_called = xsdbool( lv_seen - 1 > lv_made ).
+    ELSE.
+      lv_called = xsdbool( depth_of( lv_made + 1 ) > depth_of( lv_made )
+                           AND ls_int-node-parameter = abap_false ).
+    ENDIF.
+
+    IF lv_called = abap_true.
+      returned_by( EXPORTING i_name   = i_name
+                             i_seen   = lv_seen
+                             i_made   = lv_made
+                   IMPORTING ev_name  = DATA(lv_back)
+                             ev_made  = DATA(lv_bmade)
+                             ev_found = DATA(lv_bok) ).
+      IF lv_bok = abap_true.
+        DATA(lv_child) = derive( i_name         = lv_back
+                                 i_upto         = lv_bmade
+                                 i_level        = i_level + 1
+                                 it_walked      = lt_path
+                                 i_forced_made  = lv_bmade
+                                 i_forced_value = ls_int-node-value ).
+        mark_child( i_parent = rv_id i_child = lv_child i_returned = abap_true ).
+      ENDIF.
+    ENDIF.
+
+    "--- a parameter came from the argument the call passed it
+    DATA(lv_part) = mo_stmt->tail( i_name ).
+    DATA(lv_head) = mo_stmt->head( i_name ).
+
+    IF ls_int-node-parameter = abap_true AND ls_stmt IS NOT INITIAL.
+      READ TABLE ls_stmt-binds INTO DATA(ls_bind) WITH KEY formal = lv_head.
+      IF sy-subrc = 0.
+        DATA(lv_carry) = ls_bind-actual.
+        IF lv_part IS NOT INITIAL AND lv_carry NS '-'.
+          lv_carry = |{ lv_carry }-{ lv_part }|.
+        ENDIF.
+        lv_child = derive( i_name    = lv_carry
+                           i_upto    = lv_made
+                           i_level   = i_level + 1
+                           it_walked = lt_path ).
+        mark_child( i_parent = rv_id i_child = lv_child i_passed = abap_true ).
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    "--- what the statement read. A whole structure copied carries the
+    "--- component the value is: LS_CONTEXT-AMOUNT is read.
+    CHECK ls_stmt IS NOT INITIAL.
+    DATA(lv_whole) = abap_false.
+    IF lv_part IS NOT INITIAL.
+      READ TABLE ls_stmt-targets TRANSPORTING NO FIELDS WITH KEY table_line = lv_head.
+      lv_whole = xsdbool( sy-subrc = 0 ).
+    ENDIF.
+
+    LOOP AT ls_stmt-reads INTO DATA(lv_read).
+      DATA(lv_name) = lv_read.
+      IF lv_whole = abap_true AND lv_name NS '-' AND lv_name NS '('.
+        lv_name = |{ lv_name }-{ lv_part }|.
+      ENDIF.
+      CHECK known( lv_name ) = abap_true.
+      lv_child = derive( i_name    = lv_name
+                         i_upto    = lv_made
+                         i_level   = i_level + 1
+                         it_walked = lt_path ).
+      mark_child( i_parent = rv_id i_child = lv_child ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD mark_child.
+
+    CHECK i_child > 0.
+
+    READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_parent>) WITH KEY node-id = i_parent.
+    CHECK sy-subrc = 0.
+    APPEND i_child TO <ls_parent>-children.
+
+    READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_child>) WITH KEY node-id = i_child.
+    CHECK sy-subrc = 0.
+    <ls_child>-node-parent   = i_parent.
+    <ls_child>-node-returned = i_returned.
+    <ls_child>-node-passed   = i_passed.
+
+  ENDMETHOD.
+
+
+  METHOD same_code.
+
+    DATA(ls_a) = int( i_a ).
+    DATA(ls_b) = int( i_b ).
+    rv_yes = xsdbool( ls_a-node-include IS NOT INITIAL
+                      AND ls_a-node-include = ls_b-node-include
+                      AND ls_a-node-line = ls_b-node-line ).
+
+  ENDMETHOD.
+
+
+  METHOD kept.
+
+    rv_id = i_id.
+
+    DO 20 TIMES.
+      DATA(ls_int) = int( rv_id ).
+      IF lines( ls_int-children ) <> 1.
+        EXIT.
+      ENDIF.
+      DATA(lv_only) = ls_int-children[ 1 ].
+
+      DATA(lv_give) = same_code( i_a = rv_id i_b = lv_only ).
+      IF lv_give = abap_false AND ls_int-node-parameter = abap_true.
+        LOOP AT it_above INTO DATA(lv_up).
+          IF same_code( i_a = lv_up i_b = rv_id ) = abap_true.
+            lv_give = abap_true.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+      ENDIF.
+      IF lv_give = abap_false.
+        EXIT.
+      ENDIF.
+
+      rv_id = lv_only.
+    ENDDO.
+
+  ENDMETHOD.
+
+
+  METHOD shrink.
+
+    DATA(lv_id) = kept( i_id = i_id it_above = it_above ).
+    DATA(ls_int) = int( lv_id ).
+
+    DATA(ls_node) = ls_int-node.
+    ls_node-level  = i_level.
+    ls_node-parent = i_parent.
+    "a value is there from the stop it is seen at - a call's result only
+    "once the call returns
+    IF ls_node-seen > 0 AND ls_node-seen > mv_at.
+      ls_node-pending = abap_true.
+    ENDIF.
+    APPEND ls_node TO mt_shown.
+
+    DATA(lt_above) = it_above.
+    APPEND lv_id TO lt_above.
+
+    LOOP AT ls_int-children INTO DATA(lv_child).
+      shrink( i_id     = lv_child
+              i_level  = i_level + 1
+              i_parent = ls_node-id
+              it_above = lt_above ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD build.
+
+    CLEAR: ev_error, mt_int, mt_shown, mt_said, mv_root, mv_count.
+
+    DATA(lv_var) = to_upper( condense( i_var ) ).
+    IF lv_var IS INITIAL.
+      ev_error = `Choose a value in Variables first.`.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_step) = steps( ).
+    IF lt_step IS INITIAL.
+      ev_error = `Nothing is recorded yet.`.
+      RETURN.
+    ENDIF.
+
+    "a recording of steps alone - no values - still says which statements ran
+    mv_values = xsdbool( mo_debugger->mt_vars_hist IS NOT INITIAL ).
+
+    mv_at = i_at.
+    IF mv_at <= 0 OR mv_at > lines( lt_step ).
+      mv_at = lines( lt_step ).
+    ENDIF.
+
+    "the formula is the one the whole recording gives; at an earlier stop the
+    "part computed by then has its values, a statement still to run has none
+    DATA lt_walked TYPE string_table.
+    mv_root = derive( i_name    = lv_var
+                      i_upto    = lines( lt_step )
+                      i_level   = 0
+                      it_walked = lt_walked ).
+
+    DATA lt_above TYPE int4_table.
+    shrink( i_id     = mv_root
+            i_level  = 0
+            i_parent = 0
+            it_above = lt_above ).
+
+  ENDMETHOD.
+
+
+  METHOD esc.
+    rv_text = escape( val = i_text format = cl_abap_format=>e_html_text ).
+  ENDMETHOD.
+
+
+  METHOD plain_text.
+    rv_text = i_html.
+    REPLACE ALL OCCURRENCES OF PCRE '<span class="rf-value"[^>]*>[^<]*</span>'
+      IN rv_text WITH ``.
+    REPLACE ALL OCCURRENCES OF PCRE '<[^>]*>' IN rv_text WITH ``.
+    rv_text = condense( rv_text ).
+  ENDMETHOD.
+
+
+  METHOD where.
+
+    DATA(ls_int) = int( i_id ).
+
+    IF ls_int-node-outside = abap_true.
+      rv_text = `not changed in the record`.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_at) = ls_int-node-location.
+    IF lv_at CS '->'.
+      SPLIT lv_at AT '->' INTO lv_at DATA(lv_rest).
+      CLEAR lv_rest.
+    ENDIF.
+    IF lv_at IS INITIAL.
+      lv_at = ls_int-node-include.
+    ENDIF.
+
+    READ TABLE steps( ) INTO DATA(ls_step) WITH KEY index = ls_int-node-stop.
+    rv_text = |{ lv_at }:{ ls_int-node-line } &#183; stop { ls_step-step }|.
+
+  ENDMETHOD.
+
+
+  METHOD rounded.
+
+    rv_text = i_text.
+    CHECK rv_text CS '.'.
+    CHECK rv_text CO '0123456789.-'.
+
+    SPLIT rv_text AT '.' INTO DATA(lv_whole) DATA(lv_frac).
+    CHECK lv_frac IS NOT INITIAL.
+    CHECK strlen( lv_frac ) > 4.
+
+    "four places at most; the whole value stays on hover
+    TRY.
+        DATA(lv_num) = CONV decfloat34( rv_text ).
+      CATCH cx_sy_conversion_no_number.
+        rv_text = i_text.
+        RETURN.
+    ENDTRY.
+    rv_text = condense( |{ lv_num DECIMALS = 4 }| ).
+
+    "and without the zeros four places leave behind
+    WHILE rv_text CS '.' AND strlen( rv_text ) > 1
+      AND substring( val = rv_text off = strlen( rv_text ) - 1 ) = '0'.
+      rv_text = substring( val = rv_text len = strlen( rv_text ) - 1 ).
+    ENDWHILE.
+    IF strlen( rv_text ) > 1
+      AND substring( val = rv_text off = strlen( rv_text ) - 1 ) = '.'.
+      rv_text = substring( val = rv_text len = strlen( rv_text ) - 1 ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD value_span.
+
+    DATA(lv_text) = COND string( WHEN i_value IS INITIAL THEN `empty` ELSE i_value ).
+    DATA(lv_short) = rounded( lv_text ).
+
+    IF lv_short = lv_text.
+      rv_html = |<span class="rf-value"> ({ esc( lv_short ) })</span>|.
+    ELSE.
+      rv_html = |<span class="rf-value" title="{ esc( lv_text ) }">|
+             && | ({ esc( lv_short ) })</span>|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD source_text.
+
+    "the words of the language, the literals and the numbers of a statement,
+    "coloured; a name is linked and keeps its own styling
+    DATA(lv_kw) =
+      ' SELECT SINGLE FROM WHERE INTO CORRESPONDING FIELDS OF TABLE DATA NEW VALUE' &&
+      ' CONV WHEN THEN ELSE IF ENDIF CASE ENDCASE COND SWITCH CHANGING EXPORTING' &&
+      ' IMPORTING RECEIVING RETURNING ABAP_TRUE ABAP_FALSE REDUCE FOR LET BASE '.
+
+    SPLIT i_text AT ` ` INTO TABLE DATA(lt_word).
+    LOOP AT lt_word INTO DATA(lv_word).
+      DATA(lv_piece) = ``.
+      IF lv_word IS INITIAL.
+        CONTINUE.
+      ELSEIF lv_word(1) = `'` OR lv_word(1) = '`'.
+        lv_piece = |<span class="rf-string">{ esc( lv_word ) }</span>|.
+      ELSEIF lv_word CO '0123456789.,-' AND lv_word CA '0123456789'.
+        lv_piece = |<span class="rf-number">{ esc( lv_word ) }</span>|.
+      ELSEIF lv_kw CS | { to_upper( lv_word ) } |.
+        lv_piece = |<span class="rf-keyword">{ esc( lv_word ) }</span>|.
+      ELSE.
+        lv_piece = esc( lv_word ).
+      ENDIF.
+      IF rv_html IS INITIAL.
+        rv_html = lv_piece.
+      ELSE.
+        rv_html = |{ rv_html } { lv_piece }|.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD link.
+
+    DATA(ls_int) = int( i_id ).
+
+    IF i_id = 0 OR ls_int-node-include IS INITIAL.
+      rv_html = i_label.
+      RETURN.
+    ENDIF.
+
+    rv_html = |<a class="pt" href="sapevent:SMDFGO_{ ls_int-node-include }_|
+           && |{ ls_int-node-line }_{ ls_int-node-stop }" title="|
+           && |{ esc( |Open the statement that set it: { where( i_id ) }| ) }">|
+           && |{ i_label }</a>|.
+
+  ENDMETHOD.
+
+
+  METHOD equals.
+
+    DATA(ls_int) = int( i_id ).
+    IF ls_int-node-pending = abap_true.
+      rv_html = `<span class="rf-pending">=</span>`.
+    ELSE.
+      rv_html = `<span class="rf-assigned">=</span>`.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD is_empty.
+    DATA(lv_text) = condense( i_value ).
+    rv_yes = xsdbool( lv_text IS INITIAL
+                      OR ( lv_text CO '0.,' AND lv_text CA '0' ) ).
+  ENDMETHOD.
+
+
+  METHOD written_later.
+
+    CLEAR mt_later.
+
+    "only a write of a value counts: a structure filled with the field empty
+    "does not set it
+    LOOP AT mt_shown INTO DATA(ls_node) WHERE outside = abap_false.
+      CHECK is_empty( ls_node-value ) = abap_false.
+
+      DATA(lt_key) = VALUE string_table( ( to_upper( ls_node-var ) ) ).
+      DATA(lv_tail) = mo_stmt->tail( ls_node-var ).
+      IF lv_tail IS NOT INITIAL.
+        APPEND |~{ lv_tail }| TO lt_key.
+      ENDIF.
+
+      LOOP AT lt_key INTO DATA(lv_key).
+        READ TABLE mt_later ASSIGNING FIELD-SYMBOL(<ls_old>)
+          WITH KEY name = lv_key.
+        IF sy-subrc = 0.
+          DATA(ls_old) = int( <ls_old>-node ).
+          IF ls_old-node-stop > ls_node-stop.
+            <ls_old>-node = ls_node-id.
+          ENDIF.
+        ELSE.
+          APPEND VALUE ts_name( name = lv_key node = ls_node-id ) TO mt_later.
+        ENDIF.
+      ENDLOOP.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD later_of.
+
+    CHECK i_id > 0.
+    DATA(ls_int) = int( i_id ).
+
+    READ TABLE mt_later INTO DATA(ls_later)
+      WITH KEY name = to_upper( ls_int-node-var ).
+    IF sy-subrc <> 0.
+      DATA(lv_tail) = mo_stmt->tail( ls_int-node-var ).
+      CHECK lv_tail IS NOT INITIAL.
+      READ TABLE mt_later INTO ls_later WITH KEY name = |~{ lv_tail }|.
+      CHECK sy-subrc = 0.
+    ENDIF.
+
+    rv_id = ls_later-node.
+
+  ENDMETHOD.
+
+
+  METHOD read_before_set.
+
+    CHECK i_id > 0.
+    CHECK is_empty( i_value ) = abap_true.
+
+    DATA(lv_later) = later_of( i_id ).
+    CHECK lv_later > 0 AND lv_later <> i_id.
+
+    DATA(ls_later) = int( lv_later ).
+    CHECK is_empty( ls_later-node-value ) = abap_false.
+
+    DATA(ls_int) = int( i_id ).
+    IF ls_int-node-outside = abap_false AND ls_later-node-stop <= ls_int-node-stop.
+      RETURN.
+    ENDIF.
+
+    READ TABLE steps( ) INTO DATA(ls_step) WITH KEY index = ls_later-node-stop.
+    rv_text = |Read before it was set: the run sets |
+           && |{ to_lower( ls_later-node-var ) } later, at stop { ls_step-step }|.
+
+  ENDMETHOD.
+
+
+  METHOD empty_from_select.
+
+    CHECK i_id > 0.
+    DATA(ls_int) = int( i_id ).
+    CHECK ls_int-node-outside = abap_false.
+    CHECK to_upper( ls_int-node-text ) CP 'SELECT*'.
+
+    IF ls_int-node-subrc IS NOT INITIAL AND ls_int-node-subrc <> '0'.
+      rv_text = |SELECT found nothing (sy-subrc { ls_int-node-subrc }): |
+             && |the value stayed as it was|.
+      RETURN.
+    ENDIF.
+
+    CHECK is_empty( i_value ) = abap_true.
+    IF ls_int-node-subrc IS INITIAL.
+      rv_text = `SELECT gave an empty value`.
+    ELSE.
+      rv_text = `SELECT found a row whose field is empty (sy-subrc 0)`.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD named.
+
+    DATA(lv_own) = COND i( WHEN i_read > 0 THEN i_read ELSE i_id ).
+    DATA(lv_label) = link( i_id = i_id
+                           i_label = |{ esc( to_lower( i_name ) ) }{ i_mark }| ).
+
+    DATA(lv_why) = read_before_set( i_id = lv_own i_value = i_value ).
+    IF lv_why IS INITIAL.
+      lv_why = empty_from_select( i_id = lv_own i_value = i_value ).
+    ENDIF.
+
+    DATA(lv_shown) = ``.
+    DATA(ls_int) = int( i_id ).
+    IF mv_show = abap_true AND i_known = abap_true
+      AND NOT ( i_id > 0 AND ls_int-node-pending = abap_true ).
+      lv_shown = value_span( i_value ).
+    ENDIF.
+
+    IF lv_why IS NOT INITIAL.
+      rv_html = |<span class="rf-empty" title="{ esc( lv_why ) }">|
+             && |{ lv_label }{ lv_shown }</span>|.
+    ELSE.
+      rv_html = |{ lv_label }{ lv_shown }|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD carrier_of.
+
+    DATA(ls_int) = int( i_id ).
+
+    "the value a call gave back, or the argument a parameter was given
+    LOOP AT ls_int-children INTO DATA(lv_child).
+      DATA(ls_child) = int( lv_child ).
+      IF ls_child-node-outside = abap_false
+        AND ( ls_child-node-returned = abap_true OR ls_child-node-passed = abap_true ).
+        rv_id = lv_child.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    DATA(lv_tail) = mo_stmt->tail( ls_int-node-var ).
+    CHECK lv_tail IS NOT INITIAL.
+
+    LOOP AT ls_int-children INTO lv_child.
+      ls_child = int( lv_child ).
+      CHECK ls_child-node-outside = abap_false.
+      CHECK mo_stmt->tail( ls_child-node-var ) = lv_tail.
+      "a name the statement itself reads is no carrier
+      READ TABLE ls_int-rhs TRANSPORTING NO FIELDS
+        WITH KEY chain = ls_child-node-var.
+      CHECK sy-subrc <> 0.
+      rv_id = lv_child.
+      RETURN.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD made.
+
+    rv_id = i_id.
+    DATA lt_seen TYPE int4_table.
+
+    DO 20 TIMES.
+      DATA(ls_int) = int( rv_id ).
+      IF ls_int-node-outside = abap_true.
+        EXIT.
+      ENDIF.
+      READ TABLE lt_seen TRANSPORTING NO FIELDS WITH KEY table_line = rv_id.
+      IF sy-subrc = 0.
+        EXIT.
+      ENDIF.
+      APPEND rv_id TO lt_seen.
+      DATA(lv_next) = carrier_of( rv_id ).
+      IF lv_next = 0.
+        EXIT.
+      ENDIF.
+      rv_id = lv_next.
+    ENDDO.
+
+  ENDMETHOD.
+
+
+  METHOD key_of.
+    DATA(ls_int) = int( made( i_id ) ).
+    rv_key = |{ ls_int-node-var }@{ ls_int-node-stop }|.
+  ENDMETHOD.
+
+
+  METHOD read_in.
+    DATA(ls_int) = int( i_id ).
+    LOOP AT ls_int-children INTO DATA(lv_child).
+      DATA(ls_child) = int( lv_child ).
+      IF ls_child-node-var = i_chain.
+        rv_id = lv_child.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD is_compound.
+
+    DATA(lv_at) = made( i_id ).
+    DATA(ls_int) = int( lv_at ).
+    CHECK ls_int-node-outside = abap_false.
+    CHECK ls_int-rhs IS NOT INITIAL.
+
+    DATA(lv_keep) = mv_show.
+    CLEAR mv_show.
+    DATA(lv_text) = plain_text( step_text( lv_at ) ).
+    mv_show = lv_keep.
+
+    rv_yes = xsdbool( lv_text CS ` ` ).
+
+  ENDMETHOD.
+
+
+  METHOD mark.
+
+    CHECK mv_num = abap_true.
+    CHECK i_id > 0.
+
+    DATA(lv_at) = made( i_id ).
+    DATA(ls_at) = int( lv_at ).
+    DATA(lv_low) = to_lower( i_name ).
+
+    "a component belongs to a structure handed on from routine to routine and
+    "is one variable wherever it is read; a plain name is each routine's own
+    DATA(lv_group) = lv_low.
+    IF lv_low NS '-'.
+      DATA(lv_in) = COND i( WHEN ls_at-node-outside = abap_true AND i_reader > 0
+                            THEN i_reader ELSE lv_at ).
+      DATA(ls_in) = int( lv_in ).
+      DATA(lv_rout) = ls_in-node-location.
+      IF lv_rout CS '->'.
+        SPLIT lv_rout AT '->' INTO lv_rout DATA(lv_rest).
+        CLEAR lv_rest.
+      ENDIF.
+      lv_group = |{ lv_low }|{ lv_rout }|.
+    ENDIF.
+
+    DATA(lv_key) = COND string( WHEN ls_at-node-outside = abap_true
+                                THEN `given` ELSE key_of( lv_at ) ).
+
+    READ TABLE mt_ver TRANSPORTING NO FIELDS
+      WITH KEY group = lv_group key = lv_key.
+    IF sy-subrc <> 0.
+      APPEND VALUE ts_ver( group = lv_group
+                           key   = lv_key
+                           stop  = COND i( WHEN ls_at-node-outside = abap_true
+                                           THEN -1 ELSE ls_at-node-stop ) ) TO mt_ver.
+    ENDIF.
+
+    APPEND VALUE ts_mark( group = lv_group key = lv_key ) TO mt_mark.
+    rv_html = |<!--m{ lines( mt_mark ) }-->|.
+
+  ENDMETHOD.
+
+
+  METHOD fill.
+
+    CONSTANTS lc_sub TYPE string VALUE '&#8320;&#8321;&#8322;&#8323;&#8324;&#8325;&#8326;&#8327;&#8328;&#8329;'.
+
+    rv_html = i_html.
+
+    LOOP AT mt_mark INTO DATA(ls_mark).
+      DATA(lv_ix) = sy-tabix.
+
+      "the values of the group, in the order they were made
+      DATA(lt_ver) = mt_ver.
+      DELETE lt_ver WHERE group <> ls_mark-group.
+      SORT lt_ver BY stop ASCENDING.
+
+      DATA(lv_text) = ``.
+      IF lines( lt_ver ) > 1.
+        READ TABLE lt_ver TRANSPORTING NO FIELDS WITH KEY key = ls_mark-key.
+        DATA(lv_no) = sy-tabix.
+        DATA(lv_digits) = |{ lv_no }|.
+        DATA(lv_d) = 1.
+        WHILE lv_d <= strlen( lv_digits ).
+          DATA(lv_one) = CONV i( substring( val = lv_digits off = lv_d - 1 len = 1 ) ).
+          lv_text = |{ lv_text }{ substring( val = lc_sub off = lv_one * 7 len = 7 ) }|.
+          ADD 1 TO lv_d.
+        ENDWHILE.
+      ENDIF.
+
+      REPLACE ALL OCCURRENCES OF |<!--m{ lv_ix }-->| IN rv_html WITH lv_text.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD step_text.
+
+    DATA(lv_at) = made( i_id ).
+    DATA(ls_at) = int( lv_at ).
+
+    IF ls_at-node-outside = abap_true OR ls_at-rhs IS INITIAL.
+      rv_html = named( i_name  = ls_at-node-var
+                       i_value = ls_at-node-value
+                       i_id    = lv_at
+                       i_mark  = mark( i_name = ls_at-node-var i_id = lv_at ) ).
+      RETURN.
+    ENDIF.
+
+    LOOP AT ls_at-rhs INTO DATA(ls_piece).
+
+      DATA(lv_piece) = ``.
+
+      IF ls_piece-chain IS INITIAL.
+        lv_piece = source_text( ls_piece-text ).
+      ELSE.
+        DATA(lv_child) = read_in( i_id = lv_at i_chain = ls_piece-chain ).
+        DATA(ls_child) = int( lv_child ).
+
+        DATA(lv_soon) = abap_false.
+        IF lv_child > 0 AND ls_child-node-outside = abap_false.
+          IF is_compound( lv_child ) = abap_true AND i_collect = abap_true.
+            APPEND VALUE ts_name( name = ls_piece-chain node = lv_child ) TO mt_collect.
+          ENDIF.
+        ENDIF.
+        IF lv_child > 0 AND is_compound( lv_child ) = abap_false
+          AND read_before_set( i_id = made( lv_child )
+                               i_value = ls_child-node-value ) IS NOT INITIAL.
+          lv_soon = abap_true.
+          IF i_collect = abap_true.
+            APPEND VALUE ts_name( name   = ls_piece-chain
+                                  node   = lv_child
+                                  early  = abap_true
+                                  reader = lv_at ) TO mt_collect.
+          ENDIF.
+        ENDIF.
+
+        IF lv_soon = abap_true.
+          lv_piece = named( i_name  = ls_piece-chain
+                            i_value = ls_child-node-value
+                            i_id    = lv_at
+                            i_mark  = mark( i_name = ls_piece-chain i_id = lv_child )
+                            i_read  = made( lv_child ) ).
+        ELSE.
+          lv_piece = named( i_name  = ls_piece-chain
+                            i_value = ls_child-node-value
+                            i_id    = COND i( WHEN lv_child > 0
+                                              THEN made( lv_child ) ELSE 0 )
+                            i_mark  = mark( i_name = ls_piece-chain i_id = lv_child )
+                            i_known = xsdbool( lv_child > 0 ) ).
+        ENDIF.
+      ENDIF.
+
+      IF rv_html IS INITIAL.
+        rv_html = lv_piece.
+      ELSE.
+        rv_html = |{ rv_html } { lv_piece }|.
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD decoding.
+
+    DATA(lt_done) = it_done.
+    rv_html = decode_list( it_entry = it_name it_done = lt_done i_level = 0 ).
+
+  ENDMETHOD.
+
+
+  METHOD decode_list.
+
+    CHECK i_level < 8.
+    CHECK it_entry IS NOT INITIAL.
+
+    DATA(lt_done) = it_done.
+    DATA(lv_items) = ``.
+
+    LOOP AT it_entry INTO DATA(ls_entry).
+
+      DATA(lv_key) = COND string( WHEN ls_entry-early = abap_true
+                                  THEN |early:{ key_of( ls_entry-node ) }|
+                                  ELSE key_of( ls_entry-node ) ).
+      READ TABLE lt_done TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+      IF sy-subrc = 0.
+        CONTINUE.
+      ENDIF.
+      APPEND lv_key TO lt_done.
+
+      DATA(lv_at) = made( ls_entry-node ).
+      DATA(ls_node) = int( ls_entry-node ).
+      DATA(lv_parts) = ``.
+      DATA(lv_line) = ``.
+
+      IF ls_entry-early = abap_true.
+        "no statement made it; under it, the statement that set it later
+        DATA(lv_later) = later_of( lv_at ).
+        DATA(lv_said) = ``.
+        IF lv_later > 0.
+          READ TABLE lt_done TRANSPORTING NO FIELDS
+            WITH KEY table_line = key_of( lv_later ).
+          IF sy-subrc = 0.
+            lv_said = ` (above)`.
+          ENDIF.
+        ENDIF.
+        DATA(lv_name) = named( i_name  = ls_entry-name
+                               i_value = ls_node-node-value
+                               i_id    = ls_entry-reader
+                               i_mark  = mark( i_name   = ls_entry-name
+                                               i_id     = ls_entry-node
+                                               i_reader = ls_entry-reader )
+                               i_read  = lv_at ).
+        lv_line = |<code>{ lv_name }</code> <span class="edge">|
+               && |{ esc( read_before_set( i_id = lv_at
+                                           i_value = ls_node-node-value ) ) }|
+               && |{ lv_said }</span>|.
+        IF lv_later > 0.
+          lv_parts = decode_list(
+            it_entry = VALUE tt_name( ( name = ls_entry-name node = lv_later ) )
+            it_done  = lt_done
+            i_level  = i_level + 1 ).
+        ENDIF.
+      ELSE.
+        CLEAR mt_collect.
+        DATA(lv_text) = step_text( i_id = lv_at i_collect = abap_true ).
+        DATA(lt_inner) = mt_collect.
+        lv_name = named( i_name  = ls_entry-name
+                         i_value = ls_node-node-value
+                         i_id    = lv_at
+                         i_mark  = mark( i_name   = ls_entry-name
+                                         i_id     = ls_entry-node
+                                         i_reader = lv_at ) ).
+        lv_line = |<code>{ lv_name } { equals( lv_at ) } { lv_text }</code>|.
+        lv_parts = decode_list( it_entry = lt_inner
+                                it_done  = lt_done
+                                i_level  = i_level + 1 ).
+      ENDIF.
+
+      IF lv_parts IS NOT INITIAL.
+        lv_items = |{ lv_items }<li class="more"><details><summary>{ lv_line }|
+                && |</summary>{ lv_parts }</details></li>|.
+      ELSE.
+        lv_items = |{ lv_items }<li>{ lv_line }</li>|.
+      ENDIF.
+
+    ENDLOOP.
+
+    CHECK lv_items IS NOT INITIAL.
+    rv_html = |<ul class="expression-decode">{ lv_items }</ul>|.
+
+  ENDMETHOD.
+
+
+  METHOD pane_node.
+
+    DATA(ls_int) = int( i_id ).
+    DATA(ls_node) = ls_int-node.
+
+    "the shown tree carries the level and the parent; the nodes under it are
+    "the shown children of this one
+    READ TABLE mt_shown INTO DATA(ls_shown) WITH KEY id = i_id.
+    IF sy-subrc = 0.
+      ls_node = ls_shown.
+    ENDIF.
+
+    DATA(lv_value) = COND string( WHEN ls_node-pending = abap_true
+                                  THEN `not computed yet`
+                                  ELSE esc( ls_node-value ) ).
+
+    DATA(lv_caption) = |<span class="formula-expression">|
+      && |{ link( i_id = i_id i_label = |<b>{ esc( ls_node-var ) }</b>| ) }|.
+    IF mv_show = abap_true.
+      lv_caption = |{ lv_caption } { equals( i_id ) } { lv_value }|.
+    ENDIF.
+    lv_caption = |{ lv_caption }</span>|.
+
+    IF ls_node-outside = abap_true.
+      lv_caption = |{ lv_caption } <span class="edge">|
+        && |{ esc( COND string( WHEN mv_show = abap_true
+                                THEN where( i_id )
+                                ELSE `not written in the record` ) ) }</span>|.
+    ELSE.
+      lv_caption = |{ lv_caption } <code>{ esc( ls_node-text ) }</code>|
+        && | <span class="edge">{ esc( where( i_id ) ) }|.
+      IF mv_show = abap_true AND ls_node-before IS NOT INITIAL.
+        lv_caption = |{ lv_caption } &#183; before this assignment: |
+          && |{ esc( ls_node-before ) }|.
+      ENDIF.
+      lv_caption = |{ lv_caption }</span>|.
+    ENDIF.
+
+    DATA(lv_children) = ``.
+    LOOP AT mt_shown INTO DATA(ls_child) WHERE parent = i_id.
+      lv_children = |{ lv_children }{ pane_node( ls_child-id ) }|.
+    ENDLOOP.
+
+    IF lv_children IS NOT INITIAL.
+      rv_html = |<details class="formula-node" data-level="{ ls_node-level }"|
+        && |{ COND string( WHEN i_root = abap_true THEN ` open` ELSE `` ) }>|
+        && |<summary>{ lv_caption }</summary>|
+        && |<div class="formula-children">{ lv_children }</div></details>|.
+    ELSE.
+      rv_html = |<div class="formula-leaf" data-level="{ ls_node-level }">|
+        && |{ lv_caption }</div>|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD formula_pane.
+
+    CHECK mv_root > 0.
+
+    mv_show = mv_values.
+    CLEAR mv_num.
+    written_later( ).
+
+    DATA(lv_head) = `From the run - each value, the statement that set it, `
+                 && `and what that statement read`.
+    IF mv_values = abap_true.
+      lv_head = |{ lv_head }, with the values the record holds|.
+    ELSE.
+      lv_head = |{ lv_head }; recorded without values (Rec steps)|.
+    ENDIF.
+
+    DATA(lv_missing) = ``.
+    IF mt_said IS NOT INITIAL.
+      DATA(lv_list) = ``.
+      LOOP AT mt_said INTO DATA(lv_one).
+        IF lv_list IS INITIAL.
+          lv_list = lv_one.
+        ELSE.
+          lv_list = |{ lv_list }, { lv_one }|.
+        ENDIF.
+      ENDLOOP.
+      lv_missing = |<p class="edge">No source for { esc( lv_list ) }: |
+                && |its statements are shown by line.</p>|.
+    ENDIF.
+
+    rv_html = |<p class="edge">{ esc( lv_head ) }</p>{ lv_missing }|
+           && |{ pane_node( i_id = mv_root i_root = abap_true ) }|.
+
+  ENDMETHOD.
+
+
+  METHOD expression_pane.
+
+    CHECK mv_root > 0.
+
+    mv_show = mv_values.
+    CLEAR: mt_mark, mt_ver, mt_collect.
+    mv_num = abap_true.
+
+    DATA(ls_root) = int( mv_root ).
+
+    IF ls_root-node-outside = abap_true.
+      rv_html = |<p class="edge">{ esc( ls_root-node-var ) } was not |
+             && |{ COND string( WHEN mv_values = abap_true
+                                THEN `changed` ELSE `written` ) } in the record.</p>|.
+      RETURN.
+    ENDIF.
+
+    "--- every statement that contributed, in the order it ran
+    DATA lt_change TYPE tt_node.
+    LOOP AT mt_shown INTO DATA(ls_node) WHERE outside = abap_false.
+      READ TABLE lt_change TRANSPORTING NO FIELDS
+        WITH KEY stop = ls_node-stop var = ls_node-var.
+      IF sy-subrc <> 0.
+        APPEND ls_node TO lt_change.
+      ENDIF.
+    ENDLOOP.
+    SORT lt_change BY stop ASCENDING.
+
+    "--- the values it started from
+    DATA lt_input TYPE tt_node.
+    LOOP AT mt_shown INTO ls_node WHERE outside = abap_true.
+      READ TABLE lt_input TRANSPORTING NO FIELDS WITH KEY var = ls_node-var.
+      IF sy-subrc <> 0.
+        APPEND ls_node TO lt_input.
+      ENDIF.
+    ENDLOOP.
+
+    written_later( ).
+
+    "--- the formula: the last statement alone, with the values it read
+    CLEAR mt_collect.
+    DATA(lv_head) = named( i_name  = ls_root-node-var
+                           i_value = ls_root-node-value
+                           i_id    = mv_root
+                           i_mark  = mark( i_name = ls_root-node-var
+                                           i_id   = mv_root ) ).
+    DATA(lv_top) = step_text( i_id = mv_root i_collect = abap_true ).
+    DATA(lt_name) = mt_collect.
+
+    DATA(lt_done) = VALUE string_table( ( key_of( mv_root ) ) ).
+    DATA(lv_decoded) = decoding( it_name = lt_name it_done = lt_done ).
+
+    DATA(lv_result) = ``.
+    IF mv_values = abap_true.
+      IF ls_root-node-pending = abap_true.
+        lv_result = `<p class="edge">Not computed yet at this stop</p>`.
+      ELSE.
+        DATA(lv_total) = ls_root-node-value.
+        DATA(lv_short) = rounded( lv_total ).
+        IF lv_short = lv_total.
+          lv_result = |<p class="edge">= { esc( lv_short ) }</p>|.
+        ELSE.
+          lv_result = |<p class="edge" title="{ esc( lv_total ) }">= |
+                   && |{ esc( lv_short ) }</p>|.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+    "--- the same as one rule. Its own where opens what it reads afresh: it
+    "--- explains another formula, not the one above.
+    CLEAR mt_collect.
+    DATA(lv_product) = product_form( ).
+    DATA(lv_pdecoded) = decoding( it_name = mt_collect it_done = lt_done ).
+
+    "--- and the whole derivation as one line, behind Optimized
+    CLEAR mt_collect.
+    DATA(lv_inline) = inline_text( i_id = mv_root it_seen = VALUE #( ) ).
+    DATA(lv_idecoded) = decoding( it_name = mt_collect it_done = lt_done ).
+
+    DATA(lv_body) = |<div class="rf-step"><p><code>{ lv_head } |
+                 && |{ equals( mv_root ) } { lv_top }</code></p>|.
+    IF lv_decoded IS NOT INITIAL.
+      lv_body = |{ lv_body }<p class="edge">where</p>{ lv_decoded }|.
+    ENDIF.
+    lv_body = |{ lv_body }{ lv_product }|.
+    IF lv_pdecoded IS NOT INITIAL.
+      lv_body = |{ lv_body }<p class="edge">where</p>{ lv_pdecoded }|.
+    ENDIF.
+    lv_body = |{ lv_body }{ lv_result }</div>|.
+
+    lv_body = |{ lv_body }<details class="rf-inline"><summary>Optimized - the |
+           && |whole derivation as one line</summary><p><code>{ lv_head } |
+           && |{ equals( mv_root ) } { lv_inline }</code></p>|.
+    IF lv_idecoded IS NOT INITIAL.
+      lv_body = |{ lv_body }<p class="edge">where</p>{ lv_idecoded }|.
+    ENDIF.
+    lv_body = |{ lv_body }{ lv_result }</details>|.
+
+    "--- where the values come from
+    DATA(lv_given) = ``.
+    LOOP AT lt_input INTO ls_node.
+      IF mv_values = abap_true.
+        lv_given = |{ lv_given }<li><code>{ esc( to_lower( ls_node-var ) ) } = |
+          && |{ esc( COND string( WHEN ls_node-value IS INITIAL
+                                  THEN `(empty)` ELSE ls_node-value ) ) }</code> |
+          && |<span class="edge">{ esc( where( ls_node-id ) ) }</span></li>|.
+      ELSE.
+        lv_given = |{ lv_given }<li><code>{ esc( to_lower( ls_node-var ) ) }</code> |
+          && |<span class="edge">not written in the record</span></li>|.
+      ENDIF.
+    ENDLOOP.
+
+    "--- the statements, in the order they ran
+    DATA(lv_steps) = ``.
+    LOOP AT lt_change INTO ls_node.
+      DATA(lv_what) = ``.
+      IF ls_node-has_rhs = abap_true.
+        DATA(lv_keep) = mv_show.
+        CLEAR mv_show.
+        lv_what = step_text( ls_node-id ).
+        mv_show = lv_keep.
+      ELSE.
+        lv_what = source_text( ls_node-text ).
+      ENDIF.
+      lv_steps = |{ lv_steps }<li><code>|
+        && |{ named( i_name = ls_node-var i_value = ls_node-value i_id = ls_node-id ) } |
+        && |{ equals( ls_node-id ) } { lv_what }</code> <span class="edge">|
+        && |{ esc( where( ls_node-id ) ) }</span></li>|.
+    ENDLOOP.
+
+    rv_html = fill( lv_body ).
+    IF lv_given IS NOT INITIAL.
+      rv_html = |{ rv_html }<p class="edge">Where the values come from</p>|
+             && |<ul class="expression-where">{ lv_given }</ul>|.
+    ENDIF.
+    IF lv_steps IS NOT INITIAL.
+      rv_html = |{ rv_html }<p class="edge">The statements, in the order they ran</p>|
+             && |<ol class="expression-steps">{ lv_steps }</ol>|.
+    ENDIF.
+
+    CLEAR mv_num.
+
+  ENDMETHOD.
+
+
+  METHOD term_html.
+
+    IF is_term-factors IS INITIAL.
+      rv_html = `1`.
+      RETURN.
+    ENDIF.
+
+    LOOP AT is_term-factors INTO DATA(ls_factor).
+      IF sy-tabix = 1.
+        IF ls_factor-div = abap_true.
+          rv_html = |1 / { ls_factor-html }|.
+        ELSE.
+          rv_html = ls_factor-html.
+        ENDIF.
+      ELSEIF ls_factor-div = abap_true.
+        rv_html = |{ rv_html } / { ls_factor-html }|.
+      ELSE.
+        rv_html = |{ rv_html } &#215; { ls_factor-html }|.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD sum_html.
+
+    IF it_sum IS INITIAL.
+      rv_html = `0`.
+      RETURN.
+    ENDIF.
+
+    LOOP AT it_sum INTO DATA(ls_term).
+      DATA(lv_one) = term_html( ls_term ).
+      IF sy-tabix = 1.
+        rv_html = COND string( WHEN ls_term-neg = abap_true
+                               THEN |&#8722; { lv_one }| ELSE lv_one ).
+      ELSEIF ls_term-neg = abap_true.
+        rv_html = |{ rv_html } &#8722; { lv_one }|.
+      ELSE.
+        rv_html = |{ rv_html } + { lv_one }|.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD negated.
+    LOOP AT it_sum INTO DATA(ls_term).
+      ls_term-neg = xsdbool( ls_term-neg = abap_false ).
+      APPEND ls_term TO rt_sum.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD times.
+    LOOP AT it_x INTO DATA(ls_a).
+      LOOP AT it_y INTO DATA(ls_b).
+        DATA ls_new TYPE ts_term.
+        CLEAR ls_new.
+        ls_new-factors = ls_a-factors.
+        APPEND LINES OF ls_b-factors TO ls_new-factors.
+        ls_new-neg = xsdbool( ls_a-neg <> ls_b-neg ).
+        APPEND ls_new TO rt_sum.
+      ENDLOOP.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD over.
+
+    IF lines( it_y ) = 1.
+      READ TABLE it_y INTO DATA(ls_y) INDEX 1.
+      LOOP AT it_x INTO DATA(ls_a).
+        DATA ls_new TYPE ts_term.
+        CLEAR ls_new.
+        ls_new-factors = ls_a-factors.
+        LOOP AT ls_y-factors INTO DATA(ls_f).
+          ls_f-div = xsdbool( ls_f-div = abap_false ).
+          APPEND ls_f TO ls_new-factors.
+        ENDLOOP.
+        ls_new-neg = xsdbool( ls_a-neg <> ls_y-neg ).
+        APPEND ls_new TO rt_sum.
+      ENDLOOP.
+      RETURN.
+    ENDIF.
+
+    "a sum in the divisor stays bracketed
+    LOOP AT it_x INTO ls_a.
+      CLEAR ls_new.
+      ls_new-factors = ls_a-factors.
+      APPEND VALUE ts_factor( html = |( { sum_html( it_y ) } )|
+                              div  = abap_true ) TO ls_new-factors.
+      ls_new-neg = ls_a-neg.
+      APPEND ls_new TO rt_sum.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD lin_peek.
+    READ TABLE mt_ptok INTO DATA(ls_tok) INDEX mv_pi.
+    IF sy-subrc = 0.
+      rv_str = ls_tok-text.
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD lin_factor.
+
+    READ TABLE mt_ptok INTO DATA(ls_tok) INDEX mv_pi.
+    IF sy-subrc <> 0.
+      mv_lin_err = `it ends early`.
+      RETURN.
+    ENDIF.
+    ADD 1 TO mv_pi.
+
+    IF ls_tok-chain IS NOT INITIAL.
+      rs_lin = lin_read( ls_tok-chain ).
+      RETURN.
+    ENDIF.
+
+    IF ls_tok-text = '-'.
+      DATA(ls_in) = lin_factor( ).
+      rs_lin-k = negated( ls_in-k ).
+      rs_lin-c = negated( ls_in-c ).
+      RETURN.
+    ENDIF.
+
+    IF ls_tok-text = '('.
+      rs_lin = lin_sum( ).
+      IF lin_peek( ) <> ')'.
+        mv_lin_err = `a bracket is not closed`.
+        RETURN.
+      ENDIF.
+      ADD 1 TO mv_pi.
+      RETURN.
+    ENDIF.
+
+    "a number, with or without the quotes a literal carries
+    DATA(lv_num) = ls_tok-text.
+    REPLACE ALL OCCURRENCES OF `'` IN lv_num WITH ``.
+    IF lv_num IS NOT INITIAL AND lv_num CO '0123456789.-' AND lv_num CA '0123456789'.
+      APPEND VALUE ts_term( factors = VALUE tt_factor( ( html = esc( lv_num ) ) ) )
+        TO rs_lin-c.
+      RETURN.
+    ENDIF.
+
+    mv_lin_err = |it reads { ls_tok-text }|.
+
+  ENDMETHOD.
+
+
+  METHOD lin_product.
+
+    rs_lin = lin_factor( ).
+
+    WHILE mv_lin_err IS INITIAL AND ( lin_peek( ) = '*' OR lin_peek( ) = '/' ).
+      DATA(lv_op) = lin_peek( ).
+      ADD 1 TO mv_pi.
+      DATA(ls_right) = lin_factor( ).
+      CHECK mv_lin_err IS INITIAL.
+
+      IF lv_op = '*'.
+        IF rs_lin-k IS NOT INITIAL AND ls_right-k IS NOT INITIAL.
+          mv_lin_err = `it multiplies the value by itself`.
+          RETURN.
+        ENDIF.
+        DATA ls_new TYPE ts_lin.
+        CLEAR ls_new.
+        IF ls_right-k IS NOT INITIAL.
+          ls_new-k = times( it_x = ls_right-k it_y = rs_lin-c ).
+        ELSE.
+          ls_new-k = times( it_x = rs_lin-k it_y = ls_right-c ).
+        ENDIF.
+        ls_new-c = times( it_x = rs_lin-c it_y = ls_right-c ).
+        rs_lin = ls_new.
+      ELSE.
+        IF ls_right-k IS NOT INITIAL.
+          mv_lin_err = `it divides by the value`.
+          RETURN.
+        ENDIF.
+        IF ls_right-c IS INITIAL.
+          mv_lin_err = `it divides by nothing`.
+          RETURN.
+        ENDIF.
+        CLEAR ls_new.
+        ls_new-k = over( it_x = rs_lin-k it_y = ls_right-c ).
+        ls_new-c = over( it_x = rs_lin-c it_y = ls_right-c ).
+        rs_lin = ls_new.
+      ENDIF.
+    ENDWHILE.
+
+  ENDMETHOD.
+
+
+  METHOD lin_sum.
+
+    rs_lin = lin_product( ).
+
+    WHILE mv_lin_err IS INITIAL AND ( lin_peek( ) = '+' OR lin_peek( ) = '-' ).
+      DATA(lv_op) = lin_peek( ).
+      ADD 1 TO mv_pi.
+      DATA(ls_right) = lin_product( ).
+      CHECK mv_lin_err IS INITIAL.
+      IF lv_op = '+'.
+        APPEND LINES OF ls_right-k TO rs_lin-k.
+        APPEND LINES OF ls_right-c TO rs_lin-c.
+      ELSE.
+        APPEND LINES OF negated( ls_right-k ) TO rs_lin-k.
+        APPEND LINES OF negated( ls_right-c ) TO rs_lin-c.
+      ENDIF.
+    ENDWHILE.
+
+  ENDMETHOD.
+
+
+  METHOD lin_read.
+
+    DATA(lv_child) = read_in( i_id = mv_lin_at i_chain = i_chain ).
+
+    "the value the product is built in: the A of K * A + C
+    IF lv_child > 0 AND key_of( lv_child ) = mv_lin_key.
+      APPEND VALUE ts_term( ) TO rs_lin-k.
+      RETURN.
+    ENDIF.
+
+    "a computed name that depends on A is read through its own step
+    IF lv_child > 0.
+      DATA(lv_key) = key_of( lv_child ).
+      READ TABLE mt_lin_pth TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+      IF sy-subrc <> 0
+        AND depends( i_id = lv_child i_key = mv_lin_key it_seen = VALUE #( ) ) = abap_true.
+        "a nested read has its own tokens and its own place in them
+        DATA(lt_keep) = mt_ptok.
+        DATA(lv_keepi) = mv_pi.
+        DATA(lv_keepat) = mv_lin_at.
+        DATA(lt_keeppth) = mt_lin_pth.
+        APPEND lv_key TO mt_lin_pth.
+        rs_lin = linear_in( made( lv_child ) ).
+        mt_ptok    = lt_keep.
+        mv_pi      = lv_keepi.
+        mv_lin_at  = lv_keepat.
+        mt_lin_pth = lt_keeppth.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    "anything else is a rate: it stands in the product under its own name
+    IF lv_child > 0 AND is_compound( lv_child ) = abap_true.
+      DATA(ls_child) = int( lv_child ).
+      APPEND VALUE ts_name( name = i_chain node = lv_child ) TO mt_collect.
+    ENDIF.
+    ls_child = int( lv_child ).
+    APPEND VALUE ts_term( factors = VALUE tt_factor(
+      ( html = named( i_name  = i_chain
+                      i_value = ls_child-node-value
+                      i_id    = COND i( WHEN lv_child > 0
+                                        THEN made( lv_child ) ELSE 0 )
+                      i_mark  = mark( i_name   = i_chain
+                                      i_id     = lv_child
+                                      i_reader = mv_lin_at )
+                      i_known = xsdbool( lv_child > 0 ) ) ) ) ) TO rs_lin-c.
+
+  ENDMETHOD.
+
+
+  METHOD linear_in.
+
+    DATA(ls_int) = int( i_id ).
+    mv_lin_at = i_id.
+
+    "the right-hand side as tokens: a chain stays whole, text is split
+    CLEAR mt_ptok.
+    LOOP AT ls_int-rhs INTO DATA(ls_piece).
+      IF ls_piece-chain IS NOT INITIAL.
+        APPEND VALUE ts_ptok( chain = ls_piece-chain ) TO mt_ptok.
+      ELSE.
+        SPLIT ls_piece-text AT ` ` INTO TABLE DATA(lt_word).
+        LOOP AT lt_word INTO DATA(lv_word) WHERE table_line IS NOT INITIAL.
+          APPEND VALUE ts_ptok( text = lv_word ) TO mt_ptok.
+        ENDLOOP.
+      ENDIF.
+    ENDLOOP.
+
+    mv_pi = 1.
+    rs_lin = lin_sum( ).
+
+    IF mv_lin_err IS INITIAL AND mv_pi <= lines( mt_ptok ).
+      READ TABLE mt_ptok INTO DATA(ls_left) INDEX mv_pi.
+      mv_lin_err = |it reads { COND string( WHEN ls_left-text IS NOT INITIAL
+                                            THEN ls_left-text
+                                            ELSE to_lower( ls_left-chain ) ) }|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD depends.
+
+    DATA(lv_at) = made( i_id ).
+    DATA(lv_own) = key_of( i_id ).
+
+    IF lv_own = i_key.
+      rv_yes = abap_true.
+      RETURN.
+    ENDIF.
+
+    DATA(ls_at) = int( lv_at ).
+    CHECK ls_at-node-outside = abap_false.
+    CHECK ls_at-rhs IS NOT INITIAL.
+
+    READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_own.
+    CHECK sy-subrc <> 0.
+
+    DATA(lt_seen) = it_seen.
+    APPEND lv_own TO lt_seen.
+
+    LOOP AT ls_at-rhs INTO DATA(ls_piece) WHERE chain IS NOT INITIAL.
+      DATA(lv_child) = read_in( i_id = lv_at i_chain = ls_piece-chain ).
+      CHECK lv_child > 0.
+      IF depends( i_id = lv_child i_key = i_key it_seen = lt_seen ) = abap_true.
+        rv_yes = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD product_form.
+
+    "the steps the value was built up in, oldest first
+    TYPES: BEGIN OF ts_step_up,
+             at     TYPE i,
+             before TYPE i,
+             name   TYPE string,
+           END OF ts_step_up.
+    DATA lt_up TYPE STANDARD TABLE OF ts_step_up WITH EMPTY KEY.
+    DATA lt_seen TYPE string_table.
+
+    DATA(lv_at) = made( mv_root ).
+
+    DO 30 TIMES.
+      DATA(ls_at) = int( lv_at ).
+      IF ls_at-rhs IS INITIAL.
+        EXIT.
+      ENDIF.
+      DATA(lv_key) = key_of( lv_at ).
+      READ TABLE lt_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+      IF sy-subrc = 0.
+        EXIT.
+      ENDIF.
+      APPEND lv_key TO lt_seen.
+
+      "the name the statement both reads and writes
+      DATA(lv_same) = ``.
+      LOOP AT ls_at-rhs INTO DATA(ls_piece)
+        WHERE chain IS NOT INITIAL.
+        IF to_upper( ls_piece-chain ) = to_upper( ls_at-node-var ).
+          lv_same = ls_piece-chain.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      IF lv_same IS INITIAL.
+        EXIT.
+      ENDIF.
+
+      DATA(lv_before) = read_in( i_id = lv_at i_chain = lv_same ).
+      IF lv_before = 0.
+        EXIT.
+      ENDIF.
+
+      INSERT VALUE ts_step_up( at = lv_at before = lv_before name = lv_same )
+        INTO lt_up INDEX 1.
+
+      DATA(ls_before) = int( made( lv_before ) ).
+      IF ls_before-node-outside = abap_true.
+        EXIT.
+      ENDIF.
+      lv_at = made( lv_before ).
+    ENDDO.
+
+    "one step is no build-up
+    CHECK lines( lt_up ) >= 2.
+
+    READ TABLE lt_up INTO DATA(ls_first) INDEX 1.
+    DATA(ls_fb) = int( ls_first-before ).
+    IF is_compound( ls_first-before ) = abap_true.
+      APPEND VALUE ts_name( name = ls_first-name node = ls_first-before ) TO mt_collect.
+    ENDIF.
+
+    DATA(lv_text) = named( i_name  = ls_first-name
+                           i_value = ls_fb-node-value
+                           i_id    = made( ls_first-before )
+                           i_mark  = mark( i_name   = ls_first-name
+                                           i_id     = ls_first-before
+                                           i_reader = ls_first-at ) ).
+
+    LOOP AT lt_up INTO DATA(ls_up).
+
+      CLEAR mv_lin_err.
+      mv_lin_key = key_of( ls_up-before ).
+      CLEAR mt_lin_pth.
+      APPEND key_of( ls_up-at ) TO mt_lin_pth.
+      DATA(ls_form) = linear_in( ls_up-at ).
+
+      DATA(ls_upat) = int( ls_up-at ).
+      IF mv_lin_err IS NOT INITIAL.
+        rv_html = |<p class="edge">No product: { esc( ls_upat-node-text ) } is not |
+               && |a sum or product of { esc( to_lower( ls_up-name ) ) } - |
+               && |{ esc( mv_lin_err ) }.</p>|.
+        RETURN.
+      ENDIF.
+      IF ls_form-k IS INITIAL.
+        rv_html = |<p class="edge">No product: { esc( ls_upat-node-text ) } does not |
+               && |keep { esc( to_lower( ls_up-name ) ) }.</p>|.
+        RETURN.
+      ENDIF.
+
+      "the rate the step multiplies the value before it by
+      DATA(lv_by) = ``.
+      READ TABLE ls_form-k INTO DATA(ls_k) INDEX 1.
+      IF lines( ls_form-k ) = 1 AND ls_k-neg = abap_false
+        AND ls_k-factors IS INITIAL.
+        lv_by = ``.
+      ELSEIF lines( ls_form-k ) = 1 AND ls_k-neg = abap_false.
+        lv_by = | &#215; { term_html( ls_k ) }|.
+      ELSE.
+        lv_by = | &#215; ( { sum_html( ls_form-k ) } )|.
+      ENDIF.
+
+      IF ls_form-c IS NOT INITIAL.
+        DATA(lv_tail) = ``.
+        LOOP AT ls_form-c INTO DATA(ls_c).
+          lv_tail = |{ lv_tail }{ COND string( WHEN ls_c-neg = abap_true
+                                               THEN ` &#8722; ` ELSE ` + ` ) }|
+                 && |{ term_html( ls_c ) }|.
+        ENDLOOP.
+        lv_text = |( { lv_text }{ lv_by }{ lv_tail } )|.
+      ELSE.
+        lv_text = |{ lv_text }{ lv_by }|.
+      ENDIF.
+
+    ENDLOOP.
+
+    DATA(ls_root) = int( mv_root ).
+    rv_html = |<p class="edge">the same as one rule: the first value and the |
+           && |rates, the sums in between folded in</p><p><code>|
+           && |{ named( i_name  = ls_root-node-var
+                        i_value = ls_root-node-value
+                        i_id    = mv_root
+                        i_mark  = mark( i_name = ls_root-node-var
+                                        i_id   = mv_root ) ) } |
+           && |{ equals( mv_root ) } { lv_text }</code></p>|.
+
+  ENDMETHOD.
+
+
+  METHOD inline_text.
+
+    DATA(lv_at) = made( i_id ).
+    DATA(ls_at) = int( lv_at ).
+    DATA(ls_own) = int( i_id ).
+
+    DATA(lv_key) = key_of( i_id ).
+    READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+    DATA(lv_again) = xsdbool( sy-subrc = 0 ).
+
+    "a value written out once is named by its value the next time it is read
+    IF ls_own-node-outside = abap_true OR lv_again = abap_true
+      OR ls_at-rhs IS INITIAL.
+      IF ls_at-node-outside = abap_false AND is_compound( i_id ) = abap_true.
+        APPEND VALUE ts_name( name = ls_own-node-var node = i_id ) TO mt_collect.
+      ENDIF.
+      rv_html = named( i_name  = ls_own-node-var
+                       i_value = ls_own-node-value
+                       i_id    = lv_at
+                       i_mark  = mark( i_name = ls_own-node-var i_id = i_id ) ).
+      RETURN.
+    ENDIF.
+
+    DATA(lt_path) = it_seen.
+    APPEND lv_key TO lt_path.
+
+    LOOP AT ls_at-rhs INTO DATA(ls_piece).
+
+      DATA(lv_piece) = ``.
+
+      IF ls_piece-chain IS INITIAL.
+        lv_piece = source_text( ls_piece-text ).
+      ELSE.
+        DATA(lv_child) = read_in( i_id = lv_at i_chain = ls_piece-chain ).
+        DATA(ls_child) = int( made( lv_child ) ).
+
+        IF lv_child = 0 OR ls_child-node-outside = abap_true
+          OR ls_child-rhs IS INITIAL.
+          IF lv_child > 0 AND ls_child-node-outside = abap_false
+            AND is_compound( lv_child ) = abap_true.
+            APPEND VALUE ts_name( name = ls_piece-chain node = lv_child ) TO mt_collect.
+          ENDIF.
+          DATA(ls_cn) = int( lv_child ).
+          lv_piece = named( i_name  = ls_piece-chain
+                            i_value = ls_cn-node-value
+                            i_id    = COND i( WHEN lv_child > 0
+                                              THEN made( lv_child ) ELSE 0 )
+                            i_mark  = mark( i_name = ls_piece-chain i_id = lv_child )
+                            i_known = xsdbool( lv_child > 0 ) ).
+        ELSE.
+          DATA(lv_inner) = inline_text( i_id = lv_child it_seen = lt_path ).
+          IF plain_text( lv_inner ) CS ` `.
+            lv_piece = |( { lv_inner } )|.
+          ELSE.
+            lv_piece = lv_inner.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+
+      IF rv_html IS INITIAL.
+        rv_html = lv_piece.
+      ELSE.
+        rv_html = |{ rv_html } { lv_piece }|.
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+ENDCLASS.
