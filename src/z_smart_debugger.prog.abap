@@ -110,7 +110,16 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD end. "dummy method
+  METHOD end.
+
+    "the run is over, the recording is not: put the window back on the last
+    "recorded step, which brings the history slider up with it
+    IF mo_window IS BOUND AND mt_steps IS NOT INITIAL.
+      DATA(ls_last) = mt_steps[ lines( mt_steps ) ].
+      goto_hist_step( ls_last-step ).
+      mo_window->show_history_slider( ).
+    ENDIF.
+
   ENDMETHOD.
 
 ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION

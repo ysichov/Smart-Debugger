@@ -191,6 +191,10 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
     METHODS: constructor IMPORTING i_debugger TYPE REF TO zcl_smd_debugger_base i_additional_name TYPE string OPTIONAL,
       raise_navigated,
       update_history_slider,
+      "! Brings the history slider up regardless of the Visualization
+      "! setting. That setting only keeps the slider off the live run,
+      "! where redrawing it costs a step; once the run is over it is free.
+      show_history_slider,
       hnd_history_slider FOR EVENT sapevent OF cl_gui_html_viewer
         IMPORTING action frame getdata postdata query_table,
       add_toolbar_buttons,
@@ -413,8 +417,22 @@ CLASS zcl_smd_window IMPLEMENTATION.
     RAISE EVENT navigated.
   ENDMETHOD.
 
+  METHOD show_history_slider.
+    IF mo_debugger->mt_steps IS INITIAL.
+      RETURN.
+    ENDIF.
+    IF mv_slider_visible IS INITIAL.
+      mo_splitter_var->set_row_height( id = 1 height = 8 ).
+      mv_slider_visible = abap_true.
+    ENDIF.
+    update_history_slider( ).
+  ENDMETHOD.
+
   METHOD update_history_slider.
-    IF m_visualization IS INITIAL OR mo_debugger->mt_steps IS INITIAL.
+    "a slider already on screen keeps working - only its first appearance
+    "waits for the Visualization setting
+    IF mo_debugger->mt_steps IS INITIAL
+      OR ( m_visualization IS INITIAL AND mv_slider_visible IS INITIAL ).
       IF mv_slider_visible = abap_true.
         mo_splitter_var->set_row_height( id = 1 height = 0 ).
         CLEAR mv_slider_visible.
