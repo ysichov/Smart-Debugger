@@ -21,7 +21,7 @@ CLASS zcl_smd_value_origin DEFINITION
 
   PUBLIC SECTION.
 
-    "! One contributing assignment.
+    " One contributing assignment.
     TYPES: BEGIN OF ts_point,
              id      TYPE i,
              parent  TYPE i,
@@ -119,9 +119,9 @@ CLASS zcl_smd_value_origin DEFINITION
                 i_step       TYPE i OPTIONAL
       RETURNING VALUE(rv_id) TYPE i.
 
-    "! Base name of a variable reference: LS_X-FIELD and <FS>-F both come
-    "! back as the whole name and as the part before the first '-', because
-    "! the parser records assignments to either form.
+    " Base name of a variable reference: LS_X-FIELD and a field symbol with
+    " a component both come back as the whole name and as the part before
+    " the first '-', because the parser records assignments to either form.
     METHODS names_of
       IMPORTING i_var          TYPE string
       RETURNING VALUE(rt_name) TYPE string_table.

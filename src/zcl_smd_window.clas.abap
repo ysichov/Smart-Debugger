@@ -512,8 +512,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
       mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_narrow ).
     ENDIF.
 
-    IF mo_hist_search IS BOUND AND mo_hist_search->mo_hits_alv IS BOUND.
-      mo_hist_search->mo_hits_alv->set_visible( abap_false ).
+    IF mo_hist_search IS BOUND.
+      mo_hist_search->show_hits( abap_false ).
     ENDIF.
 
     IF mo_flow_view IS NOT BOUND.
@@ -540,8 +540,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
     IF m_search_open IS NOT INITIAL.
       "the hit list gets its panel back
-      IF mo_hist_search IS BOUND AND mo_hist_search->mo_hits_alv IS BOUND.
-        mo_hist_search->mo_hits_alv->set_visible( abap_true ).
+      IF mo_hist_search IS BOUND.
+        mo_hist_search->show_hits( abap_true ).
       ENDIF.
       RETURN.
     ENDIF.

@@ -52,6 +52,12 @@ CLASS zcl_smd_hist_search DEFINITION
     "the armed search stopped the live run - take over its hits
     METHODS refresh_live_hits .
 
+    "! Show or hide the hit list. The flow trees share its container, so
+    "! only one of the two is on screen at a time.
+    METHODS show_hits
+      IMPORTING
+        i_visible TYPE abap_bool .
+
   PROTECTED SECTION.
   PRIVATE SECTION.
 
@@ -337,6 +343,18 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     m_hits_title = |History search - { lines( lt_crit ) } criteria, { lines( mt_hits ) } hits|.
 
     show_hit( 1 ).
+
+  ENDMETHOD.
+
+
+  METHOD show_hits.
+
+    CHECK mo_hits_alv IS BOUND.
+    IF i_visible = abap_true.
+      mo_hits_alv->set_visible( abap_true ).
+    ELSE.
+      mo_hits_alv->set_visible( abap_false ).
+    ENDIF.
 
   ENDMETHOD.
 

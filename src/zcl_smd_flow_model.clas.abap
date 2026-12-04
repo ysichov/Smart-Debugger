@@ -17,8 +17,8 @@ CLASS zcl_smd_flow_model DEFINITION
 
   PUBLIC SECTION.
 
-    "! Where the tree comes from: the written source, or the recording of a
-    "! run that already happened.
+    " Where the tree comes from: the written source, or the recording of a
+    " run that already happened.
     CONSTANTS: c_src_static  TYPE string VALUE 'STATIC',
                c_src_history TYPE string VALUE 'HISTORY'.
 
@@ -27,8 +27,8 @@ CLASS zcl_smd_flow_model DEFINITION
                c_mode_logic      TYPE string VALUE 'LOGIC',
                c_mode_statements TYPE string VALUE 'STATEMENTS'.
 
-    "! One routine of one include. The body of a report outside any FORM or
-    "! METHOD is a unit too, with UTYPE 'PROGRAM'.
+    " One routine of one include. The body of a report outside any FORM or
+    " METHOD is a unit too, with UTYPE 'PROGRAM'.
     TYPES: BEGIN OF ts_unit,
              include TYPE program,
              utype   TYPE string,   " PROGRAM / METHOD / FORM / FUNCTION
@@ -39,8 +39,8 @@ CLASS zcl_smd_flow_model DEFINITION
            END OF ts_unit,
            tt_unit TYPE STANDARD TABLE OF ts_unit WITH EMPTY KEY.
 
-    "! A node of the tree. PARENT is 0 for the root; the table is in
-    "! pre-order, so a renderer can walk it straight through.
+    " A node of the tree. PARENT is 0 for the root; the table is in
+    " pre-order, so a renderer can walk it straight through.
     TYPES: BEGIN OF ts_node,
              id      TYPE i,
              parent  TYPE i,
@@ -58,10 +58,10 @@ CLASS zcl_smd_flow_model DEFINITION
            END OF ts_node,
            tt_node TYPE STANDARD TABLE OF ts_node WITH EMPTY KEY.
 
-    "! A resolved call: the statement it sits on and the routine it reaches.
-    "! TARGET-INCLUDE is empty when the callee could not be resolved (an
-    "! object reference of an unknown type, standard code, a dynamic call);
-    "! such a call is shown as a leaf, never silently dropped.
+    " A resolved call: the statement it sits on and the routine it reaches.
+    " TARGET-INCLUDE is empty when the callee could not be resolved (an
+    " object reference of an unknown type, standard code, a dynamic call);
+    " such a call is shown as a leaf, never silently dropped.
     TYPES: BEGIN OF ts_call,
              line    TYPE i,
              text    TYPE string,
@@ -895,7 +895,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                              ev_owner = DATA(lv_owner)
                              ev_key   = DATA(lv_key) ).
 
-      DATA(lv_level) = CONV i( ls_step-stacklevel ).
+      DATA(lv_level) = ls_step-stacklevel.
       DELETE lt_frame WHERE level > lv_level.
 
       READ TABLE lt_frame INTO DATA(ls_top) INDEX lines( lt_frame ).
@@ -927,8 +927,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                     i_text    = lv_owner
                                     i_include = ls_step-include
                                     i_line    = ls_step-line
-                                    i_utype   = CONV string( ls_step-eventtype )
-                                    i_uname   = CONV string( ls_step-eventname )
+                                    i_utype   = ls_step-eventtype
+                                    i_uname   = ls_step-eventname
                                     i_owner   = lv_owner
                                     i_step    = ls_step-step ).
             ENDIF.
@@ -945,8 +945,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                    i_text    = lv_label
                                    i_include = ls_step-include
                                    i_line    = ls_step-line
-                                   i_utype   = CONV string( ls_step-eventtype )
-                                   i_uname   = CONV string( ls_step-eventname )
+                                   i_utype   = ls_step-eventtype
+                                   i_uname   = ls_step-eventname
                                    i_owner   = lv_owner
                                    i_step    = ls_step-step ).
         APPEND ls_frame TO lt_frame.
@@ -994,8 +994,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                 i_text    = lv_text
                 i_include = ls_step-include
                 i_line    = ls_step-line
-                i_utype   = CONV string( ls_step-eventtype )
-                i_uname   = CONV string( ls_step-eventname )
+                i_utype   = ls_step-eventtype
+                i_uname   = ls_step-eventname
                 i_owner   = ls_top-owner
                 i_step    = ls_step-step ).
 
