@@ -129,6 +129,9 @@ CLASS zcl_smd_flow_model DEFINITION
              filled  TYPE abap_bool,
            END OF ts_cache.
 
+    CONSTANTS: c_quote TYPE c LENGTH 1 VALUE '''',
+               c_btick TYPE c LENGTH 1 VALUE '`'.
+
     DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
           mt_cache    TYPE STANDARD TABLE OF ts_cache WITH EMPTY KEY,
           mt_nodes    TYPE tt_node,
@@ -176,12 +179,21 @@ CLASS zcl_smd_flow_model DEFINITION
                 i_left   TYPE i
                 it_path  TYPE string_table.
 
-    "! Class a call statement goes to, read back from the scanner tokens:
-    "! CLASS=>METHOD, lo_ref->METHOD with a declared TYPE REF TO, or
-    "! NEW zcl_x( ). Empty when the type cannot be told from the source.
-    METHODS called_class
+    " Calls made by one statement, read off the scanner tokens rather than
+    " taken from the parser's TO_EVNAME: that one reports the type of a
+    " constructor expression (COND char12( ... )) as a method, and loses the
+    " method of a chain (NEW zcl_x( )->run( ... )).
+    METHODS scan_calls
+      IMPORTING is_src        TYPE zcl_smd_window=>ts_progs
+                is_kw         TYPE zcl_smd_window=>ts_kword
+                is_unit       TYPE ts_unit
+      RETURNING VALUE(rt_hit) TYPE tt_call.
+
+    " Class behind a reference: ME, a declared TYPE REF TO, or empty.
+    METHODS class_of_ref
       IMPORTING is_src          TYPE zcl_smd_window=>ts_progs
-                is_kw           TYPE zcl_smd_window=>ts_kword
+                is_unit         TYPE ts_unit
+                i_ref           TYPE string
       RETURNING VALUE(rv_class) TYPE string.
 
     "! Include that holds the body of a function module.
@@ -365,55 +377,145 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD called_class.
+  METHOD class_of_ref.
 
     DATA lt_part TYPE string_table.
 
-    DATA(ls_src) = is_src.
-    CHECK ls_src-scan IS BOUND.
+    DATA(lv_ref) = to_upper( condense( i_ref ) ).
+    CHECK lv_ref IS NOT INITIAL.
+
+    IF lv_ref = 'ME'.
+      rv_class = is_unit-owner.
+      RETURN.
+    ENDIF.
+
+    LOOP AT is_src-tt_tabs INTO DATA(ls_tab) WHERE name = lv_ref.
+      DATA(lv_type) = to_upper( ls_tab-type ).
+      CHECK lv_type CS 'REF TO'.
+      SPLIT lv_type AT 'REF TO' INTO TABLE lt_part.
+      CHECK lines( lt_part ) >= 2.
+      rv_class = condense( lt_part[ 2 ] ).
+      RETURN.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD scan_calls.
+
+    DATA: lt_part TYPE string_table,
+          ls_hit  TYPE ts_call.
+
+    CHECK is_src-scan IS BOUND.
 
     DATA(lv_prev) = ``.
-    LOOP AT ls_src-scan->tokens INTO DATA(ls_token)
+    "the class the chain is currently standing on: NEW zcl_x( )->run( )
+    "names the class on one token and the method on the next
+    DATA(lv_chain) = ``.
+    DATA(lv_pos) = 0.
+
+    LOOP AT is_src-scan->tokens INTO DATA(ls_token)
       FROM is_kw-from TO is_kw-to.
 
-      DATA(lv_str) = to_upper( ls_token-str ).
-      REPLACE ALL OCCURRENCES OF '(' IN lv_str WITH ''.
-      REPLACE ALL OCCURRENCES OF ')' IN lv_str WITH ''.
+      lv_pos = lv_pos + 1.
+      DATA(lv_raw) = to_upper( ls_token-str ).
+      DATA(lv_bare) = lv_raw.
+      REPLACE ALL OCCURRENCES OF '(' IN lv_bare WITH ''.
+      REPLACE ALL OCCURRENCES OF ')' IN lv_bare WITH ''.
 
-      "NEW zcl_x( ) / CREATE OBJECT ... TYPE zcl_x
+      CLEAR ls_hit.
+      ls_hit-line = is_kw-line.
+
+      "--------------------------------------------------- PERFORM subroutine
+      IF is_kw-name = 'PERFORM' AND lv_pos = 2.
+        ls_hit-utype = 'FORM'.
+        ls_hit-uname = lv_bare.
+        APPEND ls_hit TO rt_hit.
+        lv_prev = lv_raw.
+        CONTINUE.
+      ENDIF.
+
+      "------------------------------------------------ CALL FUNCTION 'NAME'
+      IF is_kw-name = 'CALL' AND lv_prev = 'FUNCTION'.
+        ls_hit-utype = 'FUNCTION'.
+        ls_hit-uname = lv_bare.
+        REPLACE ALL OCCURRENCES OF c_quote IN ls_hit-uname WITH ''.
+        REPLACE ALL OCCURRENCES OF c_btick IN ls_hit-uname WITH ''.
+        APPEND ls_hit TO rt_hit.
+        lv_prev = lv_raw.
+        CONTINUE.
+      ENDIF.
+
+      "--------------------------------------------- NEW zcl_x( ) / TYPE zcl_x
       IF lv_prev = 'NEW' OR lv_prev = 'TYPE'.
-        IF lv_str IS NOT INITIAL AND lv_str CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/'.
-          rv_class = lv_str.
-          RETURN.
+        IF lv_bare IS NOT INITIAL
+          AND lv_bare CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/'.
+          lv_chain = lv_bare.
+          "NEW zcl_x( ) and CREATE OBJECT reach the constructor - reported
+          "only when the class really has one, see CALLS_OF
+          IF is_kw-name = 'CREATE' OR lv_prev = 'NEW'.
+            ls_hit-utype = 'METHOD'.
+            ls_hit-uname = 'CONSTRUCTOR'.
+            ls_hit-owner = lv_chain.
+            APPEND ls_hit TO rt_hit.
+          ENDIF.
+        ENDIF.
+        lv_prev = lv_raw.
+        CONTINUE.
+      ENDIF.
+
+      "----------------------------------------------- class=>m( ) / ref->m( )
+      DATA(lv_sep) = ``.
+      IF lv_raw CS '=>'.
+        lv_sep = '=>'.
+      ELSEIF lv_raw CS '->'.
+        lv_sep = '->'.
+      ENDIF.
+
+      IF lv_sep IS NOT INITIAL.
+        SPLIT lv_raw AT lv_sep INTO TABLE lt_part.
+        IF lines( lt_part ) >= 2.
+          DATA(lv_left) = lt_part[ 1 ].
+          DATA(lv_right) = lt_part[ 2 ].
+          REPLACE ALL OCCURRENCES OF '(' IN lv_left WITH ''.
+          REPLACE ALL OCCURRENCES OF ')' IN lv_left WITH ''.
+          "a name followed by '(' is a call; lo_x->attribute and
+          "zcl_x=>c_const are not
+          DATA(lv_is_call) = xsdbool( lv_right CS '(' ).
+          REPLACE ALL OCCURRENCES OF '(' IN lv_right WITH ''.
+          REPLACE ALL OCCURRENCES OF ')' IN lv_right WITH ''.
+
+          "CALL METHOD lo_x->run - no parenthesis, still a call
+          IF is_kw-name = 'CALL' AND lv_prev = 'METHOD'.
+            lv_is_call = abap_true.
+          ENDIF.
+
+          IF lv_is_call = abap_true AND lv_right IS NOT INITIAL.
+            DATA(lv_class) = ``.
+            IF lv_sep = '=>'.
+              lv_class = lv_left.
+            ELSEIF lv_left IS NOT INITIAL
+              AND lv_left CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/<>'.
+              lv_class = class_of_ref( is_src  = is_src
+                                       is_unit = is_unit
+                                       i_ref   = lv_left ).
+            ENDIF.
+            IF lv_class IS INITIAL.
+              "a chained call: the class was named earlier in the statement
+              lv_class = lv_chain.
+            ENDIF.
+            ls_hit-utype = 'METHOD'.
+            ls_hit-uname = lv_right.
+            ls_hit-owner = lv_class.
+            APPEND ls_hit TO rt_hit.
+            IF lv_class IS NOT INITIAL.
+              lv_chain = lv_class.
+            ENDIF.
+          ENDIF.
         ENDIF.
       ENDIF.
 
-      IF lv_str CS '=>'.
-        SPLIT lv_str AT '=>' INTO TABLE lt_part.
-        IF lines( lt_part ) >= 1 AND lt_part[ 1 ] IS NOT INITIAL.
-          rv_class = lt_part[ 1 ].
-          RETURN.
-        ENDIF.
-      ENDIF.
-
-      IF lv_str CS '->'.
-        SPLIT lv_str AT '->' INTO TABLE lt_part.
-        CHECK lines( lt_part ) >= 1.
-        DATA(lv_ref) = lt_part[ 1 ].
-        CHECK lv_ref IS NOT INITIAL.
-        "the declared type of the reference, as the parser kept it
-        LOOP AT ls_src-tt_tabs INTO DATA(ls_tab)
-          WHERE name = lv_ref.
-          DATA(lv_type) = to_upper( ls_tab-type ).
-          CHECK lv_type CS 'REF TO'.
-          SPLIT lv_type AT 'REF TO' INTO TABLE lt_part.
-          CHECK lines( lt_part ) >= 2.
-          rv_class = condense( lt_part[ 2 ] ).
-          RETURN.
-        ENDLOOP.
-      ENDIF.
-
-      lv_prev = lv_str.
+      lv_prev = lv_raw.
     ENDLOOP.
 
   ENDMETHOD.
@@ -460,71 +562,88 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     LOOP AT ls_src-t_keytokens INTO DATA(ls_kw)
       WHERE line >= is_unit-line AND line <= is_unit-last.
 
-      CHECK ls_kw-to_evname IS NOT INITIAL.
+      DATA(lt_hit) = scan_calls( is_src  = ls_src
+                                 is_kw   = ls_kw
+                                 is_unit = is_unit ).
+      CHECK lt_hit IS NOT INITIAL.
 
-      DATA(ls_call) = VALUE ts_call( line  = ls_kw-line
-                                     text  = line_text( is_src = ls_src i_line = ls_kw-line )
-                                     utype = ls_kw-to_evtype
-                                     uname = to_upper( ls_kw-to_evname ) ).
+      LOOP AT lt_hit INTO DATA(ls_call).
 
-      CASE ls_kw-to_evtype.
+        ls_call-text = line_text( is_src = ls_src i_line = ls_call-line ).
+        CLEAR ls_call-target.
 
-        WHEN 'FORM'.
-          ls_call-owner = is_unit-include.
-          DATA(lt_unit) = units( is_unit-include ).
-          READ TABLE lt_unit INTO DATA(ls_target)
-            WITH KEY utype = 'FORM' uname = ls_call-uname.
-          IF sy-subrc = 0.
-            ls_call-target = ls_target.
-          ENDIF.
+        CASE ls_call-utype.
 
-        WHEN 'METHOD'.
-          DATA(lv_class) = called_class( is_src = ls_src is_kw = ls_kw ).
-          ls_call-owner = lv_class.
-          IF lv_class IS NOT INITIAL
-            AND mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
-            DATA(lv_prog) = class_program( lv_class ).
-            lt_unit = units( lv_prog ).
-            READ TABLE lt_unit INTO ls_target
-              WITH KEY utype = 'METHOD' uname = ls_call-uname.
+          WHEN 'FORM'.
+            ls_call-owner = is_unit-include.
+            DATA(lt_unit) = units( is_unit-include ).
+            READ TABLE lt_unit INTO DATA(ls_target)
+              WITH KEY utype = 'FORM' uname = ls_call-uname.
             IF sy-subrc = 0.
               ls_call-target = ls_target.
-            ELSE.
-              "an interface implementation is written as "METHOD if~name"
-              LOOP AT lt_unit INTO ls_target WHERE utype = 'METHOD'.
-                IF ls_target-uname CP |*~{ ls_call-uname }|.
-                  ls_call-target = ls_target.
-                  EXIT.
-                ENDIF.
-              ENDLOOP.
             ENDIF.
-          ENDIF.
 
-        WHEN 'FUNCTION'.
-          ls_call-owner = ls_call-uname.
-          IF mo_debugger->is_z_or_custom_code( ls_call-uname ) = abap_true.
-            DATA(lv_finc) = function_include( ls_call-uname ).
-            IF lv_finc IS NOT INITIAL.
-              lt_unit = units( lv_finc ).
+          WHEN 'METHOD'.
+            DATA(lv_class) = ls_call-owner.
+            IF lv_class IS NOT INITIAL
+              AND mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
+              DATA(lv_prog) = class_program( lv_class ).
+              lt_unit = units( lv_prog ).
               READ TABLE lt_unit INTO ls_target
-                WITH KEY utype = 'FUNCTION' uname = ls_call-uname.
+                WITH KEY utype = 'METHOD' uname = ls_call-uname.
               IF sy-subrc = 0.
                 ls_call-target = ls_target.
               ELSE.
-                READ TABLE lt_unit INTO ls_target WITH KEY utype = 'PROGRAM'.
+                "an interface implementation is written as METHOD if~name
+                LOOP AT lt_unit INTO ls_target WHERE utype = 'METHOD'.
+                  IF ls_target-uname CP |*~{ ls_call-uname }|.
+                    ls_call-target = ls_target.
+                    EXIT.
+                  ENDIF.
+                ENDLOOP.
+              ENDIF.
+              "a class without an own constructor is not a call at all -
+              "reporting it would put a node there that does not exist
+              IF ls_call-uname = 'CONSTRUCTOR' AND ls_call-target-include IS INITIAL.
+                CONTINUE.
+              ENDIF.
+            ENDIF.
+
+          WHEN 'FUNCTION'.
+            ls_call-owner = ls_call-uname.
+            IF mo_debugger->is_z_or_custom_code( ls_call-uname ) = abap_true.
+              DATA(lv_finc) = function_include( ls_call-uname ).
+              IF lv_finc IS NOT INITIAL.
+                lt_unit = units( lv_finc ).
+                READ TABLE lt_unit INTO ls_target
+                  WITH KEY utype = 'FUNCTION' uname = ls_call-uname.
                 IF sy-subrc = 0.
                   ls_call-target = ls_target.
+                ELSE.
+                  READ TABLE lt_unit INTO ls_target WITH KEY utype = 'PROGRAM'.
+                  IF sy-subrc = 0.
+                    ls_call-target = ls_target.
+                  ENDIF.
                 ENDIF.
               ENDIF.
             ENDIF.
-          ENDIF.
 
-      ENDCASE.
+        ENDCASE.
 
-      IF ls_call-owner IS INITIAL.
-        ls_call-owner = is_unit-owner.
-      ENDIF.
-      APPEND ls_call TO rt_call.
+        IF ls_call-owner IS INITIAL.
+          ls_call-owner = is_unit-owner.
+        ENDIF.
+
+        "the same routine reached twice from one statement is one node
+        READ TABLE rt_call TRANSPORTING NO FIELDS
+          WITH KEY line = ls_call-line utype = ls_call-utype
+                   uname = ls_call-uname owner = ls_call-owner.
+        IF sy-subrc = 0.
+          CONTINUE.
+        ENDIF.
+        APPEND ls_call TO rt_call.
+
+      ENDLOOP.
     ENDLOOP.
 
     READ TABLE mt_cache ASSIGNING <ls_cache> WITH KEY include = is_unit-include.
