@@ -2486,6 +2486,34 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    "CONV type( e ) is e: a conversion states the type the value is read in
+    "and leaves the arithmetic alone, so the folded rule reads through it.
+    "The type stands between CONV and the bracket, and the tokeniser may
+    "hand the bracket over on its own or stuck to the type.
+    IF to_upper( ls_tok-text ) = 'CONV'.
+      DATA(lv_open) = abap_false.
+      WHILE mv_pi <= lines( mt_ptok ).
+        READ TABLE mt_ptok INTO DATA(ls_next) INDEX mv_pi.
+        ADD 1 TO mv_pi.
+        IF ls_next-text = '(' OR substring( val = ls_next-text
+                                            off = strlen( ls_next-text ) - 1 ) = '('.
+          lv_open = abap_true.
+          EXIT.
+        ENDIF.
+      ENDWHILE.
+      IF lv_open = abap_false.
+        mv_lin_err = `a conversion opens no bracket`.
+        RETURN.
+      ENDIF.
+      rs_lin = lin_sum( ).
+      IF lin_peek( ) <> ')'.
+        mv_lin_err = `a conversion is not closed`.
+        RETURN.
+      ENDIF.
+      ADD 1 TO mv_pi.
+      RETURN.
+    ENDIF.
+
     "a number, with or without the quotes a literal carries
     DATA(lv_num) = ls_tok-text.
     REPLACE ALL OCCURRENCES OF `'` IN lv_num WITH ``.
