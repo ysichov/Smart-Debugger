@@ -117,7 +117,6 @@ CLASS zcl_smd_rec_formula DEFINITION
              line    TYPE i,
              read    TYPE abap_bool,   " the recording read values at it
              owner   TYPE string,
-             program TYPE c LENGTH 40, " the routine a recorded value belongs to
            END OF ts_step,
            tt_step TYPE STANDARD TABLE OF ts_step WITH EMPTY KEY.
 
@@ -168,9 +167,22 @@ CLASS zcl_smd_rec_formula DEFINITION
     "! A name belongs to one run of one routine: LS_CONTEXT of the facade and
     "! CS_CONTEXT of a modifier are two variables, and so is IV_SCENARIO of a
     "! routine called twice. The recording keeps every one of them under its
-    "! own name in one table, so the search is held to the routine the stop is
-    "! in - its program and its level in the stack. EV_OTHER counts the rows
-    "! that carry the name somewhere else, so the log can say they were left.
+    "! own name in one table, so the search is held to the one run of the one
+    "! routine the stop is in: the same level in the stack, and no earlier
+    "! than the stop that routine was entered at.
+    "!
+    "! The level is the only field the two tables agree on. The step's PROGRAM
+    "! comes from the stack frame, a recorded value's from the window's current
+    "! program - two different sources, which do not match inside a method, so
+    "! they are not compared. EV_OTHER counts the rows that carry the name
+    "! somewhere else, so the log can say they were left.
+    "! The recorded step this routine was entered at: walking back while the
+    "! stack stays as deep. Values recorded before it belong to another run of
+    "! the same routine, or to a call that finished before this one started.
+    METHODS entry_step
+      IMPORTING i_index        TYPE i
+      RETURNING VALUE(rv_step) TYPE i.
+
     METHODS hist_row
       IMPORTING i_name   TYPE string
                 i_index  TYPE i
@@ -572,7 +584,6 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                             include = ls_step-include
                             line    = ls_step-line
                             owner   = ls_step-eventname
-                            program = ls_step-program
                             read    = xsdbool( sy-subrc = 0 ) ) TO mt_step.
     ENDLOOP.
 
@@ -622,6 +633,28 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD entry_step.
+
+    DATA(lt_step) = steps( ).
+    READ TABLE lt_step INTO DATA(ls_at) WITH KEY index = i_index.
+    CHECK sy-subrc = 0.
+
+    DATA(lv_at) = i_index.
+    WHILE lv_at > 1.
+      IF depth_of( lv_at - 1 ) < ls_at-depth.
+        EXIT.
+      ENDIF.
+      SUBTRACT 1 FROM lv_at.
+    ENDWHILE.
+
+    READ TABLE lt_step INTO DATA(ls_first) WITH KEY index = lv_at.
+    IF sy-subrc = 0.
+      rv_step = ls_first-step.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD hist_row.
 
     CLEAR: ev_step, er_ref, ev_found, ev_other.
@@ -635,6 +668,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     CHECK sy-subrc = 0.
 
     DATA(lv_name) = to_upper( condense( i_name ) ).
+    DATA(lv_entry) = entry_step( lv_index ).
 
     LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
       WHERE step <= ls_at-step.
@@ -645,7 +679,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       CHECK lv_full = lv_name OR lv_own = lv_name.
 
       "and from this run of this routine
-      IF ls_hist-program <> ls_at-program OR ls_hist-stack <> ls_at-depth.
+      IF ls_hist-stack <> ls_at-depth OR ls_hist-step < lv_entry.
         ADD 1 TO ev_other.
         CONTINUE.
       ENDIF.
