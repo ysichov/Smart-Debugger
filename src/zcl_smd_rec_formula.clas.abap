@@ -1229,6 +1229,37 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         IF lv_part IS NOT INITIAL AND lv_carry NS '-'.
           lv_carry = |{ lv_carry }-{ lv_part }|.
         ENDIF.
+
+        "A value the routine writes last is never recorded under the routine's
+        "own name: the stop that would show it is already back in the caller,
+        "where CS_CONTEXT does not exist. The record then holds only the value
+        "the parameter came in with, and the node showed that - 0 for a tax the
+        "routine had just worked out. The written value is in the caller's
+        "argument, at the stop the call returned to; MODE is the caller's side,
+        "so the routine writes the parameter for all of them but EXPORTING.
+        IF mv_values = abap_true AND ls_bind-mode <> 'EXPORTING'.
+          DATA(lv_back_at) = lv_seen.
+          WHILE lv_back_at <= lines( lt_step )
+            AND depth_of( lv_back_at ) > depth_of( lv_made ).
+            ADD 1 TO lv_back_at.
+          ENDWHILE.
+          IF lv_back_at <= lines( lt_step )
+            AND value_known( i_name = lv_carry i_index = lv_back_at ) = abap_true.
+            DATA(lv_out_val) = value_at( i_name  = lv_carry
+                                         i_index = lv_back_at ).
+            IF lv_out_val <> ls_int-node-value.
+              note( i_why = |written by the routine, not brought in: | &&
+                            |{ ls_int-node-value } -> { lv_out_val }| ).
+              ls_int-node-value = lv_out_val.
+              READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_me>)
+                   WITH KEY node-id = rv_id.
+              IF sy-subrc = 0.
+                <ls_me>-node-value = lv_out_val.
+              ENDIF.
+            ENDIF.
+          ENDIF.
+        ENDIF.
+
         lv_child = derive( i_name    = lv_carry
                            i_upto    = lv_made
                            i_level   = i_level + 1
