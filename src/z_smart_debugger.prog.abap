@@ -117,7 +117,6 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     IF mo_window IS BOUND AND mt_steps IS NOT INITIAL.
       DATA(ls_last) = mt_steps[ lines( mt_steps ) ].
       goto_hist_step( ls_last-step ).
-      mo_window->show_history_slider( ).
     ENDIF.
 
   ENDMETHOD.

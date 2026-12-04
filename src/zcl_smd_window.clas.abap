@@ -191,9 +191,9 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
     METHODS: constructor IMPORTING i_debugger TYPE REF TO zcl_smd_debugger_base i_additional_name TYPE string OPTIONAL,
       raise_navigated,
       update_history_slider,
-      "! Brings the history slider up regardless of the Visualization
-      "! setting. That setting only keeps the slider off the live run,
-      "! where redrawing it costs a step; once the run is over it is free.
+      "! Draws the history slider now, whatever the Visualization setting
+      "! says. Used where the user asked for it: a jump in the history and
+      "! the end of the run.
       show_history_slider,
       hnd_history_slider FOR EVENT sapevent OF cl_gui_html_viewer
         IMPORTING action frame getdata postdata query_table,
@@ -413,30 +413,32 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD raise_navigated.
-    update_history_slider( ).
+    "a stop or a jump: the slider shows where the recording now stands,
+    "whatever Visualization says. That setting is about the steps in
+    "between, which are the ones that come in thousands.
+    show_history_slider( ).
     RAISE EVENT navigated.
   ENDMETHOD.
 
-  METHOD show_history_slider.
-    IF mo_debugger->mt_steps IS INITIAL.
-      RETURN.
-    ENDIF.
-    IF mv_slider_visible IS INITIAL.
-      mo_splitter_var->set_row_height( id = 1 height = 8 ).
-      mv_slider_visible = abap_true.
-    ENDIF.
-    update_history_slider( ).
-  ENDMETHOD.
-
   METHOD update_history_slider.
-    "a slider already on screen keeps working - only its first appearance
-    "waits for the Visualization setting
-    IF mo_debugger->mt_steps IS INITIAL
-      OR ( m_visualization IS INITIAL AND mv_slider_visible IS INITIAL ).
+    IF mo_debugger->mt_steps IS INITIAL.
       IF mv_slider_visible = abap_true.
         mo_splitter_var->set_row_height( id = 1 height = 0 ).
         CLEAR mv_slider_visible.
       ENDIF.
+      RETURN.
+    ENDIF.
+    "the slider appears with the first recorded step whatever the setting
+    "says; Visualization decides only whether it is drawn again on every
+    "following step, and that redraw is what costs the run
+    IF m_visualization IS INITIAL AND mo_history_slider IS NOT INITIAL.
+      RETURN.
+    ENDIF.
+    show_history_slider( ).
+  ENDMETHOD.
+
+  METHOD show_history_slider.
+    IF mo_debugger->mt_steps IS INITIAL.
       RETURN.
     ENDIF.
     IF mv_slider_visible IS INITIAL.
