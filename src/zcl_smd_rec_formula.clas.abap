@@ -180,25 +180,26 @@ CLASS zcl_smd_rec_formula DEFINITION
     METHODS hist_row
       IMPORTING i_name     TYPE string
                 i_index    TYPE i
-                i_any_step TYPE abap_bool DEFAULT abap_false
+                i_before   TYPE i DEFAULT 0
       EXPORTING ev_step    TYPE i
                 er_ref     TYPE REF TO data
                 ev_found   TYPE abap_bool
                 ev_other   TYPE i.
 
-    "! The last value a name holds anywhere in its own activation, with no
-    "! upper bound on the step. Only for a name that belongs to one run of
-    "! one routine - a callee's parameter. A caller's own local lives for the
-    "! whole of its routine, and the latest value of that is the one at the
-    "! end of the run, not the one in force here.
+    "! The last value a name holds in its own activation before a given
+    "! step - the value an operand of the statement at that step holds when
+    "! it runs. Not at it: a row on the statement's own step is what the
+    "! statement itself wrote, which is its result and not its input.
     METHODS value_in_act
       IMPORTING i_name          TYPE string
                 i_index         TYPE i
+                i_before        TYPE i
       RETURNING VALUE(rv_value) TYPE string.
 
     METHODS known_in_act
       IMPORTING i_name        TYPE string
                 i_index       TYPE i
+                i_before      TYPE i
       RETURNING VALUE(rv_yes) TYPE abap_bool.
 
     "! What the record holds for a name at a stop: the latest change at or
@@ -665,7 +666,15 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
 
-      IF i_any_step = abap_false AND ls_hist-step > ls_at-step.
+      "I_BEFORE replaces the bound by the stop the value was seen at: for a
+      "parameter that stop is the entry into the routine, long before the
+      "statement that reads it, so the entry value would be taken even where
+      "the routine has since written the parameter.
+      IF i_before > 0.
+        IF ls_hist-step >= i_before.
+          CONTINUE.
+        ENDIF.
+      ELSEIF ls_hist-step > ls_at-step.
         CONTINUE.
       ENDIF.
 
@@ -738,10 +747,10 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
   METHOD value_in_act.
 
-    hist_row( EXPORTING i_name     = i_name
-                        i_index    = i_index
-                        i_any_step = abap_true
-              IMPORTING er_ref     = DATA(lr_data) ).
+    hist_row( EXPORTING i_name   = i_name
+                        i_index  = i_index
+                        i_before = i_before
+              IMPORTING er_ref   = DATA(lr_data) ).
     CHECK lr_data IS BOUND.
     rv_value = shown( lr_data ).
 
@@ -750,10 +759,10 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
   METHOD known_in_act.
 
-    hist_row( EXPORTING i_name     = i_name
-                        i_index    = i_index
-                        i_any_step = abap_true
-              IMPORTING ev_found   = rv_yes ).
+    hist_row( EXPORTING i_name   = i_name
+                        i_index  = i_index
+                        i_before = i_before
+              IMPORTING ev_found = rv_yes ).
 
   ENDMETHOD.
 
@@ -1272,18 +1281,22 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         ENDIF.
 
         "The node showed the value the parameter came in with - 0 for a tax
-        "the routine had just worked out. The written value is recorded under
-        "the parameter's own name, but at a stop later than the one asked at:
-        "the caller reads its argument again only some stops after the return,
-        "so no bound taken from the shape of the call reaches it.
-        "A parameter belongs to one run of one routine, and the activation
-        "already keeps other runs out, so the step bound is simply dropped and
-        "the last value of this run is taken. MODE is the caller's side of the
-        "call, so the routine writes the parameter for all of them but
-        "EXPORTING.
+        "the routine had worked out before the statement that reads it. The
+        "written value is recorded under the parameter's own name, but the
+        "node is dated by the stop the value was seen at, and for a parameter
+        "that is the entry into the routine.
+        "The value an operand holds is the last one written before the
+        "statement that reads it, so LV_MADE bounds the search, exclusively:
+        "a row on that step is what the statement itself wrote - its result,
+        "not its input. MODE is the caller's side of the call, so the routine
+        "writes the parameter for all of them but EXPORTING.
         IF mv_values = abap_true AND ls_bind-mode <> 'EXPORTING'
-          AND known_in_act( i_name = i_name i_index = lv_seen ) = abap_true.
-          DATA(lv_out_val) = value_in_act( i_name = i_name i_index = lv_seen ).
+          AND known_in_act( i_name   = i_name
+                            i_index  = lv_seen
+                            i_before = lv_made ) = abap_true.
+          DATA(lv_out_val) = value_in_act( i_name   = i_name
+                                           i_index  = lv_seen
+                                           i_before = lv_made ).
           IF lv_out_val <> ls_int-node-value.
             note( i_why = |written by the routine, not brought in: | &&
                           |{ ls_int-node-value } -> { lv_out_val }| ).

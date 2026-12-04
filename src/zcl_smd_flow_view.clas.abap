@@ -754,8 +754,18 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     IF lv_action CP 'SMDFGO_*'.
-      SPLIT lv_action+7 AT '_' INTO DATA(lv_inc) DATA(lv_ln) DATA(lv_stop).
-      jump( i_include = CONV program( lv_inc ) i_line = CONV i( lv_ln ) ).
+      "the link is INCLUDE_LINE_STOP, and an include name holds underscores
+      "of its own - so the two numbers are taken off the end, and whatever
+      "is left in front is the name
+      SPLIT lv_action+7 AT '_' INTO TABLE DATA(lt_part).
+      DATA(lv_last) = lines( lt_part ).
+      IF lv_last >= 3.
+        DATA(lv_ln) = lt_part[ lv_last - 1 ].
+        DATA(lv_inc) = concat_lines_of( table = VALUE string_table(
+                         FOR i = 1 UNTIL i > lv_last - 2 ( lt_part[ i ] ) )
+                       sep = `_` ).
+        jump( i_include = CONV program( lv_inc ) i_line = CONV i( lv_ln ) ).
+      ENDIF.
       RETURN.
     ENDIF.
 
