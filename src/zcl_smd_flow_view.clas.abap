@@ -383,12 +383,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         lv_label = |{ lv_label } <span class="ln">{ ls_node-line }</span>|.
       ENDIF.
       DATA(lv_pick) = ``.
-      IF ls_node-kind = 'U' AND ls_node-owner IS NOT INITIAL.
+      IF ls_node-kind = 'U' AND ls_node-intf IS NOT INITIAL.
         "an interface call several Z classes answer: the tree cannot know
         "which one runs, so the choice is offered right here
-        DATA(lt_impl) = COND string_table(
-          WHEN ls_node-intf IS NOT INITIAL
-          THEN mo_model->implementors( ls_node-intf ) ).
+        DATA(lt_impl) = mo_model->implementors( ls_node-intf ).
         IF lines( lt_impl ) > 1.
           DATA(lv_chosen) = mo_model->impl_of( ls_node-intf ).
           lv_pick = | <select class="pick" onchange="location.href=|
@@ -401,9 +399,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                    && |{ escape( lv_impl ) }</option>|.
           ENDLOOP.
           lv_pick = |{ lv_pick }</select>|.
-        ELSEIF ls_node-include IS INITIAL.
-          lv_label = |{ lv_label } <span class="ext">not in this program</span>|.
         ENDIF.
+      ENDIF.
+      IF ls_node-kind = 'U' AND ls_node-include IS INITIAL AND lv_pick IS INITIAL.
+        lv_label = |{ lv_label } <span class="ext">target unresolved</span>|.
       ENDIF.
 
       rv_html = rv_html
