@@ -387,10 +387,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         "an interface call several Z classes answer: the tree cannot know
         "which one runs, so the choice is offered right here
         DATA(lt_impl) = COND string_table(
-          WHEN ls_node-owner IS NOT INITIAL
-          THEN mo_model->implementors( ls_node-owner ) ).
+          WHEN ls_node-intf IS NOT INITIAL
+          THEN mo_model->implementors( ls_node-intf ) ).
         IF lines( lt_impl ) > 1.
-          DATA(lv_chosen) = mo_model->impl_of( ls_node-owner ).
+          DATA(lv_chosen) = mo_model->impl_of( ls_node-intf ).
           lv_pick = | <select class="pick" onchange="location.href=|
                  && |'sapevent:SMDFIMPL_{ ls_node-id }_'+this.value">|
                  && |<option value="0"{ COND string( WHEN lv_chosen IS INITIAL THEN ' selected' ELSE '' ) }>which class?</option>|.
@@ -790,10 +790,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       SPLIT lv_action+9 AT '_' INTO DATA(lv_node) DATA(lv_pos).
       READ TABLE mt_nodes INTO DATA(ls_pick) WITH KEY id = CONV i( lv_node ).
       IF sy-subrc = 0.
-        DATA(lt_cand) = mo_model->implementors( ls_pick-owner ).
+        DATA(lt_cand) = mo_model->implementors( ls_pick-intf ).
         READ TABLE lt_cand INTO DATA(lv_cls) INDEX CONV i( lv_pos ).
         IF sy-subrc = 0.
-          mo_model->set_impl( i_intf = ls_pick-owner i_class = lv_cls ).
+          mo_model->set_impl( i_intf = ls_pick-intf i_class = lv_cls ).
           refresh( ).
         ENDIF.
       ENDIF.

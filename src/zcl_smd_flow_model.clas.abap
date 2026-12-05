@@ -53,6 +53,7 @@ CLASS zcl_smd_flow_model DEFINITION
              utype   TYPE string,
              uname   TYPE string,
              owner   TYPE string,
+             intf    TYPE string,
              step    TYPE i,       " recorded step, 0 when the tree is static
              bse     TYPE abap_bool,
            END OF ts_node,
@@ -68,6 +69,7 @@ CLASS zcl_smd_flow_model DEFINITION
              utype   TYPE string,
              uname   TYPE string,
              owner   TYPE string,
+             intf    TYPE string,
              target  TYPE ts_unit,
            END OF ts_call,
            tt_call TYPE STANDARD TABLE OF ts_call WITH EMPTY KEY.
@@ -735,7 +737,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                        is_unit = is_unit
                                        i_ref   = lv_left ).
             ENDIF.
-            IF lv_class IS INITIAL.
+            IF lv_class IS INITIAL AND lv_left IS INITIAL.
               "a chained call: the class was named earlier in the statement
               lv_class = lv_chain.
             ENDIF.
@@ -871,6 +873,9 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
               "an interface has no body - follow the call into the class
               "that implements it, and ask for the method under its
               "interface name
+              IF implementors( lv_class ) IS NOT INITIAL.
+                ls_call-intf = lv_class.
+              ENDIF.
               DATA(lv_impl) = impl_of( lv_class ).
               IF lv_impl IS NOT INITIAL.
                 IF lv_mname NS '~'.
@@ -930,10 +935,6 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
             ENDIF.
 
         ENDCASE.
-
-        IF ls_call-owner IS INITIAL.
-          ls_call-owner = is_unit-owner.
-        ENDIF.
 
         "the same routine reached twice from one statement is one node
         READ TABLE rt_call TRANSPORTING NO FIELDS
@@ -1284,6 +1285,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                               i_uname   = is_call-uname
                               i_owner   = is_call-owner ).
 
+    mt_nodes[ id = lv_node ]-intf = is_call-intf.
+
     "unresolved callee: a leaf, labelled with what the source says
     IF is_call-target-include IS INITIAL.
       RETURN.
@@ -1496,6 +1499,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD variables.
 
     DATA(lt_nodes) = build( i_mode = c_mode_methods i_depth = i_depth ).
+    DATA(lo_stmt) = NEW zcl_smd_stmt( io_model = me ).
     DATA lt_done TYPE string_table.
 
     LOOP AT lt_nodes INTO DATA(ls_node) WHERE include IS NOT INITIAL.
@@ -1506,19 +1510,14 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       ENDIF.
       APPEND CONV string( ls_node-include ) TO lt_done.
 
-      DATA(ls_src) = source( ls_node-include ).
-      LOOP AT ls_src-t_calculated INTO DATA(ls_calc).
-        DATA(lv_name) = to_upper( ls_calc-name ).
-        CHECK lv_name IS NOT INITIAL.
-        CHECK lv_name CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-<>'.
-        READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
-        IF sy-subrc <> 0.
-          APPEND lv_name TO rt_name.
-        ENDIF.
+      DATA(lt_stmt) = lo_stmt->all( ls_node-include ).
+      LOOP AT lt_stmt INTO DATA(ls_stmt).
+        APPEND LINES OF ls_stmt-targets TO rt_name.
       ENDLOOP.
     ENDLOOP.
 
     SORT rt_name.
+    DELETE ADJACENT DUPLICATES FROM rt_name.
 
   ENDMETHOD.
 
