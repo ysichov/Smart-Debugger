@@ -72,6 +72,8 @@ CLASS zcl_smd_value_origin DEFINITION
              var   TYPE string,
              text  TYPE string,
              owner TYPE string,
+             "the point of the read, so the name can be jumped from
+             id    TYPE i,
            END OF ts_source,
            tt_source TYPE STANDARD TABLE OF ts_source WITH EMPTY KEY.
 
@@ -127,6 +129,11 @@ CLASS zcl_smd_value_origin DEFINITION
     "! The derivation written out as one expression, nothing simplified.
     METHODS formula
       RETURNING VALUE(rv_text) TYPE string.
+
+    "! The same expression for the page: every name that has a statement
+    "! behind it is a link to it, the rest is escaped.
+    METHODS formula_html
+      RETURNING VALUE(rv_html) TYPE string.
 
     "! The database reads the formula rests on, in the order they were met.
     METHODS sources
@@ -365,6 +372,37 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING is_point       TYPE ts_point
       RETURNING VALUE(rv_text) TYPE string.
 
+    "! A name on the page, linked to the statement the walk read it at.
+    "! A point with no line of its own - a parameter, an unopened value -
+    "! has nothing to jump to and is left as it is.
+    METHODS link_to
+      IMPORTING i_id           TYPE i
+                i_html         TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! How a repetition is said on the page: the table a LOOP runs over,
+    "! or the bare fact of it for a DO or a WHILE.
+    METHODS each_of
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The read written short: of the field list only the column this value
+    "! comes from, the tables, and the WHERE the row was chosen by. What
+    "! follows - INTO, ORDER BY, UP TO - says where the row went, not where
+    "! the value came from. Returns nothing when the column is not in the
+    "! list, and then the statement is shown whole.
+    METHODS short_select
+      IMPORTING it_tok         TYPE tt_tok
+                i_var          TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The pieces of a right-hand side with the conversions folded away:
+    "! CONV <type>( e ) is ( e ). The scanner splits them over two pieces,
+    "! so they are joined here, before anything is drawn.
+    METHODS fold_conv
+      IMPORTING it_piece         TYPE zcl_smd_stmt=>tt_piece
+      RETURNING VALUE(rt_piece)  TYPE zcl_smd_stmt=>tt_piece.
+
     "! A conversion states the type a value is read in and leaves the
     "! arithmetic alone, so neither the formula nor the derivation shows
     "! it: CONV <type>( e ) is written as ( e ).
@@ -471,7 +509,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                        var    = ls_point-var
                        value  = ls_point-value
                        text   = ls_at-text
-                       pieces = ls_at-pieces
+                       pieces = fold_conv( ls_at-pieces )
                        "a value the walk did not open is as far as it goes
                        outside = xsdbool( ls_at-kind = c_kind_select
                                        OR ls_at-kind = c_kind_data
@@ -553,6 +591,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       rv_html = |{ rv_html } ({ escape( val    = i_value
                                         format = cl_abap_format=>e_html_text ) })|.
     ENDIF.
+    rv_html = link_to( i_id = i_id i_html = rv_html ).
 
   ENDMETHOD.
 
@@ -1083,18 +1122,22 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     DATA(lv_tables) = concat_lines_of( table = lt_table sep = `, ` ).
 
-    add_point( i_parent = i_parent
-               i_level  = i_level
-               i_kind   = c_kind_data
-               i_var    = i_var
-               is_unit  = is_unit
-               i_line   = is_stmt-line
-               i_text   = |Database rows: { lv_tables }|
-               i_note   = `contents and sy-subrc need a run to be known` ).
+    DATA(lv_rows) = add_point(
+      i_parent = i_parent
+      i_level  = i_level
+      i_kind   = c_kind_data
+      i_var    = i_var
+      is_unit  = is_unit
+      i_line   = is_stmt-line
+      i_text   = |Database rows: { lv_tables }|
+      i_note   = `contents and sy-subrc need a run to be known` ).
 
+    DATA(lv_short) = short_select( it_tok = lt_tok i_var = i_var ).
     DATA(ls_src) = VALUE ts_source(
       var   = i_var
-      text  = is_stmt-text
+      text  = COND string( WHEN lv_short IS NOT INITIAL
+                           THEN lv_short ELSE is_stmt-text )
+      id    = lv_rows
       owner = COND string( WHEN is_unit-owner IS NOT INITIAL
                            THEN is_unit-owner
                            ELSE CONV string( is_unit-include ) ) ).
@@ -2030,12 +2073,25 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     LOOP AT mt_point INTO DATA(ls_cand) WHERE parent = i_id
       AND kind <> c_kind_cond AND kind <> c_kind_loop.
 
-      "the branch nodes under a candidate say when it runs
+      "the branch nodes under a candidate say when it runs. A loop is not a
+      "condition: it says the statement runs once per row, so it is told
+      "apart instead of being read as one more AND.
       DATA lt_when TYPE string_table.
-      CLEAR lt_when.
+      DATA lt_each TYPE string_table.
+      CLEAR: lt_when, lt_each.
       LOOP AT mt_point INTO DATA(ls_cond)
         WHERE parent = ls_cand-id
           AND ( kind = c_kind_cond OR kind = c_kind_loop ).
+
+        IF ls_cond-kind = c_kind_loop.
+          DATA(lv_each) = each_of( ls_cond-cond ).
+          CHECK lv_each IS NOT INITIAL.
+          READ TABLE lt_each TRANSPORTING NO FIELDS WITH KEY table_line = lv_each.
+          CHECK sy-subrc <> 0.
+          APPEND lv_each TO lt_each.
+          CONTINUE.
+        ENDIF.
+
         DATA(lv_when) = ls_cond-cond.
         "the keyword that opens the branch is not part of the condition
         DATA(lv_space) = find( val = lv_when sub = ` ` ).
@@ -2051,9 +2107,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       IF ls_cand-part IS NOT INITIAL.
         lv_text = |{ lv_text } (component { ls_cand-part })|.
       ENDIF.
+      IF lt_each IS NOT INITIAL.
+        lv_text = |{ lv_text } { concat_lines_of( table = lt_each sep = `, ` ) }|.
+      ENDIF.
       IF lt_when IS NOT INITIAL.
         lv_text = |{ lv_text } when { concat_lines_of( table = lt_when sep = ` AND ` ) }|.
-      ELSE.
+      ELSEIF lt_each IS INITIAL.
         lv_text = |{ lv_text } otherwise|.
       ENDIF.
       APPEND lv_text TO lt_branch.
@@ -2074,6 +2133,135 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ENDIF.
 
     rv_text = |\{ { concat_lines_of( table = lt_branch sep = ` | ` ) } \}|.
+
+  ENDMETHOD.
+
+
+  METHOD each_of.
+
+    "LOOP AT <table> INTO ... : the table is what the statement is repeated
+    "over. DO and WHILE name nothing, and then only the repetition is said.
+    rv_text = `for each iteration`.
+
+    DATA(lv_text) = to_upper( condense( i_text ) ).
+    REPLACE ALL OCCURRENCES OF `.` IN lv_text WITH ``.
+    CHECK lv_text CP 'LOOP AT *'.
+
+    DATA(lv_rest) = condense( substring( val = lv_text off = 8 ) ).
+    SPLIT lv_rest AT ` ` INTO TABLE DATA(lt_word).
+    READ TABLE lt_word INTO DATA(lv_tab) INDEX 1.
+    CHECK sy-subrc = 0 AND lv_tab IS NOT INITIAL.
+
+    rv_text = |for each row of { lv_tab }|.
+
+  ENDMETHOD.
+
+
+  METHOD short_select.
+
+    "the column is the last part of the name: LS_TARIFF-PRICE_PER_UNIT is
+    "read from PRICE_PER_UNIT
+    DATA(lv_col) = to_upper( condense( i_var ) ).
+    WHILE lv_col CS '-'.
+      SPLIT lv_col AT '-' INTO DATA(lv_head) lv_col.
+    ENDWHILE.
+    CHECK lv_col IS NOT INITIAL.
+
+    "where the field list ends and where the row's destination begins
+    DATA(lv_from) = 0.
+    DATA(lv_stop) = 0.
+    DATA(lv_i) = 1.
+    WHILE lv_i <= lines( it_tok ).
+      DATA(lv_kw) = tok( it_tok = it_tok i_index = lv_i ).
+      IF lv_from = 0 AND lv_kw = 'FROM'.
+        lv_from = lv_i.
+      ELSEIF lv_from > 0 AND lv_stop = 0
+        AND ( lv_kw = 'INTO' OR lv_kw = 'ORDER' OR lv_kw = 'GROUP'
+           OR lv_kw = 'HAVING' OR lv_kw = 'UP' ).
+        lv_stop = lv_i.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+    CHECK lv_from > 1.
+    IF lv_stop = 0.
+      lv_stop = lines( it_tok ) + 1.
+    ENDIF.
+
+    "the column has to stand in the list, or this is not the read of it -
+    "SELECT * and an aliased list are shown whole
+    DATA(lv_named) = abap_false.
+    lv_i = 2.
+    WHILE lv_i < lv_from.
+      IF to_upper( tok( it_tok = it_tok i_index = lv_i ) ) = lv_col.
+        lv_named = abap_true.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+    CHECK lv_named = abap_true.
+
+    rv_text = `SELECT`.
+    IF to_upper( tok( it_tok = it_tok i_index = 2 ) ) = 'SINGLE'.
+      rv_text = |{ rv_text } SINGLE|.
+    ENDIF.
+    rv_text = |{ rv_text } { lv_col }|.
+
+    lv_i = lv_from.
+    WHILE lv_i < lv_stop.
+      rv_text = |{ rv_text } { tok( it_tok = it_tok i_index = lv_i ) }|.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+    rv_text = condense( rv_text ).
+    "the scanner leaves the closing period on the last token when the
+    "statement ends there
+    WHILE rv_text CP '*.'.
+      rv_text = substring( val = rv_text len = strlen( rv_text ) - 1 ).
+    ENDWHILE.
+    rv_text = |{ condense( rv_text ) }.|.
+
+  ENDMETHOD.
+
+
+  METHOD fold_conv.
+
+    "The scanner gives one piece per token, so a conversion arrives as CONV
+    "and the type with its opening bracket. Together they are the bracket
+    "alone; a piece that already holds both is cleaned as text.
+    DATA(lv_pending) = abap_false.
+    LOOP AT it_piece INTO DATA(ls_piece).
+
+      "CONV is a word of the language and never a name, wherever the
+      "scanner put it
+      DATA(lv_word) = to_upper( condense( COND string(
+        WHEN ls_piece-text IS NOT INITIAL
+        THEN CONV string( ls_piece-text ) ELSE CONV string( ls_piece-chain ) ) ) ).
+
+      IF lv_pending = abap_true.
+        lv_pending = abap_false.
+        IF strlen( lv_word ) > 1
+          AND substring( val = lv_word off = strlen( lv_word ) - 1 ) = '('.
+          APPEND VALUE #( text = `(` ) TO rt_piece.
+          CONTINUE.
+        ENDIF.
+        "not a conversion after all: the word stands as it was written
+        APPEND VALUE #( text = `CONV` ) TO rt_piece.
+      ENDIF.
+
+      IF lv_word = 'CONV'.
+        lv_pending = abap_true.
+        CONTINUE.
+      ENDIF.
+
+      IF ls_piece-chain IS INITIAL.
+        APPEND VALUE #( text = no_conv( CONV string( ls_piece-text ) ) ) TO rt_piece.
+      ELSE.
+        APPEND ls_piece TO rt_piece.
+      ENDIF.
+
+    ENDLOOP.
+
+    IF lv_pending = abap_true.
+      APPEND VALUE #( text = `CONV` ) TO rt_piece.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -2189,8 +2377,10 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       WHERE parent = i_id AND kind = c_kind_value.
       DATA(lv_sub) = formula_of( i_id = ls_child-id it_seen = lt_seen ).
       CHECK lv_sub IS NOT INITIAL AND lv_sub <> ls_child-var.
-      IF lv_sub = named( ls_child ).
-        "only its value, so no parentheses around a bare number
+      IF lv_sub NS ` ` OR lv_sub = named( ls_child ).
+        "brackets belong around an expression. A single term - a number, a
+        "name, a value standing for the read - needs none, and the pieces
+        "above are put together by the same rule.
         rv_text = | { rv_text } |.
         REPLACE ALL OCCURRENCES OF | { ls_child-var } | IN rv_text
           WITH | { lv_sub } |.
@@ -2215,6 +2405,56 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     DATA lt_seen TYPE string_table.
     rv_text = |{ named( ls_root ) } = { formula_of( i_id = ls_root-id it_seen = lt_seen ) }|.
+
+  ENDMETHOD.
+
+
+  METHOD formula_html.
+
+    "The expression is built as text and linked afterwards: the names in it
+    "are the names of the points, so one pass over the finished string is
+    "enough, and FORMULA itself stays plain for the fold and the tests.
+    rv_html = escape( val = formula( ) format = cl_abap_format=>e_html_text ).
+    CHECK rv_html IS NOT INITIAL.
+
+    TYPES: BEGIN OF lty_link,
+             len TYPE i,
+             var TYPE string,
+             id  TYPE i,
+           END OF lty_link.
+    DATA lt_link TYPE STANDARD TABLE OF lty_link WITH EMPTY KEY.
+
+    "the first point of a name is the one nearest the value asked about
+    LOOP AT mt_point INTO DATA(ls_point) WHERE line > 0 AND var IS NOT INITIAL.
+      READ TABLE lt_link TRANSPORTING NO FIELDS WITH KEY var = ls_point-var.
+      CHECK sy-subrc <> 0.
+      APPEND VALUE lty_link( len = strlen( ls_point-var )
+                             var = ls_point-var
+                             id  = ls_point-id ) TO lt_link.
+    ENDLOOP.
+
+    "the longest name first, so that a component is linked whole instead of
+    "through the structure it sits in
+    SORT lt_link BY len DESCENDING.
+
+    LOOP AT lt_link INTO DATA(ls_link).
+      "a name ends where a name cannot go on; the test looks around the
+      "match without eating it, so two names in a row are both found
+      REPLACE ALL OCCURRENCES OF PCRE
+        |(?<![A-Z0-9_-]){ ls_link-var }(?![A-Z0-9_-])|
+        IN rv_html WITH |<a href="sapevent:SMDFPOINT_{ ls_link-id }">{ ls_link-var }</a>|.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD link_to.
+
+    rv_html = i_html.
+    CHECK i_id > 0.
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    CHECK sy-subrc = 0 AND ls_point-line > 0.
+    rv_html = |<a href="sapevent:SMDFPOINT_{ i_id }">{ i_html }</a>|.
 
   ENDMETHOD.
 

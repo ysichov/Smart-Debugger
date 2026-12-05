@@ -528,7 +528,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     rv_html = |<p class="note">Expression - the derivation written out, |
            && |nothing simplified</p>|
-           && |<div class="formula">{ escape( lv_formula ) }</div>|.
+           && |<div class="formula">{ mo_origin->formula_html( ) }</div>|.
 
     "and the same derivation folded - the rule it builds up by, and the
     "whole of it on one line. Both come out of ZCL_SMD_FORMULA_FOLD, the
@@ -549,15 +549,19 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF lt_source IS NOT INITIAL.
       rv_html = rv_html && |<p class="note">Where the values come from</p>|.
       LOOP AT lt_source INTO DATA(ls_source).
+        DATA(lv_name) = |<b>{ escape( ls_source-var ) }</b>|.
+        IF ls_source-id > 0.
+          lv_name = |<a href="sapevent:SMDFPOINT_{ ls_source-id }">{ lv_name }</a>|.
+        ENDIF.
         rv_html = rv_html
-          && |<div class="row"><b>{ escape( ls_source-var ) }</b> |
+          && |<div class="row">{ lv_name } |
           && |<span class="k-sql">&#8592; { escape( ls_source-text ) }</span> |
           && |<span class="ln">{ escape( ls_source-owner ) }</span></div>|.
       ENDLOOP.
     ENDIF.
 
-    rv_html = rv_html && points_html( ).
-
+    "the tree itself is the Derivation view; the formula pane ends with
+    "the reads it rests on
   ENDMETHOD.
 
 

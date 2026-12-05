@@ -345,6 +345,19 @@ CLASS zcl_smd_rec_formula DEFINITION
       IMPORTING i_value        TYPE string
       RETURNING VALUE(rv_html) TYPE string.
 
+    "! The pieces of a right-hand side with the conversions folded away:
+    "! CONV <type>( e ) is ( e ). The scanner splits them over two pieces,
+    "! so they are joined here, before anything is drawn.
+    METHODS fold_conv
+      IMPORTING it_piece         TYPE zcl_smd_stmt=>tt_piece
+      RETURNING VALUE(rt_piece)  TYPE zcl_smd_stmt=>tt_piece.
+
+    "! A conversion states the type a value is read in and leaves the
+    "! arithmetic alone, so it is not drawn: CONV <type>( e ) becomes ( e ).
+    METHODS no_conv
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
     "! Literal fragments of the source coloured; a name keeps its own styling.
     METHODS source_text
       IMPORTING i_text         TYPE string
@@ -1193,7 +1206,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_int-node-text = |line { ls_made-line }|.
     ELSE.
       ls_int-node-text = ls_stmt-text.
-      ls_int-rhs       = ls_stmt-pieces.
+      ls_int-rhs       = fold_conv( ls_stmt-pieces ).
       ls_int-node-has_rhs = xsdbool( ls_stmt-pieces IS NOT INITIAL ).
     ENDIF.
 
@@ -1562,6 +1575,60 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       rv_html = |<span class="rf-value" title="{ esc( lv_text ) }">|
              && | ({ esc( lv_short ) })</span>|.
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD fold_conv.
+
+    "The scanner gives one piece per token, so a conversion arrives as CONV
+    "and the type with its opening bracket. Together they are the bracket
+    "alone; a piece that already holds both is cleaned as text.
+    DATA(lv_pending) = abap_false.
+    LOOP AT it_piece INTO DATA(ls_piece).
+
+      "CONV is a word of the language and never a name, wherever the
+      "scanner put it
+      DATA(lv_word) = to_upper( condense( COND string(
+        WHEN ls_piece-text IS NOT INITIAL
+        THEN CONV string( ls_piece-text ) ELSE CONV string( ls_piece-chain ) ) ) ).
+
+      IF lv_pending = abap_true.
+        lv_pending = abap_false.
+        IF strlen( lv_word ) > 1
+          AND substring( val = lv_word off = strlen( lv_word ) - 1 ) = '('.
+          APPEND VALUE #( text = `(` ) TO rt_piece.
+          CONTINUE.
+        ENDIF.
+        "not a conversion after all: the word stands as it was written
+        APPEND VALUE #( text = `CONV` ) TO rt_piece.
+      ENDIF.
+
+      IF lv_word = 'CONV'.
+        lv_pending = abap_true.
+        CONTINUE.
+      ENDIF.
+
+      IF ls_piece-chain IS INITIAL.
+        APPEND VALUE #( text = no_conv( CONV string( ls_piece-text ) ) ) TO rt_piece.
+      ELSE.
+        APPEND ls_piece TO rt_piece.
+      ENDIF.
+
+    ENDLOOP.
+
+    IF lv_pending = abap_true.
+      APPEND VALUE #( text = `CONV` ) TO rt_piece.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD no_conv.
+
+    rv_text = i_text.
+    REPLACE ALL OCCURRENCES OF REGEX `CONV\s+[A-Za-z0-9_/]+\s*\(`
+      IN rv_text WITH `(` IGNORING CASE.
 
   ENDMETHOD.
 
