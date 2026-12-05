@@ -43,8 +43,8 @@ def fix_order(path):
     with open(path, encoding="utf-8") as f:
         lines = f.read().split("\n")
 
-    class_def_re = re.compile(r"^CLASS\s+(\w+)\s+DEFINITION\b", re.IGNORECASE)
-    deferred_re = re.compile(r"^CLASS\s+\w+\s+DEFINITION\s+DEFERRED\.", re.IGNORECASE)
+    class_def_re = re.compile(r"^(?:CLASS\s+(\w+)\s+DEFINITION\b|INTERFACE\s+(\w+)\b)", re.IGNORECASE)
+    deferred_re = re.compile(r"^(?:CLASS\s+\w+\s+DEFINITION\s+DEFERRED\.|INTERFACE\s+\w+\s+DEFERRED\.)", re.IGNORECASE)
     impl_re = re.compile(r"^CLASS\s+\w+\s+IMPLEMENTATION\.", re.IGNORECASE)
 
     def_start = None
@@ -72,15 +72,16 @@ def fix_order(path):
             continue
         start = i
         j = i + 1
-        while j < n and section[j].strip().upper() != "ENDCLASS.":
+        end_marker = "ENDINTERFACE." if m.group(2) else "ENDCLASS."
+        while j < n and section[j].strip().upper() != end_marker:
             j += 1
-        blocks.append({"name": m.group(1).lower(), "lines": section[start:j + 1]})
+        blocks.append({"name": (m.group(1) or m.group(2)).lower(), "lines": section[start:j + 1]})
         i = j + 1
 
     by_name = {b["name"]: b for b in blocks}
 
     event_re = re.compile(r"FOR\s+EVENT\s+\S+\s+OF\s+(\w+)", re.IGNORECASE)
-    type_ref_re = re.compile(r"TYPE\s+(\w+)\s*=>", re.IGNORECASE)
+    type_ref_re = re.compile(r"\b(?:TYPE|LIKE|REF\s+TO)\s+(\w+)\s*=>", re.IGNORECASE)
     inherit_re = re.compile(r"INHERITING\s+FROM\s+(\w+)", re.IGNORECASE)
 
     def dependencies_of(block_name, body):
@@ -97,12 +98,12 @@ def fix_order(path):
     def place(block):
         if block["name"] in placed:
             return
-        placed.add(block["name"])
         body = "\n".join(block["lines"])
         for dep in sorted(dependencies_of(block["name"], body)):
             if dep in by_name and dep not in placed:
                 moved.append((dep, block["name"]))
                 place(by_name[dep])
+        placed.add(block["name"])
         output.extend(block["lines"])
 
     for b in blocks:

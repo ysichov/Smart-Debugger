@@ -83,7 +83,146 @@ INTERFACE zif_smd_ai_agent_types.
   TYPES tt_action TYPE STANDARD TABLE OF ty_action WITH EMPTY KEY.
 
 ENDINTERFACE.
+CLASS zcl_smd_stmt DEFINITION
+  CREATE PUBLIC.
 
+  PUBLIC SECTION.
+
+    " One token of the source, as CL_CI_SCAN read it.
+    TYPES: BEGIN OF ts_tok,
+             str  TYPE string,
+             line TYPE i,
+             type TYPE c LENGTH 1,
+           END OF ts_tok,
+           tt_tok TYPE STANDARD TABLE OF ts_tok WITH EMPTY KEY.
+
+    " One piece of a right-hand side: either a field chain, or plain text.
+    TYPES: BEGIN OF ts_piece,
+             chain TYPE string,
+             text  TYPE string,
+           END OF ts_piece,
+           tt_piece TYPE STANDARD TABLE OF ts_piece WITH EMPTY KEY.
+
+    " What a call passes one of its parameters.
+    TYPES: BEGIN OF ts_bind,
+             formal TYPE string,
+             actual TYPE string,
+             mode   TYPE string,   " EXPORTING IMPORTING CHANGING RECEIVING TABLES
+           END OF ts_bind,
+           tt_bind TYPE STANDARD TABLE OF ts_bind WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ts_stmt,
+             idx      TYPE i,
+             line     TYPE i,
+             last     TYPE i,
+             kw       TYPE string,
+             text     TYPE string,
+             toks     TYPE tt_tok,
+             targets  TYPE string_table,
+             reads    TYPE string_table,
+             pieces   TYPE tt_piece,
+             binds    TYPE tt_bind,
+             compound TYPE abap_bool,  " it reads the value it writes
+             call     TYPE abap_bool,
+           END OF ts_stmt,
+           tt_stmt TYPE STANDARD TABLE OF ts_stmt WITH EMPTY KEY.
+
+    METHODS constructor
+      IMPORTING io_model TYPE REF TO zcl_smd_flow_model.
+
+    "! Every statement of one include, in source order. Cached.
+    METHODS all
+      IMPORTING i_include      TYPE program
+      RETURNING VALUE(rt_stmt) TYPE tt_stmt.
+
+    "! The statement a line belongs to: the one that starts on it, else the
+    "! one that covers it. VERTEX's STATEMENTAT.
+    METHODS at
+      IMPORTING i_include      TYPE program
+                i_line         TYPE i
+      RETURNING VALUE(rs_stmt) TYPE ts_stmt.
+
+    "! True when the statement writes this name, its structure, or one of
+    "! its components.
+    METHODS writes
+      IMPORTING is_stmt       TYPE ts_stmt
+                i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! NAME is BASE or one of its components.
+    METHODS covers
+      IMPORTING i_base        TYPE string
+                i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The part of NAME below BASE, '-AMOUNT' of LS_RESULT-AMOUNT over
+    "! LS_RESULT; empty when they are the same name.
+    METHODS tail
+      IMPORTING i_name         TYPE string
+      RETURNING VALUE(rv_tail) TYPE string.
+
+    "! The first segment of a chain: LS_RESULT of LS_RESULT-AMOUNT.
+    METHODS head
+      IMPORTING i_name         TYPE string
+      RETURNING VALUE(rv_head) TYPE string.
+
+    "! True when the token is a variable, not a literal, an operator or a
+    "! word of the language.
+    METHODS is_name
+      IMPORTING is_tok        TYPE ts_tok
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The tokens written out as source text.
+    METHODS text_of
+      IMPORTING it_tok         TYPE tt_tok
+                i_from         TYPE i DEFAULT 1
+                i_to           TYPE i DEFAULT 0
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The field chains of a stretch of tokens, each once.
+    METHODS refs_in
+      IMPORTING it_tok         TYPE tt_tok
+      RETURNING VALUE(rt_name) TYPE string_table.
+
+  PRIVATE SECTION.
+
+    TYPES: BEGIN OF ts_cache,
+             include TYPE program,
+             stmts   TYPE tt_stmt,
+           END OF ts_cache.
+
+    DATA: mo_model TYPE REF TO zcl_smd_flow_model,
+          mt_cache TYPE STANDARD TABLE OF ts_cache WITH EMPTY KEY.
+
+    "! Fills TARGETS, READS, PIECES, BINDS and COMPOUND of one statement.
+    METHODS analyse
+      CHANGING cs_stmt TYPE ts_stmt.
+
+    "! The name an inline declaration declares; the name itself otherwise.
+    "! A functional call in a written place declares nothing.
+    METHODS declared
+      IMPORTING i_str          TYPE string
+      RETURNING VALUE(rv_name) TYPE string.
+
+    METHODS tok
+      IMPORTING it_tok        TYPE tt_tok
+                i_index       TYPE i
+      RETURNING VALUE(rv_str) TYPE string.
+
+    METHODS find_tok
+      IMPORTING it_tok          TYPE tt_tok
+                i_kw            TYPE string
+                i_from          TYPE i DEFAULT 1
+      RETURNING VALUE(rv_index) TYPE i.
+
+    "! The first index at or after FROM that holds a name, skipping the
+    "! words a target may be introduced by (TABLE, @, DATA( ), FIELDS OF).
+    METHODS target_at
+      IMPORTING it_tok          TYPE tt_tok
+                i_from          TYPE i
+      RETURNING VALUE(rv_index) TYPE i.
+
+ENDCLASS.
 INTERFACE zif_smd_formula_src.
 
   "! One node, as the folding reads it. PIECES is the right-hand side of the
@@ -160,7 +299,6 @@ INTERFACE zif_smd_formula_src.
               i_id   TYPE i.
 
 ENDINTERFACE.
-
 CLASS zcl_smd_appl DEFINITION CREATE PUBLIC.
 
   PUBLIC SECTION.
@@ -1726,146 +1864,6 @@ private section.
 
   data MR_PASSWORD type ref to STRING .
   data MR_OPEN type ref to XFELD .
-ENDCLASS.
-CLASS zcl_smd_stmt DEFINITION
-  CREATE PUBLIC.
-
-  PUBLIC SECTION.
-
-    " One token of the source, as CL_CI_SCAN read it.
-    TYPES: BEGIN OF ts_tok,
-             str  TYPE string,
-             line TYPE i,
-             type TYPE c LENGTH 1,
-           END OF ts_tok,
-           tt_tok TYPE STANDARD TABLE OF ts_tok WITH EMPTY KEY.
-
-    " One piece of a right-hand side: either a field chain, or plain text.
-    TYPES: BEGIN OF ts_piece,
-             chain TYPE string,
-             text  TYPE string,
-           END OF ts_piece,
-           tt_piece TYPE STANDARD TABLE OF ts_piece WITH EMPTY KEY.
-
-    " What a call passes one of its parameters.
-    TYPES: BEGIN OF ts_bind,
-             formal TYPE string,
-             actual TYPE string,
-             mode   TYPE string,   " EXPORTING IMPORTING CHANGING RECEIVING TABLES
-           END OF ts_bind,
-           tt_bind TYPE STANDARD TABLE OF ts_bind WITH EMPTY KEY.
-
-    TYPES: BEGIN OF ts_stmt,
-             idx      TYPE i,
-             line     TYPE i,
-             last     TYPE i,
-             kw       TYPE string,
-             text     TYPE string,
-             toks     TYPE tt_tok,
-             targets  TYPE string_table,
-             reads    TYPE string_table,
-             pieces   TYPE tt_piece,
-             binds    TYPE tt_bind,
-             compound TYPE abap_bool,  " it reads the value it writes
-             call     TYPE abap_bool,
-           END OF ts_stmt,
-           tt_stmt TYPE STANDARD TABLE OF ts_stmt WITH EMPTY KEY.
-
-    METHODS constructor
-      IMPORTING io_model TYPE REF TO zcl_smd_flow_model.
-
-    "! Every statement of one include, in source order. Cached.
-    METHODS all
-      IMPORTING i_include      TYPE program
-      RETURNING VALUE(rt_stmt) TYPE tt_stmt.
-
-    "! The statement a line belongs to: the one that starts on it, else the
-    "! one that covers it. VERTEX's STATEMENTAT.
-    METHODS at
-      IMPORTING i_include      TYPE program
-                i_line         TYPE i
-      RETURNING VALUE(rs_stmt) TYPE ts_stmt.
-
-    "! True when the statement writes this name, its structure, or one of
-    "! its components.
-    METHODS writes
-      IMPORTING is_stmt       TYPE ts_stmt
-                i_name        TYPE string
-      RETURNING VALUE(rv_yes) TYPE abap_bool.
-
-    "! NAME is BASE or one of its components.
-    METHODS covers
-      IMPORTING i_base        TYPE string
-                i_name        TYPE string
-      RETURNING VALUE(rv_yes) TYPE abap_bool.
-
-    "! The part of NAME below BASE, '-AMOUNT' of LS_RESULT-AMOUNT over
-    "! LS_RESULT; empty when they are the same name.
-    METHODS tail
-      IMPORTING i_name         TYPE string
-      RETURNING VALUE(rv_tail) TYPE string.
-
-    "! The first segment of a chain: LS_RESULT of LS_RESULT-AMOUNT.
-    METHODS head
-      IMPORTING i_name         TYPE string
-      RETURNING VALUE(rv_head) TYPE string.
-
-    "! True when the token is a variable, not a literal, an operator or a
-    "! word of the language.
-    METHODS is_name
-      IMPORTING is_tok        TYPE ts_tok
-      RETURNING VALUE(rv_yes) TYPE abap_bool.
-
-    "! The tokens written out as source text.
-    METHODS text_of
-      IMPORTING it_tok         TYPE tt_tok
-                i_from         TYPE i DEFAULT 1
-                i_to           TYPE i DEFAULT 0
-      RETURNING VALUE(rv_text) TYPE string.
-
-    "! The field chains of a stretch of tokens, each once.
-    METHODS refs_in
-      IMPORTING it_tok         TYPE tt_tok
-      RETURNING VALUE(rt_name) TYPE string_table.
-
-  PRIVATE SECTION.
-
-    TYPES: BEGIN OF ts_cache,
-             include TYPE program,
-             stmts   TYPE tt_stmt,
-           END OF ts_cache.
-
-    DATA: mo_model TYPE REF TO zcl_smd_flow_model,
-          mt_cache TYPE STANDARD TABLE OF ts_cache WITH EMPTY KEY.
-
-    "! Fills TARGETS, READS, PIECES, BINDS and COMPOUND of one statement.
-    METHODS analyse
-      CHANGING cs_stmt TYPE ts_stmt.
-
-    "! The name an inline declaration declares; the name itself otherwise.
-    "! A functional call in a written place declares nothing.
-    METHODS declared
-      IMPORTING i_str          TYPE string
-      RETURNING VALUE(rv_name) TYPE string.
-
-    METHODS tok
-      IMPORTING it_tok        TYPE tt_tok
-                i_index       TYPE i
-      RETURNING VALUE(rv_str) TYPE string.
-
-    METHODS find_tok
-      IMPORTING it_tok          TYPE tt_tok
-                i_kw            TYPE string
-                i_from          TYPE i DEFAULT 1
-      RETURNING VALUE(rv_index) TYPE i.
-
-    "! The first index at or after FROM that holds a name, skipping the
-    "! words a target may be introduced by (TABLE, @, DATA( ), FIELDS OF).
-    METHODS target_at
-      IMPORTING it_tok          TYPE tt_tok
-                i_from          TYPE i
-      RETURNING VALUE(rv_index) TYPE i.
-
 ENDCLASS.
 CLASS zcl_smd_rec_formula DEFINITION
   CREATE PUBLIC.
@@ -14211,6 +14209,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                                                 io_debugger = mo_debugger ).
         ENDIF.
         mo_origin->analyse( i_var    = mv_var
+                            i_depth  = mv_depth
                             i_source = zcl_smd_value_origin=>c_src_static ).
       ENDIF.
       mark_bse( ).
@@ -14413,7 +14412,32 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     LOOP AT lt_point INTO DATA(ls_point).
-      DATA(lv_indent) = ls_point-level * 14.
+      DATA(lv_parent) = ls_point-parent.
+      DATA(lv_level) = 0.
+      WHILE lv_parent <> 0.
+        READ TABLE lt_point INTO DATA(ls_parent) WITH KEY id = lv_parent.
+        IF sy-subrc <> 0.
+          EXIT.
+        ENDIF.
+        IF mv_source = zcl_smd_flow_model=>c_src_static
+          AND ( ls_parent-kind = zcl_smd_value_origin=>c_kind_call
+             OR ls_parent-kind = zcl_smd_value_origin=>c_kind_param
+             OR ( ls_parent-kind = zcl_smd_value_origin=>c_kind_value
+                  AND ls_parent-parent <> 0 ) ).
+          lv_parent = ls_parent-parent.
+          CONTINUE.
+        ENDIF.
+        lv_level = lv_level + 1.
+        lv_parent = ls_parent-parent.
+      ENDWHILE.
+      IF mv_source = zcl_smd_flow_model=>c_src_static
+        AND ( ls_point-kind = zcl_smd_value_origin=>c_kind_call
+           OR ls_point-kind = zcl_smd_value_origin=>c_kind_param
+           OR ( ls_point-kind = zcl_smd_value_origin=>c_kind_value
+                AND ls_point-parent <> 0 ) ).
+        CONTINUE.
+      ENDIF.
+      DATA(lv_indent) = lv_level * 14.
 
       DATA(lv_kcls) = SWITCH string( ls_point-kind
         WHEN zcl_smd_value_origin=>c_kind_value  THEN 'k-val'
@@ -20089,8 +20113,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-05T11:21:29.654Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-05T11:21:29.654Z`.
+* abapmerge 0.16.7 - 2026-12-05T12:50:26.502Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-05T12:50:26.502Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
