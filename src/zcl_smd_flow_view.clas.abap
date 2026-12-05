@@ -383,23 +383,25 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         lv_label = |{ lv_label } <span class="ln">{ ls_node-line }</span>|.
       ENDIF.
       DATA(lv_pick) = ``.
-      IF ls_node-kind = 'U' AND ls_node-include IS INITIAL.
+      IF ls_node-kind = 'U' AND ls_node-owner IS NOT INITIAL.
         "an interface call several Z classes answer: the tree cannot know
         "which one runs, so the choice is offered right here
         DATA(lt_impl) = COND string_table(
           WHEN ls_node-owner IS NOT INITIAL
           THEN mo_model->implementors( ls_node-owner ) ).
         IF lines( lt_impl ) > 1.
+          DATA(lv_chosen) = mo_model->impl_of( ls_node-owner ).
           lv_pick = | <select class="pick" onchange="location.href=|
                  && |'sapevent:SMDFIMPL_{ ls_node-id }_'+this.value">|
-                 && |<option value="0">which class?</option>|.
+                 && |<option value="0"{ COND string( WHEN lv_chosen IS INITIAL THEN ' selected' ELSE '' ) }>which class?</option>|.
           LOOP AT lt_impl INTO DATA(lv_impl).
             DATA(lv_ix) = sy-tabix.
-            lv_pick = |{ lv_pick }<option value="{ lv_ix }">|
+            DATA(lv_selected) = COND string( WHEN lv_impl = lv_chosen THEN ' selected' ELSE '' ).
+            lv_pick = |{ lv_pick }<option value="{ lv_ix }"{ lv_selected }>|
                    && |{ escape( lv_impl ) }</option>|.
           ENDLOOP.
           lv_pick = |{ lv_pick }</select>|.
-        ELSE.
+        ELSEIF ls_node-include IS INITIAL.
           lv_label = |{ lv_label } <span class="ext">not in this program</span>|.
         ENDIF.
       ENDIF.

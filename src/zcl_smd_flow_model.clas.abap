@@ -860,6 +860,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
           WHEN 'METHOD'.
             DATA(lv_class) = ls_call-owner.
+            IF lv_class IS INITIAL AND ls_call-uname CS '~'.
+              SPLIT ls_call-uname AT '~' INTO lv_class DATA(lv_interface_method).
+              ls_call-owner = lv_class.
+              ls_call-uname = lv_interface_method.
+            ENDIF.
             IF lv_class IS NOT INITIAL
               AND mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
               DATA(lv_mname) = ls_call-uname.
@@ -868,7 +873,9 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
               "interface name
               DATA(lv_impl) = impl_of( lv_class ).
               IF lv_impl IS NOT INITIAL.
-                lv_mname = |{ lv_class }~{ ls_call-uname }|.
+                IF lv_mname NS '~'.
+                  lv_mname = |{ lv_class }~{ lv_mname }|.
+                ENDIF.
                 lv_class = lv_impl.
               ENDIF.
               DATA(lv_minc) = method_include( i_class  = lv_class
