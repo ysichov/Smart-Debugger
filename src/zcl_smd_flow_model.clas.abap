@@ -54,6 +54,8 @@ CLASS zcl_smd_flow_model DEFINITION
              uname   TYPE string,
              owner   TYPE string,
              intf    TYPE string,
+             call_include TYPE program,
+             call_line    TYPE i,
              step    TYPE i,       " recorded step, 0 when the tree is static
              bse     TYPE abap_bool,
            END OF ts_node,
@@ -65,6 +67,7 @@ CLASS zcl_smd_flow_model DEFINITION
     " such a call is shown as a leaf, never silently dropped.
     TYPES: BEGIN OF ts_call,
              line    TYPE i,
+             include TYPE program,
              text    TYPE string,
              utype   TYPE string,
              uname   TYPE string,
@@ -255,6 +258,7 @@ CLASS zcl_smd_flow_model DEFINITION
     METHODS returning_class
       IMPORTING i_class         TYPE string
                 i_method        TYPE string
+                i_parameter     TYPE string OPTIONAL
       RETURNING VALUE(rv_class) TYPE string.
 
     "! Include that holds the body of a function module.
@@ -283,6 +287,12 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     mo_debugger = io_debugger.
     CHECK mo_debugger IS BOUND AND mo_debugger->mo_window IS BOUND.
     mv_root = mo_debugger->mo_window->m_prg-program.
+    IF mv_root CP '*=CP'
+      AND mo_debugger->ms_stack-program = mv_root
+      AND mo_debugger->ms_stack-eventtype = 'METHOD'
+      AND mo_debugger->ms_stack-include IS NOT INITIAL.
+      mv_root = mo_debugger->ms_stack-include.
+    ENDIF.
     IF mv_root IS INITIAL.
       mv_root = mo_debugger->mo_window->m_prg-include.
     ENDIF.
@@ -475,6 +485,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     rv_class = assigned_class( is_src  = is_src
                                is_unit = is_unit
                                i_ref   = lv_ref ).
+    IF rv_class IS INITIAL AND is_unit-utype = 'METHOD'.
+      rv_class = returning_class( i_class     = is_unit-owner
+                                  i_method    = is_unit-uname
+                                  i_parameter = lv_ref ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -614,8 +629,12 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    LOOP AT ls_mtd-parameters INTO DATA(ls_par)
-      WHERE parm_kind = cl_abap_objectdescr=>returning.
+    LOOP AT ls_mtd-parameters INTO DATA(ls_par).
+      IF i_parameter IS INITIAL.
+        CHECK ls_par-parm_kind = cl_abap_objectdescr=>returning.
+      ELSE.
+        CHECK ls_par-name = i_parameter.
+      ENDIF.
       lo_obj->get_method_parameter_type(
         EXPORTING  p_method_name    = lv_method
                    p_parameter_name = ls_par-name
@@ -847,6 +866,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       LOOP AT lt_hit INTO DATA(ls_call).
 
         ls_call-text = line_text( is_src = ls_src i_line = ls_call-line ).
+        ls_call-include = is_unit-include.
         CLEAR ls_call-target.
 
         CASE ls_call-utype.
@@ -1075,17 +1095,33 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    READ TABLE lt_unit INTO DATA(ls_body) WITH KEY utype = 'PROGRAM'.
-    IF sy-subrc <> 0.
+    DATA(ls_stack) = mo_debugger->ms_stack.
+    DATA ls_body TYPE ts_unit.
+    IF ls_stack-include = mv_root AND ls_stack-program CP '*=CP'
+      AND ls_stack-eventtype = 'METHOD'.
+      ls_body = unit_at( i_include = mv_root i_line = ls_stack-line ).
+      IF ls_body-utype = 'METHOD'.
+        SPLIT ls_stack-program AT '=' INTO ls_body-owner DATA(lv_pool_suffix).
+      ENDIF.
+    ENDIF.
+    IF ls_body-include IS INITIAL.
+      READ TABLE lt_unit INTO ls_body WITH KEY utype = 'PROGRAM'.
+    ENDIF.
+    IF ls_body-include IS INITIAL.
       RETURN.
     ENDIF.
 
+    DATA(lv_root_text) = COND string(
+      WHEN ls_body-utype = 'METHOD' THEN |{ ls_body-owner }=>{ ls_body-uname }|
+      ELSE CONV string( mv_root ) ).
+    DATA(lv_root_line) = COND i(
+      WHEN ls_body-utype = 'METHOD' THEN ls_stack-line ELSE 1 ).
     DATA(lv_root) = add_node( i_parent  = 0
                               i_level   = 0
                               i_kind    = 'P'
-                              i_text    = CONV string( mv_root )
+                              i_text    = lv_root_text
                               i_include = mv_root
-                              i_line    = 1
+                              i_line    = lv_root_line
                               i_utype   = 'PROGRAM'
                               i_uname   = CONV string( mv_root )
                               i_owner   = CONV string( mv_root ) ).
@@ -1228,6 +1264,32 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
   METHOD expand_call.
 
+    DATA(lv_entry) = is_call-target-line.
+    IF is_call-utype = 'METHOD' AND is_call-target-include IS NOT INITIAL.
+      CLEAR lv_entry.
+      DATA(lo_stmt) = NEW zcl_smd_stmt( io_model = me ).
+      DATA(lt_stmt) = lo_stmt->all( is_call-target-include ).
+      DATA(lv_in_macro) = abap_false.
+      LOOP AT lt_stmt INTO DATA(ls_stmt)
+        WHERE line >= is_call-target-line AND line <= is_call-target-last.
+        IF ls_stmt-kw = 'DEFINE'.
+          lv_in_macro = abap_true.
+        ELSEIF ls_stmt-kw = 'END-OF-DEFINITION'.
+          lv_in_macro = abap_false.
+          CONTINUE.
+        ENDIF.
+        CHECK lv_in_macro = abap_false.
+        CASE ls_stmt-kw.
+          WHEN 'METHOD' OR 'ENDMETHOD' OR 'DATA' OR 'TYPES' OR 'CONSTANTS'
+            OR 'STATICS' OR 'FIELD-SYMBOLS' OR 'TABLES' OR 'RANGES'.
+            CONTINUE.
+        ENDCASE.
+        "Inline declarations start with DATA( or FINAL( and execute.
+        lv_entry = ls_stmt-line.
+        EXIT.
+      ENDLOOP.
+    ENDIF.
+
     DATA(lv_label) = ``.
     CASE is_call-utype.
       WHEN 'METHOD'.
@@ -1263,7 +1325,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                 i_kind    = 'C'
                                 i_text    = is_call-owner
                                 i_include = is_call-target-include
-                                i_line    = is_call-target-line
+                                i_line    = lv_entry
                                 i_utype   = is_call-utype
                                 i_uname   = is_call-uname
                                 i_owner   = is_call-owner ).
@@ -1280,12 +1342,14 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                               i_kind    = 'U'
                               i_text    = lv_label
                               i_include = lv_target
-                              i_line    = is_call-target-line
+                              i_line    = lv_entry
                               i_utype   = is_call-utype
                               i_uname   = is_call-uname
                               i_owner   = is_call-owner ).
 
     mt_nodes[ id = lv_node ]-intf = is_call-intf.
+    mt_nodes[ id = lv_node ]-call_include = is_call-include.
+    mt_nodes[ id = lv_node ]-call_line = is_call-line.
 
     "unresolved callee: a leaf, labelled with what the source says
     IF is_call-target-include IS INITIAL.
