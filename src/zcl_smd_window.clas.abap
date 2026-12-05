@@ -476,12 +476,20 @@ CLASS zcl_smd_window IMPLEMENTATION.
       ENDIF.
     ENDIF.
     DATA(lv_html) = |<html><body style="margin:0;font:12px Arial;white-space:nowrap">|
+      && |<button type="button" title="Previous step" |
+      && |onclick="location.href='sapevent:STEP_{ lv_current - 1 }'"|
+      && COND string( WHEN lv_current <= 1 THEN ` disabled` )
+      && |>&#9664;</button> |
       && |<input type="range" min="1" max="{ lv_total }" value="{ lv_current }" |
-      && |style="width:75%;vertical-align:middle" |
+      && |style="width:65%;vertical-align:middle" |
       && |oninput="document.getElementById('smd-position').textContent=this.value" |
       && |onchange="var f=document.createElement('form');|
       && |f.method='post';f.action='sapevent:STEP_'+this.value;document.body.appendChild(f);f.submit()">|
-      && | <span id="smd-position">{ lv_current }</span> / { lv_total } |
+      && | <button type="button" title="Next step" |
+      && |onclick="location.href='sapevent:STEP_{ lv_current + 1 }'"|
+      && COND string( WHEN lv_current >= lv_total THEN ` disabled` )
+      && |>&#9654;</button> |
+      && |<span id="smd-position">{ lv_current }</span> / { lv_total } |
       && |<div style="overflow:hidden;text-overflow:ellipsis">{ lv_location }</div>|
       && |</body></html>|.
     DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
