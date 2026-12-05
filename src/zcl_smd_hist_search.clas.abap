@@ -59,6 +59,8 @@ CLASS zcl_smd_hist_search DEFINITION
       RETURNING
         VALUE(rt_name) TYPE string_table .
 
+    METHODS criteria_changed FOR EVENT data_changed_finished OF cl_gui_alv_grid.
+
     "! Show or hide the hit list. The flow trees share its container, so
     "! only one of the two is on screen at a time.
     METHODS show_hits
@@ -149,7 +151,8 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     SET HANDLER handle_toolbar
                 handle_user_command
-                handle_button_click FOR mo_alv.
+                handle_button_click
+                criteria_changed FOR mo_alv.
 
     CALL METHOD mo_alv->set_table_for_first_display
       EXPORTING
@@ -158,6 +161,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
         it_outtab       = mt_crit
         it_fieldcatalog = lt_fcat.
 
+    mo_alv->register_edit_event( cl_gui_alv_grid=>mc_evt_modified ).
     mo_alv->set_toolbar_interactive( ).
 
     "-------------------------------------------------------------- hit list
@@ -347,6 +351,10 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
   ENDMETHOD.
 
+
+  METHOD criteria_changed.
+    st_crit = mt_crit.
+  ENDMETHOD.
 
   METHOD criteria_names.
 
