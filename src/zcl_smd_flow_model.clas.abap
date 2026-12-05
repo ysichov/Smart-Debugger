@@ -149,6 +149,12 @@ CLASS zcl_smd_flow_model DEFINITION
       IMPORTING i_intf  TYPE string
                 i_class TYPE string.
 
+    "! The class chosen with SET_IMPL, or the single Z implementation.
+    "! Empty when no implementation can be picked.
+    METHODS impl_of
+      IMPORTING i_intf          TYPE string
+      RETURNING VALUE(rv_class) TYPE string.
+
   PRIVATE SECTION.
 
     TYPES: BEGIN OF ts_impl,
@@ -187,12 +193,6 @@ CLASS zcl_smd_flow_model DEFINITION
                 i_owner      TYPE string OPTIONAL
                 i_step       TYPE i OPTIONAL
       RETURNING VALUE(rv_id) TYPE i.
-
-    "! The class an interface call is followed into: the one chosen with
-    "! SET_IMPL, or the single Z implementation. Empty otherwise.
-    METHODS impl_of
-      IMPORTING i_intf          TYPE string
-      RETURNING VALUE(rv_class) TYPE string.
 
     "! Builds the tree out of the recording instead of the source.
     METHODS build_history.
