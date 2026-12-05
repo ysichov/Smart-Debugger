@@ -58,6 +58,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
              name      TYPE string,
              param     TYPE string,
              type      TYPE char1,
+             direction TYPE char1, "I/E/C/R; TYPE keeps the legacy I/E grouping
              preferred TYPE char1,
            END OF ts_params,
            tt_params TYPE STANDARD TABLE OF ts_params WITH EMPTY KEY,

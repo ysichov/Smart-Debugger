@@ -109,6 +109,17 @@ CLASS zcl_smd_flow_model DEFINITION
       IMPORTING is_unit        TYPE ts_unit
       RETURNING VALUE(rt_call) TYPE tt_call.
 
+    TYPES: BEGIN OF ts_parameter,
+             name TYPE string,
+             kind TYPE c LENGTH 1,
+           END OF ts_parameter,
+           tt_parameter TYPE STANDARD TABLE OF ts_parameter WITH EMPTY KEY.
+
+    "Method includes contain bodies, not the global class signature.
+    METHODS parameters_of
+      IMPORTING is_unit TYPE ts_unit
+      RETURNING VALUE(rt_parameter) TYPE tt_parameter.
+
     "! Variable names the static parser saw being assigned anywhere in the
     "! reachable program - the choice offered by the variable list.
     METHODS variables
@@ -268,6 +279,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD constructor.
 
     mo_debugger = io_debugger.
+    CHECK mo_debugger IS BOUND AND mo_debugger->mo_window IS BOUND.
     mv_root = mo_debugger->mo_window->m_prg-program.
     IF mv_root IS INITIAL.
       mv_root = mo_debugger->mo_window->m_prg-include.
@@ -760,6 +772,46 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     DATA(lv_area) = CONV string( lv_pname+4 ).
     CONCATENATE 'L' lv_area 'U' lv_number INTO rv_include.
     CONDENSE rv_include NO-GAPS.
+
+  ENDMETHOD.
+
+
+  METHOD parameters_of.
+
+    IF is_unit-utype = 'METHOD' AND is_unit-owner IS NOT INITIAL.
+      DATA lo_type TYPE REF TO cl_abap_typedescr.
+      cl_abap_typedescr=>describe_by_name(
+        EXPORTING p_name = is_unit-owner
+        RECEIVING p_descr_ref = lo_type
+        EXCEPTIONS type_not_found = 1 OTHERS = 2 ).
+      IF sy-subrc = 0.
+        TRY.
+            DATA(lo_object) = CAST cl_abap_objectdescr( lo_type ).
+            READ TABLE lo_object->methods INTO DATA(ls_method)
+              WITH KEY name = is_unit-uname.
+            IF sy-subrc = 0.
+              LOOP AT ls_method-parameters INTO DATA(ls_parameter).
+                APPEND VALUE #( name = ls_parameter-name
+                                kind = ls_parameter-parm_kind ) TO rt_parameter.
+              ENDLOOP.
+              RETURN.
+            ENDIF.
+          CATCH cx_sy_move_cast_error.
+        ENDTRY.
+      ENDIF.
+    ENDIF.
+
+    "Local routines retain their declared parameter direction as well.
+    DATA(ls_source) = source( is_unit-include ).
+    LOOP AT ls_source-t_params INTO DATA(ls_param)
+      WHERE name = is_unit-uname AND param IS NOT INITIAL.
+      DATA(lv_parameter) = ls_param-param.
+      REPLACE FIRST OCCURRENCE OF PCRE `^(VALUE|REFERENCE)\(([^)]+)\)$`
+        IN lv_parameter WITH `$2`.
+      APPEND VALUE #( name = lv_parameter
+                      kind = COND #( WHEN ls_param-direction IS NOT INITIAL
+                                      THEN ls_param-direction ELSE ls_param-type ) ) TO rt_parameter.
+    ENDLOOP.
 
   ENDMETHOD.
 

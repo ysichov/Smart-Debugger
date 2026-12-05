@@ -150,7 +150,7 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
           IF param-param IS INITIAL. "No params - save empty row if no params
             READ TABLE source-t_params WITH KEY event = param-event name = param-name TRANSPORTING NO FIELDS.
             IF sy-subrc <> 0.
-              CLEAR param-type.
+              CLEAR: param-type, param-direction.
               APPEND param TO source-t_params.
             ENDIF.
           ENDIF.
@@ -245,6 +245,7 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
 
           IF word = 'USING' OR word = 'IMPORTING'.
             param-type = 'I'.
+            param-direction = 'I'.
             CLEAR: type, par.
           ELSEIF word = 'CHANGING' OR word = 'EXPORTING' OR word = 'RETURNING'.
 
@@ -254,6 +255,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
             ENDIF.
 
             param-type = 'E'.
+            param-direction = SWITCH #( word WHEN 'CHANGING' THEN 'C'
+                                              WHEN 'RETURNING' THEN 'R' ELSE 'E' ).
             CLEAR: type, par.
           ELSEIF word = 'OPTIONAL' OR word = 'PREFERRED'.
             CONTINUE.
