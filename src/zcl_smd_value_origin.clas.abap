@@ -1397,6 +1397,20 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           LOOP AT lt_input INTO DATA(lv_read).
             CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
             CHECK covers( i_base = lv_read i_name = i_var ) = abap_false.
+
+            "the formal parameter of a call is not a value this statement
+            "reads: the call writes it, and what it is given stands beside
+            "it as the actual, which is traced on its own. Following the
+            "formal looked for an assignment of it in the calling program,
+            "where there can be none, and hung "not assigned" under the
+            "tree. A name that is its own actual is still read.
+            DATA(lt_bind) = mo_stmt->at( i_include = is_unit-include
+                                         i_line    = ls_cand-stmt-line )-binds.
+            READ TABLE lt_bind INTO DATA(ls_bind) WITH KEY formal = lv_read.
+            IF sy-subrc = 0 AND to_upper( ls_bind-actual ) <> to_upper( lv_read ).
+              CONTINUE.
+            ENDIF.
+
             trace( i_var    = lv_read
                    is_unit  = is_unit
                    i_upto   = ls_cand-stmt-line - 1
@@ -1688,6 +1702,16 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     LOOP AT lt_read INTO DATA(lv_read).
       CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
       CHECK covers( i_base = lv_read i_name = i_var ) = abap_false.
+
+      "a formal parameter is written by the call, not read by it - see the
+      "same filter on the static walk
+      DATA(lt_bind) = mo_stmt->at( i_include = ls_step-include
+                                   i_line    = ls_step-line )-binds.
+      READ TABLE lt_bind INTO DATA(ls_bind) WITH KEY formal = lv_read.
+      IF sy-subrc = 0 AND to_upper( ls_bind-actual ) <> to_upper( lv_read ).
+        CONTINUE.
+      ENDIF.
+
       trace_history( i_var    = lv_read
                      i_upto   = lv_step - 1
                      i_parent = lv_node
@@ -1886,9 +1910,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           CHECK to_upper( ls_read-var ) = to_upper( ls_piece-chain ).
           DATA(lv_one) = formula_of( i_id = ls_read-id it_seen = lt_seen ).
           IF lv_one IS NOT INITIAL AND lv_one <> ls_read-var.
-            "only its value, so no parentheses around a bare number
-            lv_part = COND string( WHEN lv_one = named( ls_read ) THEN lv_one
-                                   ELSE |( { lv_one } )| ).
+            "brackets only around an expression. Testing the substitution
+            "against NAMED instead put them around a bare name too, because
+            "NAMED writes the value after the name when there is one and the
+            "derivation of a name that leads nowhere is the name alone.
+            lv_part = COND string( WHEN lv_one CS ` ` THEN |( { lv_one } )|
+                                   ELSE lv_one ).
           ENDIF.
           EXIT.
         ENDLOOP.
