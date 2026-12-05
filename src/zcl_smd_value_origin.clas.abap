@@ -177,6 +177,14 @@ CLASS zcl_smd_value_origin DEFINITION
 
     DATA mt_fold_name TYPE STANDARD TABLE OF ts_fold_name WITH EMPTY KEY.
 
+    " The signature of one point and of everything under it, kept by point
+    " id so that one pass over the tree is enough to build them all.
+    TYPES: BEGIN OF ts_sign,
+             id   TYPE i,
+             sign TYPE string,
+           END OF ts_sign,
+           tt_sign TYPE HASHED TABLE OF ts_sign WITH UNIQUE KEY id.
+
     TYPES: BEGIN OF ts_frame,
              callee TYPE zcl_smd_flow_model=>ts_unit,
              caller TYPE zcl_smd_flow_model=>ts_unit,
@@ -356,6 +364,32 @@ CLASS zcl_smd_value_origin DEFINITION
     METHODS named
       IMPORTING is_point       TYPE ts_point
       RETURNING VALUE(rv_text) TYPE string.
+
+    "! A conversion states the type a value is read in and leaves the
+    "! arithmetic alone, so neither the formula nor the derivation shows
+    "! it: CONV <type>( e ) is written as ( e ).
+    METHODS no_conv
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! One signature per point: what it says once it is on the screen,
+    "! together with the signatures of its children - everything the view
+    "! prints, and nothing it does not (the id, the level and the include
+    "! are left out). Two points with the same signature say the same thing
+    "! about the same value. MT_POINT is in pre-order, so a single pass
+    "! backwards has every child's signature ready before its parent's.
+    METHODS signs
+      RETURNING VALUE(rt_sign) TYPE tt_sign.
+
+    "! Pre-order over the tree under I_ID, with a subtree that has already
+    "! been written out replaced by its own head and a note. Only a point
+    "! that has children is folded: a leaf saves nothing and the note would
+    "! be noise.
+    METHODS emit_points
+      IMPORTING i_id     TYPE i
+                it_sign  TYPE tt_sign
+      CHANGING  ct_sign  TYPE string_table
+                ct_point TYPE tt_point.
 
     "! The recorded row for one variable: the last change at or before
     "! I_STEP. A row for the whole structure is only taken when the
@@ -547,7 +581,80 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
 
   METHOD points.
-    rt_point = mt_point.
+
+    "The same value reached from several branches is traced afresh under
+    "each of them: the guard in TRACE only stops a cycle along one path.
+    "A repeated subtree carries nothing the first one does not, so the
+    "second and later ones are shown as their head alone. MT_POINT itself
+    "is left whole - FORMULA_OF reads it to substitute each derivation.
+    DATA(lt_point_sign) = signs( ).
+    DATA lt_sign TYPE string_table.
+    LOOP AT mt_point INTO DATA(ls_root) WHERE parent = 0.
+      emit_points( EXPORTING i_id     = ls_root-id
+                             it_sign  = lt_point_sign
+                   CHANGING  ct_sign  = lt_sign
+                             ct_point = rt_point ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD signs.
+
+    DATA(lv_i) = lines( mt_point ).
+    WHILE lv_i >= 1.
+      READ TABLE mt_point INTO DATA(ls_point) INDEX lv_i.
+      DATA(lv_sign) =
+             |{ ls_point-kind }~@~{ ls_point-var }~@~{ ls_point-part }|
+          && |~@~{ ls_point-value }~@~{ ls_point-text }~@~{ ls_point-note }|
+          && |~@~{ ls_point-uname }~@~{ ls_point-line }~@~{ ls_point-step }|.
+      LOOP AT mt_point INTO DATA(ls_child) WHERE parent = ls_point-id.
+        READ TABLE rt_sign INTO DATA(ls_kid) WITH TABLE KEY id = ls_child-id.
+        IF sy-subrc = 0.
+          lv_sign = |{ lv_sign }~#~{ ls_kid-sign }|.
+        ENDIF.
+      ENDLOOP.
+      INSERT VALUE ts_sign( id = ls_point-id sign = lv_sign ) INTO TABLE rt_sign.
+      SUBTRACT 1 FROM lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+
+
+  METHOD emit_points.
+
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    READ TABLE mt_point TRANSPORTING NO FIELDS WITH KEY parent = i_id.
+    DATA(lv_has_kids) = xsdbool( sy-subrc = 0 ).
+
+    IF lv_has_kids = abap_true.
+      READ TABLE it_sign INTO DATA(ls_sign) WITH TABLE KEY id = i_id.
+      DATA(lv_sign) = ls_sign-sign.
+      READ TABLE ct_sign TRANSPORTING NO FIELDS WITH KEY table_line = lv_sign.
+      IF sy-subrc = 0.
+        ls_point-note = COND string(
+          WHEN ls_point-note IS INITIAL
+          THEN `derived above, not written out again`
+          ELSE |{ ls_point-note }, derived above, not written out again| ).
+        APPEND ls_point TO ct_point.
+        RETURN.
+      ENDIF.
+      APPEND lv_sign TO ct_sign.
+    ENDIF.
+
+    APPEND ls_point TO ct_point.
+
+    LOOP AT mt_point INTO DATA(ls_child) WHERE parent = i_id.
+      emit_points( EXPORTING i_id     = ls_child-id
+                             it_sign  = it_sign
+                   CHANGING  ct_sign  = ct_sign
+                             ct_point = ct_point ).
+    ENDLOOP.
+
   ENDMETHOD.
 
 
@@ -604,8 +711,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                            utype   = is_unit-utype
                            uname   = is_unit-uname
                            owner   = is_unit-owner
-                           text    = i_text
-                           expr    = i_expr
+                           text    = no_conv( i_text )
+                           expr    = no_conv( i_expr )
                            cond    = i_cond
                            part    = i_part
                            value   = i_value
@@ -985,12 +1092,19 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                i_text   = |Database rows: { lv_tables }|
                i_note   = `contents and sy-subrc need a run to be known` ).
 
-    APPEND VALUE ts_source( var   = i_var
-                            text  = is_stmt-text
-                            owner = COND string( WHEN is_unit-owner IS NOT INITIAL
-                                                 THEN is_unit-owner
-                                                 ELSE CONV string( is_unit-include ) )
-                          ) TO mt_source.
+    DATA(ls_src) = VALUE ts_source(
+      var   = i_var
+      text  = is_stmt-text
+      owner = COND string( WHEN is_unit-owner IS NOT INITIAL
+                           THEN is_unit-owner
+                           ELSE CONV string( is_unit-include ) ) ).
+    "the same read reached from several branches is the same source: it is
+    "listed once
+    READ TABLE mt_source TRANSPORTING NO FIELDS
+      WITH KEY var = ls_src-var text = ls_src-text owner = ls_src-owner.
+    IF sy-subrc <> 0.
+      APPEND ls_src TO mt_source.
+    ENDIF.
 
 
     "the host variables it is given - everything the WHERE rests on
@@ -1964,6 +2078,15 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD no_conv.
+
+    rv_text = i_text.
+    REPLACE ALL OCCURRENCES OF REGEX `CONV\s+[A-Za-z0-9_/]+\s*\(`
+      IN rv_text WITH `(` IGNORING CASE.
+
+  ENDMETHOD.
+
+
   METHOD formula_of.
 
     DATA(lv_key) = |{ i_id }|.
@@ -2055,7 +2178,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         rv_text = |{ rv_text } { lv_part }|.
 
       ENDLOOP.
-      rv_text = condense( rv_text ).
+      rv_text = no_conv( condense( rv_text ) ).
       RETURN.
     ENDIF.
 
