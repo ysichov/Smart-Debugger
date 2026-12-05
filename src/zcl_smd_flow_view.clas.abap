@@ -236,6 +236,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                                                 io_debugger = mo_debugger ).
         ENDIF.
         mo_origin->analyse( i_var    = mv_var
+                            i_depth  = mv_depth
                             i_source = zcl_smd_value_origin=>c_src_static ).
       ENDIF.
       mark_bse( ).
@@ -448,7 +449,32 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     LOOP AT lt_point INTO DATA(ls_point).
-      DATA(lv_indent) = ls_point-level * 14.
+      DATA(lv_parent) = ls_point-parent.
+      DATA(lv_level) = 0.
+      WHILE lv_parent <> 0.
+        READ TABLE lt_point INTO DATA(ls_parent) WITH KEY id = lv_parent.
+        IF sy-subrc <> 0.
+          EXIT.
+        ENDIF.
+        IF mv_source = zcl_smd_flow_model=>c_src_static
+          AND ( ls_parent-kind = zcl_smd_value_origin=>c_kind_call
+             OR ls_parent-kind = zcl_smd_value_origin=>c_kind_param
+             OR ( ls_parent-kind = zcl_smd_value_origin=>c_kind_value
+                  AND ls_parent-parent <> 0 ) ).
+          lv_parent = ls_parent-parent.
+          CONTINUE.
+        ENDIF.
+        lv_level = lv_level + 1.
+        lv_parent = ls_parent-parent.
+      ENDWHILE.
+      IF mv_source = zcl_smd_flow_model=>c_src_static
+        AND ( ls_point-kind = zcl_smd_value_origin=>c_kind_call
+           OR ls_point-kind = zcl_smd_value_origin=>c_kind_param
+           OR ( ls_point-kind = zcl_smd_value_origin=>c_kind_value
+                AND ls_point-parent <> 0 ) ).
+        CONTINUE.
+      ENDIF.
+      DATA(lv_indent) = lv_level * 14.
 
       DATA(lv_kcls) = SWITCH string( ls_point-kind
         WHEN zcl_smd_value_origin=>c_kind_value  THEN 'k-val'

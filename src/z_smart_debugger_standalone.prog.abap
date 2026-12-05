@@ -30,21 +30,28 @@ REPORT  z_smart_debugger_script.
 
 *<SCRIPT:SCRIPT_CLASS>
 
+INTERFACE zif_smd_formula_src DEFERRED.
 INTERFACE zif_smd_ai_agent_types DEFERRED.
 CLASS zcl_smd_window DEFINITION DEFERRED.
+CLASS zcl_smd_value_origin DEFINITION DEFERRED.
 CLASS zcl_smd_text_viewer DEFINITION DEFERRED.
 CLASS zcl_smd_table_viewer DEFINITION DEFERRED.
+CLASS zcl_smd_stmt DEFINITION DEFERRED.
 CLASS zcl_smd_source_parser DEFINITION DEFERRED.
 CLASS zcl_smd_settings DEFINITION DEFERRED.
 CLASS zcl_smd_sel_opt DEFINITION DEFERRED.
 CLASS zcl_smd_rtti_tree DEFINITION DEFERRED.
 CLASS zcl_smd_rtti DEFINITION DEFERRED.
+CLASS zcl_smd_rec_formula DEFINITION DEFERRED.
 CLASS zcl_smd_popup DEFINITION DEFERRED.
 CLASS zcl_smd_password_popup DEFINITION DEFERRED.
 CLASS zcl_smd_mermaid DEFINITION DEFERRED.
 CLASS zcl_smd_markdown_html DEFINITION DEFERRED.
 CLASS zcl_smd_html_viewer DEFINITION DEFERRED.
 CLASS zcl_smd_hist_search DEFINITION DEFERRED.
+CLASS zcl_smd_formula_fold DEFINITION DEFERRED.
+CLASS zcl_smd_flow_view DEFINITION DEFERRED.
+CLASS zcl_smd_flow_model DEFINITION DEFERRED.
 CLASS zcl_smd_debugger_base DEFINITION DEFERRED.
 CLASS zcl_smd_ddic DEFINITION DEFERRED.
 CLASS zcl_smd_common DEFINITION DEFERRED.
@@ -77,6 +84,83 @@ INTERFACE zif_smd_ai_agent_types.
 
 ENDINTERFACE.
 
+INTERFACE zif_smd_formula_src.
+
+  "! One node, as the folding reads it. PIECES is the right-hand side of the
+  "! statement that made it: a name it reads stays whole in CHAIN.
+  TYPES: BEGIN OF ts_node,
+           id      TYPE i,
+           var     TYPE string,
+           value   TYPE string,
+           text    TYPE string,
+           outside TYPE abap_bool,  " not derived further
+           pieces  TYPE zcl_smd_stmt=>tt_piece,
+         END OF ts_node.
+
+  "! The node the whole formula is about.
+  METHODS root
+    RETURNING VALUE(rv_id) TYPE i.
+
+  METHODS node
+    IMPORTING i_id          TYPE i
+    RETURNING VALUE(rs_node) TYPE ts_node.
+
+  "! The node of the statement that made I_ID.
+  METHODS made
+    IMPORTING i_id         TYPE i
+    RETURNING VALUE(rv_id) TYPE i.
+
+  "! The node I_ID reads under the name I_CHAIN, 0 when it reads none.
+  METHODS read_in
+    IMPORTING i_id         TYPE i
+              i_chain      TYPE string
+    RETURNING VALUE(rv_id) TYPE i.
+
+  "! What makes two nodes the same value.
+  METHODS key_of
+    IMPORTING i_id          TYPE i
+    RETURNING VALUE(rv_key) TYPE string.
+
+  "! Its step is a sum or a product, not one name: it is worth opening.
+  METHODS is_compound
+    IMPORTING i_id          TYPE i
+    RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+  "! A name as the page writes it, with its value and its link.
+  METHODS named
+    IMPORTING i_name         TYPE string
+              i_value        TYPE string
+              i_id           TYPE i
+              i_mark         TYPE string OPTIONAL
+              i_known        TYPE abap_bool DEFAULT abap_true
+    RETURNING VALUE(rv_html) TYPE string.
+
+  "! The marking a name carries on the page, if any.
+  METHODS mark
+    IMPORTING i_name         TYPE string
+              i_id           TYPE i
+              i_reader       TYPE i DEFAULT 0
+    RETURNING VALUE(rv_html) TYPE string.
+
+  "! The sign between the name and its formula - "=" or what the statement
+  "! itself used.
+  METHODS equals
+    IMPORTING i_id           TYPE i
+    RETURNING VALUE(rv_html) TYPE string.
+
+  "! A piece of source text, as the page shows it.
+  METHODS source_text
+    IMPORTING i_text         TYPE string
+    RETURNING VALUE(rv_html) TYPE string.
+
+  "! Told about a name the folded line left standing, so the host can list
+  "! it under the formula.
+  METHODS collect
+    IMPORTING i_name TYPE string
+              i_id   TYPE i.
+
+ENDINTERFACE.
+
 CLASS zcl_smd_appl DEFINITION CREATE PUBLIC.
 
   PUBLIC SECTION.
@@ -89,6 +173,10 @@ CLASS zcl_smd_appl DEFINITION CREATE PUBLIC.
              program(40)   TYPE c,
              eventtype(30) TYPE c,
              eventname(61) TYPE c,
+             "which run of that routine the value belongs to - the same routine
+             "called twice at the same stack level is two activations, and its
+             "locals must not share a history
+             activation    TYPE i,
              first         TYPE xfeld,
              is_appear     TYPE xfeld,
              del           TYPE xfeld,
@@ -184,6 +272,7 @@ CLASS zcl_smd_appl DEFINITION CREATE PUBLIC.
            BEGIN OF t_step_counter,
              step       TYPE i,
              stacklevel TYPE tpda_stack_level,
+             activation TYPE i,
              line       TYPE tpda_sc_line,
              eventtype  TYPE string,
              eventname  TYPE string,
@@ -303,6 +392,7 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
              name      TYPE string,
              param     TYPE string,
              type      TYPE char1,
+             direction TYPE char1, "I/E/C/R; TYPE keeps the legacy I/E grouping
              preferred TYPE char1,
            END OF ts_params,
            tt_params TYPE STANDARD TABLE OF ts_params WITH EMPTY KEY,
@@ -367,6 +457,9 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
           m_history              TYPE x,
           m_visualization        TYPE x,
           m_varhist              TYPE x,
+          mv_hide_variables      TYPE abap_bool,
+          mv_hide_stack          TYPE abap_bool,
+          m_include_std_objects  TYPE x,
           m_zcode                TYPE x,
           m_direction            TYPE x,
           m_prg                  TYPE tpda_scr_prg_info,
@@ -380,6 +473,9 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
           mo_toolbar_container   TYPE REF TO cl_gui_container,
           mo_importing_container TYPE REF TO cl_gui_container,
           mo_locals_container    TYPE REF TO cl_gui_container,
+          mo_slider_container    TYPE REF TO cl_gui_container,
+          mo_history_slider      TYPE REF TO cl_gui_html_viewer,
+          mv_slider_visible      TYPE xfeld,
           mo_exporting_container TYPE REF TO cl_gui_container,
           mo_code_container      TYPE REF TO cl_gui_container,
           mo_ai_container        TYPE REF TO cl_gui_container,
@@ -396,10 +492,12 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
           mo_ai_agent            TYPE REF TO object, "AI agent stripped from standalone build
           mo_ai_log_viewer       TYPE REF TO zcl_smd_html_viewer,
           mo_hist_search         TYPE REF TO zcl_smd_hist_search,
+          mo_flow_view           TYPE REF TO zcl_smd_flow_view,
           mo_search_container    TYPE REF TO cl_gui_container,
           mo_hits_container      TYPE REF TO cl_gui_container,
           mo_settings            TYPE REF TO zcl_smd_settings,
           m_search_open          TYPE xfeld,
+          m_flow_open            TYPE xfeld,
           mt_ai_pending_actions  TYPE zif_smd_ai_agent_types=>tt_action,
           mo_code_viewer         TYPE REF TO cl_gui_abapedit,
           mt_stack               TYPE TABLE OF zcl_smd_appl=>t_stack,
@@ -427,9 +525,20 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
 
     METHODS: constructor IMPORTING i_debugger TYPE REF TO zcl_smd_debugger_base i_additional_name TYPE string OPTIONAL,
       raise_navigated,
+      update_history_slider,
+      "! Draws the history slider now, whatever the Visualization setting
+      "! says. Used where the user asked for it: a jump in the history and
+      "! the end of the run.
+      show_history_slider,
+      hnd_history_slider FOR EVENT sapevent OF cl_gui_html_viewer
+        IMPORTING action frame getdata postdata query_table,
       add_toolbar_buttons,
       "show the history-search strip and the hit list, building them once
       open_search,
+      "show the flow trees in the left panel, building them once. The panel
+      "shares its container with the hit list - only one of the two shows
+      open_flow,
+      close_flow,
       "drop the tree selection and disarm the search watchpoint
       clear_selected_vars,
       hnd_toolbar FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode,
@@ -471,20 +580,6 @@ CLASS zcl_smd_code_scheme DEFINITION
 
   PUBLIC SECTION.
 
-    "! @parameter it_source | source lines of the include
-    "! @parameter it_kw     | parsed statement keywords (index / line / name)
-    "! @parameter io_scan   | scan of the same include; without it there is
-    "!                        no block information and only a title is drawn
-    "! @parameter i_title   | caption of the root node
-    CLASS-METHODS build
-      IMPORTING it_source    TYPE STANDARD TABLE
-                it_kw        TYPE zcl_smd_window=>tt_kword OPTIONAL
-                io_scan      TYPE REF TO cl_ci_scan OPTIONAL
-                i_title      TYPE string OPTIONAL
-      RETURNING VALUE(rv_mm) TYPE string.
-
-  PRIVATE SECTION.
-
     TYPES:
       BEGIN OF ts_line,
         line  TYPE i,
@@ -497,6 +592,52 @@ CLASS zcl_smd_code_scheme DEFINITION
         all   TYPE i,       " openers: last line before the matching closer
       END OF ts_line,
       tt_line TYPE STANDARD TABLE OF ts_line WITH EMPTY KEY.
+
+    " Declarations are not execution: they never appear in the scheme, do not
+    " count towards the "N operations" between two branches, and are left out
+    " of the flow trees as well.
+    CONSTANTS c_decls TYPE string VALUE ' DATA CLASS-DATA CONSTANTS STATICS FIELD-SYMBOLS TYPES TYPE-POOLS TABLES RANGES INCLUDE METHODS CLASS-METHODS EVENTS INTERFACES ALIASES DEFINE PARAMETERS SELECT-OPTIONS NODES INFOTYPES '.
+
+    "! Line-by-line outline of one include: nesting depth and the role of
+    "! every line (opener / branch / closer / plain). The flow trees read the
+    "! control structure from here instead of scanning the source again.
+    CLASS-METHODS outline
+      IMPORTING it_source       TYPE STANDARD TABLE
+                it_kw           TYPE zcl_smd_window=>tt_kword
+                io_scan         TYPE REF TO cl_ci_scan
+      RETURNING VALUE(rt_lines) TYPE tt_line.
+
+    CLASS-METHODS max_depth
+      IMPORTING it_source TYPE STANDARD TABLE
+                it_kw TYPE zcl_smd_window=>tt_kword
+                io_scan TYPE REF TO cl_ci_scan
+                i_line TYPE i
+      RETURNING VALUE(rv_depth) TYPE i.
+
+    CLASS-METHODS code_view
+      IMPORTING it_source TYPE STANDARD TABLE
+                it_kw TYPE zcl_smd_window=>tt_kword
+                io_scan TYPE REF TO cl_ci_scan
+                i_line TYPE i
+                i_depth TYPE i
+      RETURNING VALUE(rv_code) TYPE string.
+
+    "! @parameter it_source | source lines of the include
+    "! @parameter it_kw     | parsed statement keywords (index / line / name)
+    "! @parameter io_scan   | scan of the same include; without it there is
+    "!                        no block information and only a title is drawn
+    "! @parameter i_title   | caption of the root node
+    CLASS-METHODS build
+      IMPORTING it_source    TYPE STANDARD TABLE
+                it_kw        TYPE zcl_smd_window=>tt_kword OPTIONAL
+                io_scan      TYPE REF TO cl_ci_scan OPTIONAL
+                i_title      TYPE string OPTIONAL
+                i_line       TYPE i OPTIONAL
+                i_depth      TYPE i OPTIONAL
+                i_logic      TYPE abap_bool OPTIONAL
+      RETURNING VALUE(rv_mm) TYPE string.
+
+  PRIVATE SECTION.
 
     TYPES:
       BEGIN OF ts_stmt,
@@ -516,11 +657,6 @@ CLASS zcl_smd_code_scheme DEFINITION
 
     CONSTANTS c_apos TYPE c LENGTH 1 VALUE ''''.
     CONSTANTS c_branches TYPE string VALUE ' ELSEIF ELSE WHEN CATCH CLEANUP '.
-
-    " Declarations are not execution: they never appear in the scheme and do
-    " not count towards the "N operations" between two branches.
-    CONSTANTS c_decls TYPE string VALUE ' DATA CLASS-DATA CONSTANTS STATICS FIELD-SYMBOLS TYPES TYPE-POOLS TABLES RANGES INCLUDE METHODS CLASS-METHODS EVENTS INTERFACES ALIASES DEFINE PARAMETERS SELECT-OPTIONS NODES INFOTYPES '.
-
     CLASS-METHODS analyze
       IMPORTING it_source       TYPE STANDARD TABLE
                 it_kw           TYPE zcl_smd_window=>tt_kword
@@ -647,7 +783,18 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
              num    TYPE decfloat34,
              is_num TYPE xfeld,
            END OF t_hist_leaf,
-           tt_hist_leaves TYPE STANDARD TABLE OF t_hist_leaf WITH EMPTY KEY.
+           tt_hist_leaves TYPE STANDARD TABLE OF t_hist_leaf WITH EMPTY KEY,
+           BEGIN OF t_origin,
+             program TYPE progname,
+             custom TYPE xfeld,
+           END OF t_origin.
+
+    DATA mt_origins TYPE HASHED TABLE OF t_origin WITH UNIQUE KEY program.
+
+    TYPES: BEGIN OF t_activation,
+             level TYPE i,
+             act   TYPE i,
+           END OF t_activation.
 
     DATA: mt_obj            TYPE TABLE OF t_obj,
           mt_compo          TYPE TABLE OF scompo,
@@ -667,9 +814,13 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
           is_step           TYPE xfeld,
           ms_stack_prev     TYPE   zcl_smd_appl=>t_stack,
           ms_stack          TYPE   zcl_smd_appl=>t_stack,
+          "activation of the current frame, and the activation each stack level
+          "is running - see NOTE_ACTIVATION
+          m_activation      TYPE i,
+          m_act_now         TYPE i,
+          mt_activation     TYPE SORTED TABLE OF t_activation WITH UNIQUE KEY level,
           is_history        TYPE xfeld,
           m_hist_step       TYPE i,
-          m_step_delta      TYPE i,
           mt_vars_hist_view TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mt_vars_hist      TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           "hits the armed search produced during the live run - the search
@@ -677,9 +828,14 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
           mt_live_hits      TYPE tt_hist_hits,
           "variables that caused the current stop - painted in the tree
           mt_stop_cause     TYPE string_table,
+          "class attributes already read for this block; the CLASS-DATA
+          "toggle clears it so they are read again
+          mv_class_read     TYPE xfeld,
           mt_state          TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mv_recurse        TYPE i,
           mt_classes_types  TYPE TABLE OF zcl_smd_appl=>t_classes_types,
+          mt_active_objects TYPE string_table,
+          mt_expanded_objects TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line,
           mo_window         TYPE REF TO zcl_smd_window,
           mv_f7_stop        TYPE xfeld,
           m_f6_level        TYPE i,
@@ -763,6 +919,8 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
 
   PRIVATE SECTION.
 
+    METHODS note_activation.
+
     METHODS: collect_hist_leaves IMPORTING ir_data   TYPE REF TO data
                                            i_path    TYPE string
                                  CHANGING  ct_leaves TYPE tt_hist_leaves,
@@ -781,6 +939,16 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
       "recorded - this is what turns the search into a watchpoint
       live_srch_matches IMPORTING is_state       TYPE zcl_smd_appl=>var_table
                         RETURNING VALUE(r_match) TYPE xfeld,
+
+      "what stopped the run, for the hit list and for painting the tree
+      record_live_hit IMPORTING is_state TYPE zcl_smd_appl=>var_table
+                                i_field  TYPE string OPTIONAL
+                                i_value  TYPE string OPTIONAL,
+
+      "value of a variable without flattening it: tables and structures are
+      "only named, the way the History table does it
+      short_value IMPORTING ir_data        TYPE REF TO data
+                  RETURNING VALUE(r_value) TYPE string,
 
       "one criteria line against one leaf - BT/NB on top of the operators
       crit_cond_matches IMPORTING is_leaf        TYPE t_hist_leaf
@@ -896,6 +1064,463 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
         i_instance          TYPE string OPTIONAL.
 
 ENDCLASS.
+CLASS zcl_smd_flow_model DEFINITION
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    " Where the tree comes from: the written source, or the recording of a
+    " run that already happened.
+    CONSTANTS: c_src_static  TYPE string VALUE 'STATIC',
+               c_src_history TYPE string VALUE 'HISTORY'.
+
+    CONSTANTS: c_mode_classes    TYPE string VALUE 'CLASSES',
+               c_mode_methods    TYPE string VALUE 'METHODS',
+               c_mode_logic      TYPE string VALUE 'LOGIC',
+               c_mode_statements TYPE string VALUE 'STATEMENTS'.
+
+    " One routine of one include. The body of a report outside any FORM or
+    " METHOD is a unit too, with UTYPE 'PROGRAM'.
+    TYPES: BEGIN OF ts_unit,
+             include TYPE program,
+             utype   TYPE string,   " PROGRAM / METHOD / FORM / FUNCTION
+             uname   TYPE string,
+             owner   TYPE string,   " class name, or the program name
+             line    TYPE i,        " first line of the routine
+             last    TYPE i,        " last line of the routine
+           END OF ts_unit,
+           tt_unit TYPE STANDARD TABLE OF ts_unit WITH EMPTY KEY.
+
+    " A node of the tree. PARENT is 0 for the root; the table is in
+    " pre-order, so a renderer can walk it straight through.
+    TYPES: BEGIN OF ts_node,
+             id      TYPE i,
+             parent  TYPE i,
+             level   TYPE i,
+             kind    TYPE char1,    " P program  C class  U routine
+                                    " B block    S statement
+             text    TYPE string,
+             include TYPE program,
+             line    TYPE i,
+             utype   TYPE string,
+             uname   TYPE string,
+             owner   TYPE string,
+             step    TYPE i,       " recorded step, 0 when the tree is static
+             bse     TYPE abap_bool,
+           END OF ts_node,
+           tt_node TYPE STANDARD TABLE OF ts_node WITH EMPTY KEY.
+
+    " A resolved call: the statement it sits on and the routine it reaches.
+    " TARGET-INCLUDE is empty when the callee could not be resolved (an
+    " object reference of an unknown type, standard code, a dynamic call);
+    " such a call is shown as a leaf, never silently dropped.
+    TYPES: BEGIN OF ts_call,
+             line    TYPE i,
+             text    TYPE string,
+             utype   TYPE string,
+             uname   TYPE string,
+             owner   TYPE string,
+             target  TYPE ts_unit,
+           END OF ts_call,
+           tt_call TYPE STANDARD TABLE OF ts_call WITH EMPTY KEY.
+
+    DATA mv_root TYPE program READ-ONLY.
+
+    METHODS constructor
+      IMPORTING io_debugger TYPE REF TO zcl_smd_debugger_base.
+
+    "! Tree of the whole program in one of the four modes.
+    METHODS build
+      IMPORTING i_mode          TYPE string
+                i_depth         TYPE i DEFAULT 4
+                i_source        TYPE string DEFAULT c_src_static
+      RETURNING VALUE(rt_nodes) TYPE tt_node.
+
+    "! True when a run has been recorded, so the history source is available.
+    METHODS has_history
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! Parsed source of an include, parsing it on first use.
+    METHODS source
+      IMPORTING i_include     TYPE program
+      RETURNING VALUE(rs_src) TYPE zcl_smd_window=>ts_progs.
+
+    "! All routines of an include.
+    METHODS units
+      IMPORTING i_include      TYPE program
+      RETURNING VALUE(rt_unit) TYPE tt_unit.
+
+    "! The routine a line belongs to.
+    METHODS unit_at
+      IMPORTING i_include     TYPE program
+                i_line        TYPE i
+      RETURNING VALUE(rs_unit) TYPE ts_unit.
+
+    "! Calls made by one routine, already resolved to their callee.
+    METHODS calls_of
+      IMPORTING is_unit        TYPE ts_unit
+      RETURNING VALUE(rt_call) TYPE tt_call.
+
+    TYPES: BEGIN OF ts_parameter,
+             name TYPE string,
+             kind TYPE c LENGTH 1,
+           END OF ts_parameter,
+           tt_parameter TYPE STANDARD TABLE OF ts_parameter WITH EMPTY KEY.
+
+    "Method includes contain bodies, not the global class signature.
+    METHODS parameters_of
+      IMPORTING is_unit TYPE ts_unit
+      RETURNING VALUE(rt_parameter) TYPE tt_parameter.
+
+    "! Variable names the static parser saw being assigned anywhere in the
+    "! reachable program - the choice offered by the variable list.
+    METHODS variables
+      IMPORTING i_depth        TYPE i DEFAULT 4
+      RETURNING VALUE(rt_name) TYPE string_table.
+
+    " Include that holds the body of one method. A class pool's main program
+    " only carries INCLUDE statements - every method lives in its own CM
+    " include - so the body is asked for by name. Alias and interface names
+    " are resolved by the service, and an inherited method answers with the
+    " include of the class that implements it.
+    CLASS-METHODS method_include
+      IMPORTING i_class           TYPE string
+                i_method          TYPE string
+      RETURNING VALUE(rv_include) TYPE program.
+
+    "! Z classes that implement an interface, in name order. Empty when
+    "! I_INTF is not an interface or nothing custom implements it.
+    METHODS implementors
+      IMPORTING i_intf          TYPE string
+      RETURNING VALUE(rt_class) TYPE string_table.
+
+    "! Picks the class an interface call runs into, for the trees that
+    "! follow it. Only needed when several Z classes implement the
+    "! interface - with exactly one, that one is taken on its own.
+    METHODS set_impl
+      IMPORTING i_intf  TYPE string
+                i_class TYPE string.
+
+  PRIVATE SECTION.
+
+    TYPES: BEGIN OF ts_impl,
+             intf   TYPE string,
+             class  TYPE string,
+             chosen TYPE abap_bool,
+           END OF ts_impl.
+
+    TYPES: BEGIN OF ts_cache,
+             include TYPE program,
+             units   TYPE tt_unit,
+             calls   TYPE tt_call,
+             filled  TYPE abap_bool,
+           END OF ts_cache.
+
+    CONSTANTS: c_quote TYPE c LENGTH 1 VALUE '''',
+               c_btick TYPE c LENGTH 1 VALUE '`'.
+
+    DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
+          mt_impl     TYPE STANDARD TABLE OF ts_impl WITH EMPTY KEY,
+          mt_cache    TYPE STANDARD TABLE OF ts_cache WITH EMPTY KEY,
+          mt_nodes    TYPE tt_node,
+          mv_id       TYPE i,
+          mv_mode     TYPE string,
+          mv_source   TYPE string.
+
+    METHODS add_node
+      IMPORTING i_parent     TYPE i
+                i_level      TYPE i
+                i_kind       TYPE char1
+                i_text       TYPE string
+                i_include    TYPE program OPTIONAL
+                i_line       TYPE i OPTIONAL
+                i_utype      TYPE string OPTIONAL
+                i_uname      TYPE string OPTIONAL
+                i_owner      TYPE string OPTIONAL
+                i_step       TYPE i OPTIONAL
+      RETURNING VALUE(rv_id) TYPE i.
+
+    "! The class an interface call is followed into: the one chosen with
+    "! SET_IMPL, or the single Z implementation. Empty otherwise.
+    METHODS impl_of
+      IMPORTING i_intf          TYPE string
+      RETURNING VALUE(rv_class) TYPE string.
+
+    "! Builds the tree out of the recording instead of the source.
+    METHODS build_history.
+
+    "! Label and owner of one recorded frame.
+    METHODS frame_label
+      IMPORTING is_step  TYPE zcl_smd_appl=>t_step_counter
+      EXPORTING ev_label TYPE string
+                ev_owner TYPE string
+                ev_key   TYPE string.
+
+    "! Walks one routine: its control structure (LOGIC / STATEMENTS) and the
+    "! routines it calls, down to I_LEFT further call levels.
+    METHODS expand
+      IMPORTING is_unit  TYPE ts_unit
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    "! Emits the callee of one call under I_PARENT and recurses into it.
+    METHODS expand_call
+      IMPORTING is_call  TYPE ts_call
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    " Calls made by one statement, read off the scanner tokens rather than
+    " taken from the parser's TO_EVNAME: that one reports the type of a
+    " constructor expression (COND char12( ... )) as a method, and loses the
+    " method of a chain (NEW zcl_x( )->run( ... )).
+    METHODS scan_calls
+      IMPORTING is_src        TYPE zcl_smd_window=>ts_progs
+                is_kw         TYPE zcl_smd_window=>ts_kword
+                is_unit       TYPE ts_unit
+      RETURNING VALUE(rt_hit) TYPE tt_call.
+
+    " Class behind a reference: ME, a declared TYPE REF TO, or empty.
+    METHODS class_of_ref
+      IMPORTING is_src          TYPE zcl_smd_window=>ts_progs
+                is_unit         TYPE ts_unit
+                i_ref           TYPE string
+      RETURNING VALUE(rv_class) TYPE string.
+
+    " Class a reference was filled with inside the routine: an inline
+    " DATA(lo_x) = NEW zcl_y( ), a CREATE OBJECT ... TYPE, or the class
+    " returned by the method on the right-hand side. There is no declaration
+    " to read for those, so the assignment is the only source.
+    METHODS assigned_class
+      IMPORTING is_src          TYPE zcl_smd_window=>ts_progs
+                is_unit         TYPE ts_unit
+                i_ref           TYPE string
+      RETURNING VALUE(rv_class) TYPE string.
+
+    " Class of the RETURNING parameter of one method, read from the type
+    " description. Empty when the method returns no reference.
+    METHODS returning_class
+      IMPORTING i_class         TYPE string
+                i_method        TYPE string
+      RETURNING VALUE(rv_class) TYPE string.
+
+    "! Include that holds the body of a function module.
+    METHODS function_include
+      IMPORTING i_function        TYPE string
+      RETURNING VALUE(rv_include) TYPE program.
+
+    METHODS line_text
+      IMPORTING is_src         TYPE zcl_smd_window=>ts_progs
+                i_line         TYPE i
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS unit_key
+      IMPORTING is_unit       TYPE ts_unit
+      RETURNING VALUE(rv_key) TYPE string.
+
+ENDCLASS.
+CLASS zcl_smd_flow_view DEFINITION
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    CONSTANTS: c_view_flow    TYPE string VALUE 'FLOW',
+               c_view_deriv   TYPE string VALUE 'DERIV',
+               c_view_formula TYPE string VALUE 'FORMULA',
+               c_view_log     TYPE string VALUE 'LOG'.
+
+    DATA mo_html TYPE REF TO cl_gui_html_viewer READ-ONLY.
+
+    METHODS constructor
+      IMPORTING io_debugger  TYPE REF TO zcl_smd_debugger_base
+                io_container TYPE REF TO cl_gui_container.
+
+    "! Rebuilds the model and redraws. Called when the panel is opened and
+    "! whenever one of its controls is used.
+    METHODS refresh.
+
+    METHODS set_visible
+      IMPORTING i_visible TYPE abap_bool.
+
+    METHODS hnd_sapevent FOR EVENT sapevent OF cl_gui_html_viewer
+      IMPORTING action frame getdata postdata query_table.
+
+  PRIVATE SECTION.
+
+    DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
+          mo_model    TYPE REF TO zcl_smd_flow_model,
+          mo_origin   TYPE REF TO zcl_smd_value_origin,
+          mo_rec      TYPE REF TO zcl_smd_rec_formula,
+          mv_recerr   TYPE string,
+          mv_mode     TYPE string,
+          mv_source   TYPE string,
+          mv_view     TYPE string,
+          mv_bse      TYPE abap_bool,
+          mv_depth    TYPE i,
+          mv_var      TYPE string,
+          mt_vars     TYPE string_table,
+          mt_nodes    TYPE zcl_smd_flow_model=>tt_node.
+
+    METHODS render.
+
+    METHODS show
+      IMPORTING i_html TYPE string.
+
+    METHODS tree_html
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! Names the source the two views read, for their own messages.
+    METHODS reach_text
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS points_html
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! Every decision the walk over the recording made - what VERTEX's Log
+    "! pane shows, and the only way to see why a value was traced to the
+    "! statement it was traced to.
+    METHODS log_html
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS formula_html
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS controls_html
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS mark_bse.
+
+    METHODS goto_node
+      IMPORTING i_id TYPE i.
+
+    METHODS jump
+      IMPORTING i_include TYPE program
+                i_line    TYPE i.
+
+    CLASS-METHODS escape
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    CLASS-METHODS tab
+      IMPORTING i_active       TYPE abap_bool
+                i_action       TYPE string
+                i_text         TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+ENDCLASS.
+CLASS zcl_smd_formula_fold DEFINITION
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    METHODS constructor
+      IMPORTING io_src TYPE REF TO zif_smd_formula_src.
+
+    "! "the same as one rule": the first value and the rates, the sums in
+    "! between folded in. Empty when the value was not built up step by
+    "! step; EV_WHY then says what stopped it, in VERTEX's words.
+    METHODS product_form
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The whole derivation as one line, behind Optimized.
+    METHODS inline_text
+      IMPORTING i_id           TYPE i
+                it_seen        TYPE string_table OPTIONAL
+      RETURNING VALUE(rv_html) TYPE string.
+
+  PRIVATE SECTION.
+
+    " The value built up in one variable step after step, written as one
+    " product: each step read as K * A + C in the value before it.
+    TYPES: BEGIN OF ts_factor,
+             html TYPE string,
+             div  TYPE abap_bool,
+           END OF ts_factor,
+           tt_factor TYPE STANDARD TABLE OF ts_factor WITH EMPTY KEY,
+           BEGIN OF ts_term,
+             neg     TYPE abap_bool,
+             factors TYPE tt_factor,
+           END OF ts_term,
+           tt_term TYPE STANDARD TABLE OF ts_term WITH EMPTY KEY,
+           BEGIN OF ts_lin,
+             k TYPE tt_term,
+             c TYPE tt_term,
+           END OF ts_lin.
+
+    " One token of the right-hand side while it is read.
+    TYPES: BEGIN OF ts_ptok,
+             chain TYPE string,
+             text  TYPE string,
+           END OF ts_ptok,
+           tt_ptok TYPE STANDARD TABLE OF ts_ptok WITH EMPTY KEY.
+
+    DATA mo_src TYPE REF TO zif_smd_formula_src.
+
+    " ABAP has no closures: what READ needs while the right-hand side is
+    " read is kept here, and saved and restored around a nested read.
+    DATA: mt_ptok    TYPE tt_ptok,
+          mv_pi      TYPE i,
+          mv_lin_err TYPE string,
+          mv_lin_key TYPE string,
+          mv_lin_at  TYPE i,
+          mt_lin_pth TYPE string_table.
+
+    METHODS term_html
+      IMPORTING is_term        TYPE ts_term
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS sum_html
+      IMPORTING it_sum         TYPE tt_term
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS negated
+      IMPORTING it_sum        TYPE tt_term
+      RETURNING VALUE(rt_sum) TYPE tt_term.
+
+    METHODS times
+      IMPORTING it_x          TYPE tt_term
+                it_y          TYPE tt_term
+      RETURNING VALUE(rt_sum) TYPE tt_term.
+
+    METHODS over
+      IMPORTING it_x          TYPE tt_term
+                it_y          TYPE tt_term
+      RETURNING VALUE(rt_sum) TYPE tt_term.
+
+    "! The right-hand side of a statement read as K * A + C in the value A
+    "! it carries. MV_LIN_ERR says why it is no product.
+    METHODS linear_in
+      IMPORTING i_id          TYPE i
+      RETURNING VALUE(rs_lin) TYPE ts_lin.
+
+    METHODS lin_sum     RETURNING VALUE(rs_lin) TYPE ts_lin.
+    METHODS lin_product RETURNING VALUE(rs_lin) TYPE ts_lin.
+    METHODS lin_factor  RETURNING VALUE(rs_lin) TYPE ts_lin.
+    METHODS lin_peek    RETURNING VALUE(rv_str) TYPE string.
+
+    METHODS lin_read
+      IMPORTING i_chain       TYPE string
+      RETURNING VALUE(rs_lin) TYPE ts_lin.
+
+    "! The value's own step depends on the value KEY stands for.
+    METHODS depends
+      IMPORTING i_id          TYPE i
+                i_key         TYPE string
+                it_seen       TYPE string_table
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    METHODS plain_text
+      IMPORTING i_html         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS esc
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+ENDCLASS.
 CLASS zcl_smd_hist_search DEFINITION
   FINAL
   CREATE PUBLIC .
@@ -933,6 +1558,19 @@ CLASS zcl_smd_hist_search DEFINITION
     "the armed search stopped the live run - take over its hits
     METHODS refresh_live_hits .
 
+    "! Variables the user put into the search criteria. The flow panel
+    "! offers them first in its value selector, because they are the ones
+    "! the session is about.
+    CLASS-METHODS criteria_names
+      RETURNING
+        VALUE(rt_name) TYPE string_table .
+
+    "! Show or hide the hit list. The flow trees share its container, so
+    "! only one of the two is on screen at a time.
+    METHODS show_hits
+      IMPORTING
+        i_visible TYPE abap_bool .
+
   PROTECTED SECTION.
   PRIVATE SECTION.
 
@@ -963,6 +1601,8 @@ CLASS zcl_smd_hist_search DEFINITION
              step  TYPE i,
              what  TYPE c LENGTH 60,
              value TYPE c LENGTH 60,
+             object TYPE c LENGTH 60,
+             line TYPE i,
            END OF t_hit_disp.
     DATA mt_hits_disp TYPE STANDARD TABLE OF t_hit_disp WITH EMPTY KEY .
     "position in mt_hits the window currently stands on
@@ -981,9 +1621,6 @@ CLASS zcl_smd_hist_search DEFINITION
         is_hit         TYPE zcl_smd_debugger_base=>t_hist_hit
       RETURNING
         VALUE(r_text)  TYPE string .
-    METHODS set_status
-      IMPORTING
-        i_text TYPE lvc_title .
 ENDCLASS.
 CLASS zcl_smd_markdown_html DEFINITION
   FINAL
@@ -1036,14 +1673,31 @@ CLASS zcl_smd_mermaid DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
           mo_diagram      TYPE REF TO object,
           mv_type         TYPE string,
           mv_step         TYPE i,
+          mv_live_source  TYPE string,
+          mv_live_count   TYPE i,
+          mv_detail       TYPE abap_bool,
+          mv_detail_include TYPE program,
+          mv_detail_title TYPE string,
+          mv_detail_line TYPE i,
+          mv_detail_depth TYPE i VALUE 2,
+          mv_detail_direction TYPE ui_func VALUE 'LR',
+          mv_detail_logic TYPE abap_bool,
+          mv_detail_code TYPE abap_bool,
+          mv_show_coverage TYPE abap_bool,
+          mv_replay_started TYPE abap_bool,
+          mt_live_names   TYPE string_table,
           mt_steps        TYPE zcl_smd_appl=>tt_steps.
 
     METHODS: constructor IMPORTING io_debugger TYPE REF TO zcl_smd_debugger_base
                                    i_type      TYPE string,
 
       steps_flow IMPORTING i_direction TYPE ui_func OPTIONAL,
+      show_live_step,
+      replay_live,
       refresh,
       hnd_live_close FOR EVENT close OF cl_gui_dialogbox_container,
+      hnd_node_click FOR EVENT sapevent OF cl_gui_html_viewer
+        IMPORTING action frame getdata postdata query_table,
       magic_search IMPORTING i_direction TYPE ui_func OPTIONAL,
       code_execution_scanner,
       parse_call IMPORTING i_program TYPE program i_index TYPE i i_stack TYPE i i_event TYPE string,
@@ -1073,6 +1727,612 @@ private section.
   data MR_PASSWORD type ref to STRING .
   data MR_OPEN type ref to XFELD .
 ENDCLASS.
+CLASS zcl_smd_stmt DEFINITION
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    " One token of the source, as CL_CI_SCAN read it.
+    TYPES: BEGIN OF ts_tok,
+             str  TYPE string,
+             line TYPE i,
+             type TYPE c LENGTH 1,
+           END OF ts_tok,
+           tt_tok TYPE STANDARD TABLE OF ts_tok WITH EMPTY KEY.
+
+    " One piece of a right-hand side: either a field chain, or plain text.
+    TYPES: BEGIN OF ts_piece,
+             chain TYPE string,
+             text  TYPE string,
+           END OF ts_piece,
+           tt_piece TYPE STANDARD TABLE OF ts_piece WITH EMPTY KEY.
+
+    " What a call passes one of its parameters.
+    TYPES: BEGIN OF ts_bind,
+             formal TYPE string,
+             actual TYPE string,
+             mode   TYPE string,   " EXPORTING IMPORTING CHANGING RECEIVING TABLES
+           END OF ts_bind,
+           tt_bind TYPE STANDARD TABLE OF ts_bind WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ts_stmt,
+             idx      TYPE i,
+             line     TYPE i,
+             last     TYPE i,
+             kw       TYPE string,
+             text     TYPE string,
+             toks     TYPE tt_tok,
+             targets  TYPE string_table,
+             reads    TYPE string_table,
+             pieces   TYPE tt_piece,
+             binds    TYPE tt_bind,
+             compound TYPE abap_bool,  " it reads the value it writes
+             call     TYPE abap_bool,
+           END OF ts_stmt,
+           tt_stmt TYPE STANDARD TABLE OF ts_stmt WITH EMPTY KEY.
+
+    METHODS constructor
+      IMPORTING io_model TYPE REF TO zcl_smd_flow_model.
+
+    "! Every statement of one include, in source order. Cached.
+    METHODS all
+      IMPORTING i_include      TYPE program
+      RETURNING VALUE(rt_stmt) TYPE tt_stmt.
+
+    "! The statement a line belongs to: the one that starts on it, else the
+    "! one that covers it. VERTEX's STATEMENTAT.
+    METHODS at
+      IMPORTING i_include      TYPE program
+                i_line         TYPE i
+      RETURNING VALUE(rs_stmt) TYPE ts_stmt.
+
+    "! True when the statement writes this name, its structure, or one of
+    "! its components.
+    METHODS writes
+      IMPORTING is_stmt       TYPE ts_stmt
+                i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! NAME is BASE or one of its components.
+    METHODS covers
+      IMPORTING i_base        TYPE string
+                i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The part of NAME below BASE, '-AMOUNT' of LS_RESULT-AMOUNT over
+    "! LS_RESULT; empty when they are the same name.
+    METHODS tail
+      IMPORTING i_name         TYPE string
+      RETURNING VALUE(rv_tail) TYPE string.
+
+    "! The first segment of a chain: LS_RESULT of LS_RESULT-AMOUNT.
+    METHODS head
+      IMPORTING i_name         TYPE string
+      RETURNING VALUE(rv_head) TYPE string.
+
+    "! True when the token is a variable, not a literal, an operator or a
+    "! word of the language.
+    METHODS is_name
+      IMPORTING is_tok        TYPE ts_tok
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The tokens written out as source text.
+    METHODS text_of
+      IMPORTING it_tok         TYPE tt_tok
+                i_from         TYPE i DEFAULT 1
+                i_to           TYPE i DEFAULT 0
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The field chains of a stretch of tokens, each once.
+    METHODS refs_in
+      IMPORTING it_tok         TYPE tt_tok
+      RETURNING VALUE(rt_name) TYPE string_table.
+
+  PRIVATE SECTION.
+
+    TYPES: BEGIN OF ts_cache,
+             include TYPE program,
+             stmts   TYPE tt_stmt,
+           END OF ts_cache.
+
+    DATA: mo_model TYPE REF TO zcl_smd_flow_model,
+          mt_cache TYPE STANDARD TABLE OF ts_cache WITH EMPTY KEY.
+
+    "! Fills TARGETS, READS, PIECES, BINDS and COMPOUND of one statement.
+    METHODS analyse
+      CHANGING cs_stmt TYPE ts_stmt.
+
+    "! The name an inline declaration declares; the name itself otherwise.
+    "! A functional call in a written place declares nothing.
+    METHODS declared
+      IMPORTING i_str          TYPE string
+      RETURNING VALUE(rv_name) TYPE string.
+
+    METHODS tok
+      IMPORTING it_tok        TYPE tt_tok
+                i_index       TYPE i
+      RETURNING VALUE(rv_str) TYPE string.
+
+    METHODS find_tok
+      IMPORTING it_tok          TYPE tt_tok
+                i_kw            TYPE string
+                i_from          TYPE i DEFAULT 1
+      RETURNING VALUE(rv_index) TYPE i.
+
+    "! The first index at or after FROM that holds a name, skipping the
+    "! words a target may be introduced by (TABLE, @, DATA( ), FIELDS OF).
+    METHODS target_at
+      IMPORTING it_tok          TYPE tt_tok
+                i_from          TYPE i
+      RETURNING VALUE(rv_index) TYPE i.
+
+ENDCLASS.
+CLASS zcl_smd_rec_formula DEFINITION
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    "the folding reads the derivation through this
+    INTERFACES zif_smd_formula_src.
+
+    " One node of the derivation, as the panes and the diagram read it.
+    TYPES: BEGIN OF ts_node,
+             id        TYPE i,
+             parent    TYPE i,
+             level     TYPE i,
+             var       TYPE string,   " the name this node stands for
+             value     TYPE string,   " what the record holds for it
+             before    TYPE string,   " what it held before this assignment
+             text      TYPE string,   " the statement that made it
+             include   TYPE program,
+             line      TYPE i,
+             location  TYPE string,   " routine the statement sits in
+             stop      TYPE i,        " recorded step of that statement
+             seen      TYPE i,        " step the value is there from
+             outside   TYPE abap_bool, " not changed in the record
+             pending   TYPE abap_bool, " still to run at the step shown
+             parameter TYPE abap_bool,
+             returned  TYPE abap_bool,
+             passed    TYPE abap_bool,
+             subrc     TYPE string,
+             has_rhs   TYPE abap_bool,
+           END OF ts_node,
+           tt_node TYPE STANDARD TABLE OF ts_node WITH EMPTY KEY.
+
+    "! One decision of the walk, as VERTEX's Log pane shows them: where it
+    "! came from, where it went, which recorded stop it chose and why.
+    TYPES: BEGIN OF ts_log,
+             idx   TYPE i,
+             level TYPE i,
+             depth TYPE i,
+             from  TYPE string,
+             to    TYPE string,
+             step  TYPE string,
+             why   TYPE string,
+           END OF ts_log,
+           tt_log TYPE STANDARD TABLE OF ts_log WITH EMPTY KEY.
+
+    "! Every decision the last BUILD made, in the order it made them.
+    METHODS log
+      RETURNING VALUE(rt_log) TYPE tt_log.
+
+    METHODS constructor
+      IMPORTING io_model    TYPE REF TO zcl_smd_flow_model
+                io_debugger TYPE REF TO zcl_smd_debugger_base
+                io_stmt     TYPE REF TO zcl_smd_stmt OPTIONAL.
+
+    "! Builds the derivation of one variable over the whole recording. I_AT
+    "! is the step the panes are shown at: a value a statement has not
+    "! reached yet is marked as not computed. 0 means the last step.
+    "! EV_ERROR carries what stopped it, in VERTEX's words.
+    METHODS build
+      IMPORTING i_var       TYPE string
+                i_at        TYPE i DEFAULT 0
+      EXPORTING ev_error    TYPE string.
+
+    "! The tree as it is shown, in pre-order: a node that leads to the same
+    "! code as its only child has given way to that child.
+    METHODS nodes
+      RETURNING VALUE(rt_node) TYPE tt_node.
+
+    "! True when the recording kept values, not only the steps it ran.
+    METHODS has_values
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! "From the run - each value, the statement that set it, and what that
+    "! statement read": the tree as HTML.
+    METHODS formula_pane
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The formula itself: the last statement with the values it read, what
+    "! each computed name stands for, the result, the values it started from,
+    "! and the statements in the order they ran.
+    METHODS expression_pane
+      RETURNING VALUE(rv_html) TYPE string.
+
+  PRIVATE SECTION.
+
+    " One recorded stop. INDEX runs 1..n so that the arithmetic of the
+    " original - the stop before, the stop after - carries over unchanged.
+    TYPES: BEGIN OF ts_step,
+             index   TYPE i,
+             step    TYPE i,
+             depth   TYPE i,
+             act     TYPE i,     " the run of the routine this stop is in
+             include TYPE program,
+             line    TYPE i,
+             read    TYPE abap_bool,   " the recording read values at it
+             owner   TYPE string,
+           END OF ts_step,
+           tt_step TYPE STANDARD TABLE OF ts_step WITH EMPTY KEY.
+
+    " The derivation while it is built: children are kept by id, in the
+    " order they were added.
+    TYPES: BEGIN OF ts_int,
+             node     TYPE ts_node,
+             rhs      TYPE zcl_smd_stmt=>tt_piece,
+             children TYPE int4_table,
+           END OF ts_int,
+           tt_int TYPE STANDARD TABLE OF ts_int WITH EMPTY KEY.
+
+    CONSTANTS c_max_node TYPE i VALUE 400.
+
+    DATA: mo_model    TYPE REF TO zcl_smd_flow_model,
+          mo_debugger TYPE REF TO zcl_smd_debugger_base,
+          mo_stmt     TYPE REF TO zcl_smd_stmt,
+          mt_step     TYPE tt_step,
+          mt_int      TYPE tt_int,
+          mt_shown    TYPE tt_node,
+          mv_root     TYPE i,
+          mv_at       TYPE i,
+          mv_values   TYPE abap_bool,
+          mv_count    TYPE i,
+          mt_said     TYPE string_table,
+          mt_log      TYPE tt_log,
+          mv_logvar   TYPE string,
+          mv_loglev   TYPE i.
+
+    "! Writes one line of the walk's trace.
+    METHODS note
+      IMPORTING i_to    TYPE string OPTIONAL
+                i_step  TYPE string OPTIONAL
+                i_why   TYPE string
+                i_depth TYPE i DEFAULT 0.
+
+    "! The recorded stops, 1..n. Cached.
+    METHODS steps
+      RETURNING VALUE(rt_step) TYPE tt_step.
+
+    METHODS depth_of
+      IMPORTING i_index         TYPE i
+      RETURNING VALUE(rv_depth) TYPE i.
+
+    "! The recorded change of a name at or before a stop - the only place the
+    "! recording is searched.
+    "!
+    "! A name belongs to one run of one routine: LS_CONTEXT of the facade and
+    "! CS_CONTEXT of a modifier are two variables, and so is IV_SCENARIO of a
+    "! routine called twice. The recording keeps every one of them under its
+    "! own name in one table, so the search is held to the one run of the one
+    "! routine the stop is in: the recorder stamps every local with the
+    "! activation of the frame it was read in, and the stop carries the same
+    "! number, so the two are simply compared.
+    "!
+    "! Globals, class attributes and object handles do not belong to a call -
+    "! the recorder keeps them by name and program alone, so they are not
+    "! scoped here either. EV_OTHER counts the rows that carry the name
+    "! somewhere else, so the log can say they were left.
+    METHODS hist_row
+      IMPORTING i_name     TYPE string
+                i_index    TYPE i
+                i_before   TYPE i DEFAULT 0
+      EXPORTING ev_step    TYPE i
+                er_ref     TYPE REF TO data
+                ev_found   TYPE abap_bool
+                ev_other   TYPE i.
+
+    "! The last value a name holds in its own activation before a given
+    "! step - the value an operand of the statement at that step holds when
+    "! it runs. Not at it: a row on the statement's own step is what the
+    "! statement itself wrote, which is its result and not its input.
+    METHODS value_in_act
+      IMPORTING i_name          TYPE string
+                i_index         TYPE i
+                i_before        TYPE i
+      RETURNING VALUE(rv_value) TYPE string.
+
+    METHODS known_in_act
+      IMPORTING i_name        TYPE string
+                i_index       TYPE i
+                i_before      TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! What the record holds for a name at a stop: the latest change at or
+    "! before it. EV_FOUND tells an empty value from no value at all.
+    METHODS value_at
+      IMPORTING i_name          TYPE string
+                i_index         TYPE i
+      RETURNING VALUE(rv_value) TYPE string.
+
+    "! True when the recording holds a value for the name at the stop - an
+    "! empty value is not the same as no value.
+    METHODS value_known
+      IMPORTING i_name        TYPE string
+                i_index       TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! A value as the formula writes it: a table by its rows, an object as
+    "! an object, a packed number without its trailing zeros.
+    METHODS shown
+      IMPORTING ir_data         TYPE REF TO data
+      RETURNING VALUE(rv_value) TYPE string.
+
+    "! The statement the stop is at.
+    METHODS stmt_at
+      IMPORTING i_index        TYPE i
+      RETURNING VALUE(rs_stmt) TYPE zcl_smd_stmt=>ts_stmt.
+
+    METHODS writes_at
+      IMPORTING i_index       TYPE i
+                i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The recording holds a value for the name, or a statement of it writes
+    "! the name: a name it says nothing about is not followed.
+    "! I_INDEX is the stop the name is read at: the recording is searched in
+    "! the routine running there, so the question has to be asked where the
+    "! statement stands, never at the end of the recording.
+    METHODS known
+      IMPORTING i_name        TYPE string
+                i_index       TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The call at the stop before passes the name in: one of its
+    "! parameters.
+    METHODS entered
+      IMPORTING i_name        TYPE string
+                i_index       TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The last change of a value at or before a stop. EV_MADE is the stop
+    "! whose statement made it, EV_SEEN the stop it is there from.
+    METHODS change_of
+      IMPORTING i_name   TYPE string
+                i_upto   TYPE i
+      EXPORTING ev_made  TYPE i
+                ev_seen  TYPE i
+                ev_after TYPE i
+                ev_found TYPE abap_bool.
+
+    "! The name a call gave the value back under, and the stop that made it
+    "! inside the call.
+    METHODS returned_by
+      IMPORTING i_name   TYPE string
+                i_seen   TYPE i
+                i_made   TYPE i
+      EXPORTING ev_name  TYPE string
+                ev_made  TYPE i
+                ev_found TYPE abap_bool.
+
+    "! One node of the derivation and everything under it. I_FORCED_MADE
+    "! says the stop and the value when the caller already knows them.
+    METHODS derive
+      IMPORTING i_name          TYPE string
+                i_upto          TYPE i
+                i_level         TYPE i
+                it_walked       TYPE string_table
+                i_forced_made   TYPE i DEFAULT 0
+                i_forced_value  TYPE string OPTIONAL
+      RETURNING VALUE(rv_id)    TYPE i.
+
+    "! A node that leads to the same code as its only child says nothing the
+    "! child does not, and gives way to it.
+    METHODS shrink
+      IMPORTING i_id      TYPE i
+                i_level   TYPE i
+                i_parent  TYPE i
+                it_above  TYPE int4_table.
+
+    METHODS kept
+      IMPORTING i_id         TYPE i
+                it_above     TYPE int4_table
+      RETURNING VALUE(rv_id) TYPE i.
+
+    METHODS same_code
+      IMPORTING i_a           TYPE i
+                i_b           TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    " One computed name a line reads, to be opened one level down.
+    TYPES: BEGIN OF ts_name,
+             name   TYPE string,
+             node   TYPE i,
+             early  TYPE abap_bool,
+             reader TYPE i,
+           END OF ts_name,
+           tt_name TYPE STANDARD TABLE OF ts_name WITH EMPTY KEY.
+
+    " A place left after a name, to be filled with its subscript once every
+    " value of its group is known.
+    TYPES: BEGIN OF ts_mark,
+             group TYPE string,
+             key   TYPE string,
+           END OF ts_mark,
+           BEGIN OF ts_ver,
+             group TYPE string,
+             key   TYPE string,
+             stop  TYPE i,
+           END OF ts_ver.
+
+    DATA: mt_mark  TYPE STANDARD TABLE OF ts_mark WITH EMPTY KEY,
+          mt_ver   TYPE STANDARD TABLE OF ts_ver WITH EMPTY KEY,
+          mv_num   TYPE abap_bool,
+          mt_later   TYPE tt_name,
+          mt_collect TYPE tt_name,
+          mv_show    TYPE abap_bool.
+
+    "! Where the value was made: the routine, the line and the stop; or that
+    "! the recording never changed it.
+    METHODS where
+      IMPORTING i_id           TYPE i
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! A decimal value as the formula writes it: four places at most.
+    METHODS rounded
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The value in brackets after a name, the whole value on hover.
+    METHODS value_span
+      IMPORTING i_value        TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The pieces of a right-hand side with the conversions folded away:
+    "! CONV <type>( e ) is ( e ). The scanner splits them over two pieces,
+    "! so they are joined here, before anything is drawn.
+    METHODS fold_conv
+      IMPORTING it_piece         TYPE zcl_smd_stmt=>tt_piece
+      RETURNING VALUE(rt_piece)  TYPE zcl_smd_stmt=>tt_piece.
+
+    "! A conversion states the type a value is read in and leaves the
+    "! arithmetic alone, so it is not drawn: CONV <type>( e ) becomes ( e ).
+    METHODS no_conv
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! Literal fragments of the source coloured; a name keeps its own styling.
+    METHODS source_text
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! A name, linked to the statement that set it, with the value the
+    "! recording holds for it. I_READ is the value's own node when the link
+    "! leads elsewhere - to the statement that read it.
+    METHODS named
+      IMPORTING i_name         TYPE string
+                i_value        TYPE string
+                i_id           TYPE i
+                i_mark         TYPE string OPTIONAL
+                i_read         TYPE i DEFAULT 0
+                i_known        TYPE abap_bool DEFAULT abap_true
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS link
+      IMPORTING i_id           TYPE i
+                i_label        TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS equals
+      IMPORTING i_id           TYPE i
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The node the value was really made at: a value a call changed is made
+    "! where the routine computed it.
+    METHODS made
+      IMPORTING i_id         TYPE i
+      RETURNING VALUE(rv_id) TYPE i.
+
+    METHODS carrier_of
+      IMPORTING i_id         TYPE i
+      RETURNING VALUE(rv_id) TYPE i.
+
+    METHODS key_of
+      IMPORTING i_id          TYPE i
+      RETURNING VALUE(rv_key) TYPE string.
+
+    METHODS read_in
+      IMPORTING i_id         TYPE i
+                i_chain      TYPE string
+      RETURNING VALUE(rv_id) TYPE i.
+
+    "! Its step is a sum or a product, not one name: it is worth opening.
+    METHODS is_compound
+      IMPORTING i_id          TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! One step of the derivation: the right-hand side of the statement that
+    "! made the value, each name with the value it read.
+    METHODS step_text
+      IMPORTING i_id           TYPE i
+                i_collect      TYPE abap_bool DEFAULT abap_false
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! What the computed names of a step stand for, level by level.
+    METHODS decoding
+      IMPORTING it_name        TYPE tt_name
+                it_done        TYPE string_table
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS decode_list
+      IMPORTING it_entry       TYPE tt_name
+                it_done        TYPE string_table
+                i_level        TYPE i
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! Leaves a place after a name; FILL numbers it once every value of its
+    "! group is known.
+    METHODS mark
+      IMPORTING i_name         TYPE string
+                i_id           TYPE i
+                i_reader       TYPE i DEFAULT 0
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS fill
+      IMPORTING i_html         TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The statement that sets the name later in the run, for a value that
+    "! was read before it was set.
+    METHODS later_of
+      IMPORTING i_id         TYPE i
+      RETURNING VALUE(rv_id) TYPE i.
+
+    METHODS read_before_set
+      IMPORTING i_id           TYPE i
+                i_value        TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS empty_from_select
+      IMPORTING i_id           TYPE i
+                i_value        TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS is_empty
+      IMPORTING i_value       TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! What the run writes, by name: the first stop of each, so that a value
+    "! read before it was set can say where it was set.
+    METHODS written_later.
+
+    "! One node of the formula pane and everything under it.
+    DATA mo_fold TYPE REF TO zcl_smd_formula_fold.
+
+    METHODS pane_node
+      IMPORTING i_id           TYPE i
+                i_root         TYPE abap_bool DEFAULT abap_false
+      RETURNING VALUE(rv_html) TYPE string.
+
+    METHODS plain_text
+      IMPORTING i_html         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS esc
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    METHODS int
+      IMPORTING i_id          TYPE i
+      RETURNING VALUE(rs_int) TYPE ts_int.
+
+    "! Hangs a node under its parent, keeping the order it was added in.
+    METHODS mark_child
+      IMPORTING i_parent   TYPE i
+                i_child    TYPE i
+                i_returned TYPE abap_bool DEFAULT abap_false
+                i_passed   TYPE abap_bool DEFAULT abap_false.
+
+ENDCLASS.
 CLASS zcl_smd_rtti DEFINITION
   create public .
 
@@ -1092,127 +2352,128 @@ public section.
 protected section.
 private section.
 ENDCLASS.
-CLASS zcl_smd_rtti_tree DEFINITION FINAL CREATE PUBLIC. " INHERITING FROM zcl_smd_popup.
+CLASS zcl_smd_rtti_tree DEFINITION FINAL CREATE PUBLIC.
 
   PUBLIC SECTION.
 
     TYPES: BEGIN OF t_classes_leaf,
              name TYPE string,
              type TYPE char1,
-             key  TYPE salv_de_node_key,
+             key  TYPE lvc_nkey,
            END OF t_classes_leaf.
 
+    "the displayed row - flat on purpose, see the class comment
     TYPES: BEGIN OF ts_table,
-             ref      TYPE REF TO data,
-             kind(1),
-             value    TYPE string,
-             typename TYPE abap_abstypename,
-             fullname TYPE string,
-             path     TYPE string,
-             instance TYPE string,
+             kind     TYPE c LENGTH 1,
+             value    TYPE c LENGTH 128,
+             typename TYPE c LENGTH 60,
+             fullname TYPE c LENGTH 132,
+             path     TYPE c LENGTH 132,
+             instance TYPE c LENGTH 60,
            END OF ts_table.
 
-    TYPES tt_table TYPE STANDARD TABLE OF ts_table
-          WITH NON-UNIQUE DEFAULT KEY.
+    TYPES tt_table TYPE STANDARD TABLE OF ts_table WITH NON-UNIQUE DEFAULT KEY.
 
-    DATA: main_node_key   TYPE salv_de_node_key,
-          m_refresh       TYPE xfeld,
+    DATA: main_node_key   TYPE lvc_nkey,
+          "something was added, removed or changed since the last display( )
+          m_dirty         TYPE xfeld,
           m_leaf          TYPE string,
-          "m_hide          TYPE x,
-          m_clear         TYPE flag,
           m_locals        TYPE x,
           m_globals       TYPE x,
           m_syst          TYPE x,
           m_class_data    TYPE x,
           m_ldb           TYPE x,
-          m_locals_key    TYPE salv_de_node_key,
-          m_globals_key   TYPE salv_de_node_key,
-          m_class_key     TYPE salv_de_node_key,
-          m_syst_key      TYPE salv_de_node_key,
-          m_ldb_key       TYPE salv_de_node_key,
-          m_icon          TYPE salv_de_tree_image,
+          m_locals_key    TYPE lvc_nkey,
+          m_globals_key   TYPE lvc_nkey,
+          m_class_key     TYPE lvc_nkey,
+          m_syst_key      TYPE lvc_nkey,
+          m_ldb_key       TYPE lvc_nkey,
+          m_icon          TYPE tv_image,
           mt_vars         TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           mt_classes_leaf TYPE TABLE OF t_classes_leaf,
           m_prg_info      TYPE tpda_scr_prg_info,
           mo_debugger     TYPE REF TO zcl_smd_debugger_base,
-          m_tree          TYPE REF TO cl_salv_tree.
+          m_tree          TYPE REF TO cl_gui_alv_tree.
 
     METHODS constructor IMPORTING i_header   TYPE clike DEFAULT 'View'
                                   i_type     TYPE xfeld OPTIONAL
                                   i_cont     TYPE REF TO cl_gui_container OPTIONAL
                                   i_debugger TYPE REF TO zcl_smd_debugger_base OPTIONAL.
 
-    METHODS del_variable IMPORTING  i_full_name TYPE string i_state TYPE xfeld OPTIONAL.
+    METHODS del_variable IMPORTING i_full_name TYPE string
+                                   i_state     TYPE xfeld OPTIONAL.
 
     METHODS clear.
 
     METHODS add_buttons IMPORTING i_type TYPE xfeld.
-    METHODS add_node
-      IMPORTING
-        i_name TYPE string
-        i_icon TYPE salv_de_tree_image OPTIONAL.
 
-    METHODS add_obj_nodes
-      IMPORTING
-                is_var            TYPE zcl_smd_appl=>var_table
-      RETURNING VALUE(e_root_key) TYPE salv_de_node_key.
+    METHODS add_node IMPORTING i_name TYPE string
+                               i_icon TYPE tv_image OPTIONAL.
 
-    METHODS delete_node IMPORTING i_key TYPE salv_de_node_key.
-    METHODS display IMPORTING io_debugger TYPE REF TO zcl_smd_debugger_base OPTIONAL.
+    METHODS add_obj_nodes IMPORTING is_var            TYPE zcl_smd_appl=>var_table
+                          RETURNING VALUE(e_root_key) TYPE lvc_nkey.
+
+    METHODS delete_node IMPORTING i_key TYPE lvc_nkey.
+
+    "i_force: send the tree even when nothing changed - for the Refresh button
+    METHODS display IMPORTING io_debugger TYPE REF TO zcl_smd_debugger_base OPTIONAL
+                              i_force     TYPE xfeld OPTIONAL.
+
+    "paints one variable; replaces the SET_ROW_STYLE loops that the debugger
+    "and the window used to run over the whole tree
+    METHODS paint_var IMPORTING i_name  TYPE clike
+                                i_style TYPE i.
+    METHODS reset_styles.
 
     METHODS traverse
-      IMPORTING
-                io_type_descr       TYPE REF TO cl_abap_typedescr
-                i_parent_key        TYPE salv_de_node_key
+      IMPORTING io_type_descr       TYPE REF TO cl_abap_typedescr
+                i_parent_key        TYPE lvc_nkey
                 i_rel               TYPE salv_de_node_relation
                 is_var              TYPE zcl_smd_appl=>var_table
                 ir_up               TYPE REF TO data OPTIONAL
                 i_parent_calculated TYPE string OPTIONAL
                 i_struc_name        TYPE string OPTIONAL
-      RETURNING VALUE(e_root_key)   TYPE salv_de_node_key.
+      RETURNING VALUE(e_root_key)   TYPE lvc_nkey.
 
     METHODS traverse_struct
-      IMPORTING
-                io_type_descr       TYPE REF TO cl_abap_typedescr
-                i_parent_key        TYPE salv_de_node_key
+      IMPORTING io_type_descr       TYPE REF TO cl_abap_typedescr
+                i_parent_key        TYPE lvc_nkey
                 i_rel               TYPE salv_de_node_relation
                 is_var              TYPE zcl_smd_appl=>var_table
                 ir_up               TYPE REF TO data OPTIONAL
                 i_parent_calculated TYPE string OPTIONAL
                 i_struc_name        TYPE string OPTIONAL
-      RETURNING VALUE(e_root_key)   TYPE salv_de_node_key.
+      RETURNING VALUE(e_root_key)   TYPE lvc_nkey.
 
     METHODS traverse_elem
-      IMPORTING
-                io_type_descr       TYPE REF TO cl_abap_typedescr
-                i_parent_key        TYPE salv_de_node_key
+      IMPORTING io_type_descr       TYPE REF TO cl_abap_typedescr
+                i_parent_key        TYPE lvc_nkey
                 i_rel               TYPE salv_de_node_relation
                 is_var              TYPE zcl_smd_appl=>var_table
                 i_value             TYPE any OPTIONAL
                 i_parent_calculated TYPE string OPTIONAL
-      RETURNING VALUE(e_root_key)   TYPE salv_de_node_key.
+      RETURNING VALUE(e_root_key)   TYPE lvc_nkey.
 
     METHODS traverse_obj
-      IMPORTING
-                i_parent_key        TYPE salv_de_node_key
+      IMPORTING i_parent_key        TYPE lvc_nkey
                 i_rel               TYPE salv_de_node_relation
                 is_var              TYPE zcl_smd_appl=>var_table
                 i_value             TYPE any OPTIONAL
                 ir_up               TYPE REF TO data OPTIONAL
                 i_parent_calculated TYPE string OPTIONAL
-      RETURNING VALUE(e_root_key)   TYPE salv_de_node_key.
+      RETURNING VALUE(e_root_key)   TYPE lvc_nkey.
 
     METHODS traverse_table
-      IMPORTING
-                io_type_descr       TYPE REF TO cl_abap_typedescr
-                i_parent_key        TYPE salv_de_node_key
+      IMPORTING io_type_descr       TYPE REF TO cl_abap_typedescr
+                i_parent_key        TYPE lvc_nkey
                 i_rel               TYPE salv_de_node_relation
                 is_var              TYPE zcl_smd_appl=>var_table
                 ir_up               TYPE REF TO data OPTIONAL
                 i_parent_calculated TYPE string OPTIONAL
-      RETURNING VALUE(e_root_key)   TYPE salv_de_node_key.
+      RETURNING VALUE(e_root_key)   TYPE lvc_nkey.
 
   PRIVATE SECTION.
+
     CONSTANTS: BEGIN OF c_kind,
                  struct LIKE cl_abap_typedescr=>kind_struct VALUE cl_abap_typedescr=>kind_struct,
                  table  LIKE cl_abap_typedescr=>kind_table VALUE cl_abap_typedescr=>kind_table,
@@ -1222,14 +2483,79 @@ CLASS zcl_smd_rtti_tree DEFINITION FINAL CREATE PUBLIC. " INHERITING FROM zcl_sm
                  ref    LIKE cl_abap_typedescr=>kind_ref VALUE cl_abap_typedescr=>kind_ref,
                END OF c_kind.
 
-    DATA: tree_table TYPE tt_table.
+    "the control keeps a reference to it, so it has to be an attribute
+    DATA mt_outtab TYPE tt_table.
 
-    "deletes a node with its whole subtree and removes all their keys
-    "from mt_vars/mt_classes_leaf so no stale node keys are left behind
-    METHODS purge_node IMPORTING io_node TYPE REF TO cl_salv_node.
+    DATA ms_hdr TYPE treev_hhdr.
+    "folders to open at the next display - filled when they are created
+    DATA mt_expand TYPE lvc_t_nkey.
+    "cl_gui_alv_tree has no toolbar object of its own, so the buttons get
+    "their own control above the tree - the same way the main window does it
+    DATA mo_splitter TYPE REF TO cl_gui_splitter_container.
+    DATA mo_toolbar TYPE REF TO cl_gui_toolbar.
 
-    METHODS: hndl_double_click FOR EVENT double_click OF cl_salv_events_tree IMPORTING node_key,
-      hndl_user_command FOR EVENT added_function OF cl_salv_events IMPORTING e_salv_function.
+    "deletes a node with its whole subtree and drops all their keys from
+    "mt_vars/mt_classes_leaf, so no stale key is left behind
+    METHODS purge_node IMPORTING i_key TYPE lvc_nkey.
+
+    "! Node key of a variable. mt_vars is the index - there is no tree walk
+    "! any more; without an entry there is no node.
+    METHODS find_var_node IMPORTING i_name       TYPE clike
+                          RETURNING VALUE(r_key) TYPE lvc_nkey.
+
+    METHODS map_rel IMPORTING i_rel        TYPE salv_de_node_relation
+                    RETURNING VALUE(r_rel) TYPE i.
+
+    METHODS insert_node IMPORTING i_parent     TYPE lvc_nkey
+                                  i_rel        TYPE i
+                                  is_row       TYPE ts_table
+                                  i_text       TYPE lvc_value
+                                  i_icon       TYPE tv_image OPTIONAL
+                                  i_folder     TYPE abap_bool DEFAULT abap_false
+                                  i_style      TYPE i DEFAULT 0
+                        RETURNING VALUE(r_key) TYPE lvc_nkey.
+
+    METHODS update_node IMPORTING i_key  TYPE lvc_nkey
+                                  is_row TYPE ts_table
+                                  i_text TYPE lvc_value.
+
+    "! The part all three traversals share: resolve the parent, find the
+    "! node of this variable and decide between keeping it, refreshing its
+    "! row and replacing it; then record it in mt_vars.
+    "! What "unchanged" means differs per kind, hence the two switches:
+    "! a structure compares only its type (its components report
+    "! themselves), a table only its content (every clone has a freshly
+    "! generated type name), an element both.
+    METHODS upsert_node
+      IMPORTING is_var        TYPE zcl_smd_appl=>var_table
+                i_parent_key  TYPE lvc_nkey
+                i_rel         TYPE salv_de_node_relation
+                is_row        TYPE ts_table
+                i_text        TYPE lvc_value
+                i_icon        TYPE tv_image OPTIONAL
+                ir_ref        TYPE REF TO data OPTIONAL
+                i_type        TYPE string OPTIONAL
+                i_check_type  TYPE abap_bool DEFAULT abap_true
+                i_check_value TYPE abap_bool DEFAULT abap_true
+                i_folder      TYPE abap_bool DEFAULT abap_true
+      RETURNING VALUE(r_key)  TYPE lvc_nkey.
+
+    METHODS build_fcat RETURNING VALUE(rt_fcat) TYPE lvc_t_fcat.
+
+    METHODS hndl_double_click FOR EVENT node_double_click OF cl_gui_alv_tree
+      IMPORTING node_key.
+    "The node is marked as a folder, the user opens it, but the frontend has
+    "no children for it yet: the control asks the backend for them. Without
+    "this handler the node simply opens empty - which is why a structure
+    "showed nothing until the whole tree was expanded from the backend.
+    METHODS hndl_expand_nc FOR EVENT expand_nc OF cl_gui_alv_tree
+      IMPORTING node_key.
+
+    METHODS hndl_item_double_click FOR EVENT item_double_click OF cl_gui_alv_tree
+      IMPORTING node_key fieldname.
+
+    METHODS hndl_user_command FOR EVENT function_selected OF cl_gui_toolbar
+      IMPORTING fcode.
 
 ENDCLASS.
 CLASS zcl_smd_sel_opt DEFINITION
@@ -1487,6 +2813,474 @@ public section.
 protected section.
 private section.
 ENDCLASS.
+CLASS zcl_smd_value_origin DEFINITION
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    " What one node of the derivation stands for. The formula and the tree
+    " read it; the view colours by it.
+    CONSTANTS: c_kind_value  TYPE string VALUE 'V',  " the variable asked about
+               c_kind_calc   TYPE string VALUE 'A',  " an assignment
+               c_kind_select TYPE string VALUE 'Q',  " a SELECT into it
+               c_kind_call   TYPE string VALUE 'K',  " a call that returns it
+               c_kind_cond   TYPE string VALUE 'C',  " a branch that has to hold
+               c_kind_loop   TYPE string VALUE 'L',  " the loop it is read in
+               c_kind_param  TYPE string VALUE 'P',  " actual -> formal
+               c_kind_data   TYPE string VALUE 'D',  " the database rows
+               c_kind_input  TYPE string VALUE 'I',  " a declaration or input
+               c_kind_open   TYPE string VALUE 'X'.  " where the walk stopped
+
+    " One node of the derivation.
+    TYPES: BEGIN OF ts_point,
+             id      TYPE i,
+             parent  TYPE i,
+             level   TYPE i,
+             kind    TYPE string,
+             var     TYPE string,
+             include TYPE program,
+             line    TYPE i,
+             utype   TYPE string,
+             uname   TYPE string,
+             owner   TYPE string,
+             text    TYPE string,
+             expr    TYPE string,   " right-hand side, for the formula
+             cond    TYPE string,   " the branch, on a condition node
+             part    TYPE string,   " the component written, on a partial write
+             value   TYPE string,   " what it held at that step, over the recording
+             plain   TYPE abap_bool, " its expression is arithmetic, so it can be written out
+             step    TYPE i,        " recorded step, 0 when the walk is static
+             note    TYPE string,   " why the walk stopped, when it did
+             "the statement's right-hand side in pieces, as ZCL_SMD_STMT
+             "reads it: a name it reads stays whole in CHAIN, everything
+             "else is text. EXPR is the same thing as one string, and a
+             "string can only be put together again by searching for names
+             "in it, which is what the formula used to do.
+             pieces  TYPE zcl_smd_stmt=>tt_piece,
+           END OF ts_point,
+           tt_point TYPE STANDARD TABLE OF ts_point WITH EMPTY KEY.
+
+    " One database read the value rests on - the "where the values come
+    " from" list beside the formula.
+    TYPES: BEGIN OF ts_source,
+             var   TYPE string,
+             text  TYPE string,
+             owner TYPE string,
+             "the point of the read, so the name can be jumped from
+             id    TYPE i,
+           END OF ts_source,
+           tt_source TYPE STANDARD TABLE OF ts_source WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ts_place,
+             include TYPE program,
+             line    TYPE i,
+           END OF ts_place,
+           tt_place TYPE STANDARD TABLE OF ts_place WITH EMPTY KEY.
+
+    CONSTANTS: c_src_static  TYPE string VALUE 'STATIC',
+               c_src_history TYPE string VALUE 'HISTORY'.
+
+    "the folding reads this tree through the interface
+    INTERFACES zif_smd_formula_src.
+
+    METHODS constructor
+      IMPORTING io_model    TYPE REF TO zcl_smd_flow_model
+                io_debugger TYPE REF TO zcl_smd_debugger_base.
+
+    "! "the same as one rule" over the static derivation, empty when the
+    "! value was not built up step by step.
+    METHODS folded_rule
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The whole static derivation as one line.
+    METHODS folded_line
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! Runs the analysis for one variable. I_INCLUDE / I_LINE say where the
+    "! value is observed; left out, the last assignment anywhere in the main
+    "! program is taken.
+    METHODS analyse
+      IMPORTING i_var     TYPE string
+                i_include TYPE program OPTIONAL
+                i_line    TYPE i OPTIONAL
+                i_depth   TYPE i DEFAULT 8
+                i_source  TYPE string DEFAULT c_src_static.
+
+    "! The derivation tree of the last ANALYSE, in pre-order.
+    METHODS points
+      RETURNING VALUE(rt_point) TYPE tt_point.
+
+    "! Every statement the value depends on - the BSE slice.
+    METHODS slice
+      RETURNING VALUE(rt_place) TYPE tt_place.
+
+    "! True when the slice holds this statement.
+    METHODS in_slice
+      IMPORTING i_include     TYPE program
+                i_line        TYPE i
+      RETURNING VALUE(rv_hit) TYPE abap_bool.
+
+    "! The derivation written out as one expression, nothing simplified.
+    METHODS formula
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The same expression for the page: every name that has a statement
+    "! behind it is a link to it, the rest is escaped.
+    METHODS formula_html
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The database reads the formula rests on, in the order they were met.
+    METHODS sources
+      RETURNING VALUE(rt_source) TYPE tt_source.
+
+  PRIVATE SECTION.
+
+    " One token of the source, as CL_CI_SCAN read it.
+    TYPES: BEGIN OF ts_tok,
+             str  TYPE string,
+             line TYPE i,
+             type TYPE c LENGTH 1,
+           END OF ts_tok,
+           tt_tok TYPE STANDARD TABLE OF ts_tok WITH EMPTY KEY.
+
+    " One ABAP statement: the tokens the walk reads, and the text the tree
+    " shows. LINE is where it starts, LAST where its period is.
+    TYPES: BEGIN OF ts_stmt,
+             idx  TYPE i,
+             line TYPE i,
+             last TYPE i,
+             kw   TYPE string,
+             text TYPE string,
+             toks TYPE tt_tok,
+           END OF ts_stmt,
+           tt_stmt TYPE STANDARD TABLE OF ts_stmt WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ts_stmt_cache,
+             include TYPE program,
+             stmts   TYPE tt_stmt,
+           END OF ts_stmt_cache.
+
+    " A branch a statement sits in: the IF / CASE / LOOP that opens it and,
+    " for CASE and ELSE, the arm it is under.
+    TYPES: BEGIN OF ts_cond,
+             text   TYPE string,
+             branch TYPE string,
+             toks   TYPE tt_tok,
+             line   TYPE i,
+             loop   TYPE abap_bool,
+           END OF ts_cond,
+           tt_cond TYPE STANDARD TABLE OF ts_cond WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ts_fold_name,
+             name TYPE string,
+             id   TYPE i,
+           END OF ts_fold_name.
+
+    DATA mt_fold_name TYPE STANDARD TABLE OF ts_fold_name WITH EMPTY KEY.
+
+    " The signature of one point and of everything under it, kept by point
+    " id so that one pass over the tree is enough to build them all.
+    TYPES: BEGIN OF ts_sign,
+             id   TYPE i,
+             sign TYPE string,
+           END OF ts_sign,
+           tt_sign TYPE HASHED TABLE OF ts_sign WITH UNIQUE KEY id.
+
+    TYPES: BEGIN OF ts_frame,
+             callee TYPE zcl_smd_flow_model=>ts_unit,
+             caller TYPE zcl_smd_flow_model=>ts_unit,
+             line TYPE i,
+             budget TYPE i,
+             binds TYPE zcl_smd_stmt=>tt_bind,
+           END OF ts_frame.
+    DATA mt_frame TYPE STANDARD TABLE OF ts_frame WITH EMPTY KEY.
+
+    DATA: mo_model    TYPE REF TO zcl_smd_flow_model,
+          mo_debugger TYPE REF TO zcl_smd_debugger_base,
+          mo_stmt     TYPE REF TO zcl_smd_stmt,
+          mo_fold     TYPE REF TO zcl_smd_formula_fold,
+          mt_point    TYPE tt_point,
+          mt_place    TYPE tt_place,
+          mt_source   TYPE tt_source,
+          mt_stmt     TYPE STANDARD TABLE OF ts_stmt_cache WITH EMPTY KEY,
+          mv_id       TYPE i,
+          mv_var      TYPE string.
+
+    "! Traces one variable inside one routine, upwards from I_UPTO.
+    METHODS trace
+      IMPORTING i_var    TYPE string
+                is_unit  TYPE zcl_smd_flow_model=>ts_unit
+                i_upto   TYPE i
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    "! The same walk, but over the recording: the step at which the variable
+    "! last changed, then the variables the statement there reads, and their
+    "! own last change before it.
+    METHODS trace_history
+      IMPORTING i_var    TYPE string
+                i_upto   TYPE i
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    "! The branch nodes of one candidate, and the values its conditions read.
+    METHODS add_conds
+      IMPORTING it_cond  TYPE tt_cond
+                is_unit  TYPE zcl_smd_flow_model=>ts_unit
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    "! The tables a SELECT reads and the host variables it is given.
+    METHODS add_select
+      IMPORTING is_stmt  TYPE ts_stmt
+                is_unit  TYPE zcl_smd_flow_model=>ts_unit
+                i_var    TYPE string
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    "! Follows a call: into the callee for the parameter that carries the
+    "! value, and into the actual parameters the call is given.
+    METHODS add_call
+      IMPORTING is_stmt  TYPE ts_stmt
+                is_unit  TYPE zcl_smd_flow_model=>ts_unit
+                i_var    TYPE string
+                i_parent TYPE i
+                i_level  TYPE i
+                i_left   TYPE i
+                it_path  TYPE string_table.
+
+    METHODS add_point
+      IMPORTING i_parent     TYPE i
+                i_level      TYPE i
+                i_kind       TYPE string
+                i_var        TYPE string
+                is_unit      TYPE zcl_smd_flow_model=>ts_unit
+                i_line       TYPE i
+                i_text       TYPE string
+                i_expr       TYPE string OPTIONAL
+                i_cond       TYPE string OPTIONAL
+                i_part       TYPE string OPTIONAL
+                i_value      TYPE string OPTIONAL
+                i_plain      TYPE abap_bool OPTIONAL
+                i_note       TYPE string OPTIONAL
+                i_step       TYPE i OPTIONAL
+      RETURNING VALUE(rv_id) TYPE i.
+
+    " Base name of a variable reference: LS_X-FIELD and a field symbol with
+    " a component both come back as the whole name and as the part before
+    " the first '-', because the parser records assignments to either form.
+    METHODS names_of
+      IMPORTING i_var          TYPE string
+      RETURNING VALUE(rt_name) TYPE string_table.
+
+    "! True when I_NAME is I_BASE itself or one of its components.
+    METHODS covers
+      IMPORTING i_base        TYPE string
+                i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The statements of an include, scanned once and kept.
+    METHODS stmts
+      IMPORTING i_include      TYPE program
+      RETURNING VALUE(rt_stmt) TYPE tt_stmt.
+
+    "! The token at I_INDEX, upper case; empty past the end.
+    METHODS tok
+      IMPORTING it_tok       TYPE tt_tok
+                i_index      TYPE i
+      RETURNING VALUE(rv_str) TYPE string.
+
+    "! Index of the first I_KW at or after I_FROM, 0 when there is none.
+    METHODS find_tok
+      IMPORTING it_tok          TYPE tt_tok
+                i_kw            TYPE string
+                i_from          TYPE i DEFAULT 1
+      RETURNING VALUE(rv_index) TYPE i.
+
+    "! True when a token reads as a variable rather than a keyword, a
+    "! literal or an operator.
+    METHODS is_name
+      IMPORTING is_tok        TYPE ts_tok
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! Every variable a run of tokens reads, without repetition.
+    METHODS refs_in
+      IMPORTING it_tok         TYPE tt_tok
+                i_from         TYPE i DEFAULT 1
+                i_to           TYPE i DEFAULT 0
+      RETURNING VALUE(rt_name) TYPE string_table.
+
+    "! The tokens of a statement written out as source text.
+    METHODS text_of
+      IMPORTING it_tok        TYPE tt_tok
+                i_from        TYPE i DEFAULT 1
+                i_to          TYPE i DEFAULT 0
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! Reads an assignment: the name written to, the expression written,
+    "! and whether the old value is part of it (X = X + 1, X += 1).
+    METHODS assign_of
+      IMPORTING is_stmt       TYPE ts_stmt
+      EXPORTING ev_name       TYPE string
+                et_expr       TYPE tt_tok
+                ev_compound   TYPE abap_bool
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "Only a whole functional RHS can be replaced by its returned value.
+    METHODS result_method
+      IMPORTING it_expr TYPE tt_tok
+      RETURNING VALUE(rv_method) TYPE string.
+
+    "! The branches the statement at I_INDEX sits in, outermost first.
+    METHODS conds_at
+      IMPORTING it_stmt        TYPE tt_stmt
+                i_index        TYPE i
+                is_unit        TYPE zcl_smd_flow_model=>ts_unit
+      RETURNING VALUE(rt_cond) TYPE tt_cond.
+
+    "! The formula of one node, with its children substituted into it.
+    METHODS formula_of
+      IMPORTING i_id           TYPE i
+                it_seen        TYPE string_table
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! True when an expression is plain arithmetic over values - names,
+    "! numbers, literals and operators. A COND, a constructor expression
+    "! or a call is not: over a recording those stand for one value the
+    "! run produced, and writing their source out again says nothing.
+    METHODS is_plain
+      IMPORTING it_tok        TYPE tt_tok
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! A variable as the formula writes it: with the value the recording
+    "! has for it, when there is one.
+    METHODS named
+      IMPORTING is_point       TYPE ts_point
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The alternatives of a group written as one text, split at the bars
+    "! that stand between them. Empty when the text is not one whole group,
+    "! and then there is nothing to flatten.
+    METHODS alts_of
+      IMPORTING i_text        TYPE string
+      RETURNING VALUE(rt_alt) TYPE string_table.
+
+    "! One alternative taken apart: what it computes, and the condition it
+    "! carries. "otherwise" is no condition.
+    METHODS tail_of
+      IMPORTING i_alt   TYPE string
+      EXPORTING ev_body TYPE string
+                ev_cond TYPE string.
+
+    "! The expression over several lines: a group opens a line, each
+    "! alternative starts one, and the depth is indented. The formula of a
+    "! pipeline runs to a screenful on one line otherwise.
+    METHODS laid_out
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! A line break and the indent of one depth.
+    METHODS break
+      IMPORTING i_depth        TYPE i
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The routine a value was read in, when another value of the same name
+    "! was read somewhere else; nothing when the name says it already.
+    METHODS whose
+      IMPORTING is_point       TYPE ts_point
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! A name on the page, linked to the statement the walk read it at.
+    "! A point with no line of its own - a parameter, an unopened value -
+    "! has nothing to jump to and is left as it is.
+    METHODS link_to
+      IMPORTING i_id           TYPE i
+                i_html         TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! How a repetition is said on the page: the table a LOOP runs over,
+    "! or the bare fact of it for a DO or a WHILE.
+    METHODS each_of
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The read written short: of the field list only the column this value
+    "! comes from, the tables, and the WHERE the row was chosen by. What
+    "! follows - INTO, ORDER BY, UP TO - says where the row went, not where
+    "! the value came from. Returns nothing when the column is not in the
+    "! list, and then the statement is shown whole.
+    METHODS short_select
+      IMPORTING it_tok         TYPE tt_tok
+                i_var          TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! The pieces of a right-hand side with the conversions folded away:
+    "! CONV <type>( e ) is ( e ). The scanner splits them over two pieces,
+    "! so they are joined here, before anything is drawn.
+    METHODS fold_conv
+      IMPORTING it_piece         TYPE zcl_smd_stmt=>tt_piece
+      RETURNING VALUE(rt_piece)  TYPE zcl_smd_stmt=>tt_piece.
+
+    "! A conversion states the type a value is read in and leaves the
+    "! arithmetic alone, so neither the formula nor the derivation shows
+    "! it: CONV <type>( e ) is written as ( e ).
+    METHODS no_conv
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! One signature per point: what it says once it is on the screen,
+    "! together with the signatures of its children - everything the view
+    "! prints, and nothing it does not (the id, the level and the include
+    "! are left out). Two points with the same signature say the same thing
+    "! about the same value. MT_POINT is in pre-order, so a single pass
+    "! backwards has every child's signature ready before its parent's.
+    METHODS signs
+      RETURNING VALUE(rt_sign) TYPE tt_sign.
+
+    "! Pre-order over the tree under I_ID, with a subtree that has already
+    "! been written out replaced by its own head and a note. Only a point
+    "! that has children is folded: a leaf saves nothing and the note would
+    "! be noise.
+    METHODS emit_points
+      IMPORTING i_id     TYPE i
+                it_sign  TYPE tt_sign
+      CHANGING  ct_sign  TYPE string_table
+                ct_point TYPE tt_point.
+
+    "! The recorded row for one variable: the last change at or before
+    "! I_STEP. A row for the whole structure is only taken when the
+    "! recording holds none for the component itself. EV_EARLIER says the
+    "! row lies after I_STEP - the variable was never changed up to there.
+    METHODS last_change
+      IMPORTING i_var      TYPE string
+                i_step     TYPE i
+      EXPORTING ev_step    TYPE i
+                er_ref     TYPE REF TO data
+                ev_earlier TYPE abap_bool.
+
+    "! What a variable held at a step of the recording, as text. Empty
+    "! when the recording has no value for it, "table" or "structure"
+    "! when it has one that no formula can carry.
+    METHODS value_at
+      IMPORTING i_var           TYPE string
+                i_step          TYPE i
+      RETURNING VALUE(rv_value) TYPE string.
+
+    "! The alternatives of one value node, written as { a | b when c }.
+    METHODS branches_of
+      IMPORTING i_id           TYPE i
+                it_seen        TYPE string_table
+      RETURNING VALUE(rv_text) TYPE string.
+
+ENDCLASS.
 CLASS zcl_smd_window IMPLEMENTATION.
 
   METHOD constructor.
@@ -1506,8 +3300,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     mv_ai_provider = ls_ai_config-provider.
     mv_ai_model    = ls_ai_config-model.
     mv_ai_apikey   = ls_ai_config-apikey.
-    m_history = m_zcode = '01'.
-    CLEAR m_varhist. "The variable tree Refresh button enables recording.
+    m_history = m_zcode = m_varhist = '01'.
     m_hist_depth = 9.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer beta v. 0.9' i_width = 1400 i_hight = 400 ).
@@ -1603,23 +3396,28 @@ CLASS zcl_smd_window IMPLEMENTATION.
     CREATE OBJECT mo_splitter_var
       EXPORTING
         parent  = mo_variables_container
-        rows    = 2
+        rows    = 3
         columns = 1
       EXCEPTIONS
         OTHERS  = 1.
 
-    mo_splitter_var->set_row_height( id = 1 height = '66' ).
+    mo_splitter_var->set_row_height( id = 1 height = '0' ).
+    mo_splitter_var->set_row_height( id = 2 height = '66' ).
+
+    mo_splitter_var->get_container(
+      EXPORTING row = 1 column = 1
+      RECEIVING container = mo_slider_container ).
 
     mo_splitter_var->get_container(
       EXPORTING
-        row       = 1
+        row       = 2
         column    = 1
       RECEIVING
         container = mo_locals_container ).
 
     mo_splitter_var->get_container(
       EXPORTING
-        row       = 2
+        row       = 3
         column    = 1
       RECEIVING
         container = mo_imp_exp_container ).
@@ -1656,20 +3454,165 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD raise_navigated.
+    "a stop or a jump: the slider shows where the recording now stands,
+    "whatever Visualization says. That setting is about the steps in
+    "between, which are the ones that come in thousands.
+    show_history_slider( ).
     RAISE EVENT navigated.
+  ENDMETHOD.
+
+  METHOD update_history_slider.
+    IF mo_debugger->mt_steps IS INITIAL.
+      IF mv_slider_visible = abap_true.
+        mo_splitter_var->set_row_height( id = 1 height = 0 ).
+        CLEAR mv_slider_visible.
+      ENDIF.
+      RETURN.
+    ENDIF.
+    "the slider appears with the first recorded step whatever the setting
+    "says; Visualization decides only whether it is drawn again on every
+    "following step, and that redraw is what costs the run
+    IF m_visualization IS INITIAL AND mo_history_slider IS NOT INITIAL.
+      RETURN.
+    ENDIF.
+    show_history_slider( ).
+  ENDMETHOD.
+
+  METHOD show_history_slider.
+    IF mo_debugger->mt_steps IS INITIAL.
+      RETURN.
+    ENDIF.
+    IF mv_slider_visible IS INITIAL.
+      mo_splitter_var->set_row_height( id = 1 height = 8 ).
+      mv_slider_visible = abap_true.
+    ENDIF.
+    IF mo_history_slider IS INITIAL.
+      CREATE OBJECT mo_history_slider EXPORTING parent = mo_slider_container.
+      mo_history_slider->set_registered_events(
+        VALUE #( ( eventid = mo_history_slider->m_id_sapevent ) ) ).
+      SET HANDLER me->hnd_history_slider FOR mo_history_slider.
+    ENDIF.
+    READ TABLE mo_debugger->mt_steps INDEX lines( mo_debugger->mt_steps ) INTO DATA(ls_last_step).
+    DATA(lv_total) = ls_last_step-step.
+    DATA(lv_current) = mo_debugger->m_hist_step.
+    IF lv_current < 1.
+      lv_current = 1.
+    ENDIF.
+    DATA ls_position LIKE LINE OF mo_debugger->mt_steps.
+    IF lv_current = lv_total.
+      ls_position = ls_last_step.
+    ELSE.
+      READ TABLE mo_debugger->mt_steps WITH KEY step = lv_current INTO ls_position.
+    ENDIF.
+    DATA lv_location TYPE string.
+    IF sy-subrc = 0.
+      IF ls_position-eventtype = 'METHOD'.
+        DATA lv_class TYPE string.
+        DATA lv_suffix TYPE string.
+        SPLIT ls_position-program AT '=' INTO lv_class lv_suffix.
+        lv_location = |{ lv_class }->{ ls_position-eventname }:{ ls_position-line }|.
+      ELSE.
+        lv_location = |{ ls_position-program }:{ ls_position-eventname }:{ ls_position-line }|.
+      ENDIF.
+    ENDIF.
+    DATA(lv_html) = |<html><body style="margin:0;font:12px Arial;white-space:nowrap">|
+      && |<button type="button" title="Previous step" |
+      && |onclick="location.href='sapevent:STEP_{ lv_current - 1 }'"|
+      && COND string( WHEN lv_current <= 1 THEN ` disabled` )
+      && |>&#9664;</button> |
+      && |<input type="range" min="1" max="{ lv_total }" value="{ lv_current }" |
+      && |style="width:65%;vertical-align:middle" |
+      && |oninput="document.getElementById('smd-position').textContent=this.value" |
+      && |onchange="var f=document.createElement('form');|
+      && |f.method='post';f.action='sapevent:STEP_'+this.value;document.body.appendChild(f);f.submit()">|
+      && | <button type="button" title="Next step" |
+      && |onclick="location.href='sapevent:STEP_{ lv_current + 1 }'"|
+      && COND string( WHEN lv_current >= lv_total THEN ` disabled` )
+      && |>&#9654;</button> |
+      && |<span id="smd-position">{ lv_current }</span> / { lv_total } |
+      && |<div style="overflow:hidden;text-overflow:ellipsis">{ lv_location }</div>|
+      && |</body></html>|.
+    DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
+    DATA lv_offset TYPE i VALUE 0.
+    WHILE lv_offset < strlen( lv_html ).
+      DATA(lv_length) = strlen( lv_html ) - lv_offset.
+      IF lv_length > 255.
+        lv_length = 255.
+      ENDIF.
+      APPEND lv_html+lv_offset(lv_length) TO lt_html.
+      ADD lv_length TO lv_offset.
+    ENDWHILE.
+    DATA lv_url TYPE cnht_url.
+    mo_history_slider->load_data( IMPORTING assigned_url = lv_url CHANGING data_table = lt_html ).
+    mo_history_slider->show_data( url = lv_url ).
+  ENDMETHOD.
+
+  METHOD hnd_history_slider.
+    CHECK action CP 'STEP_*'.
+    DATA(lv_step) = CONV i( action+5 ).
+    READ TABLE mo_debugger->mt_steps INDEX lines( mo_debugger->mt_steps ) INTO DATA(ls_last_step).
+    IF lv_step >= 1 AND lv_step <= ls_last_step-step.
+      mo_debugger->goto_hist_step( lv_step ).
+    ENDIF.
   ENDMETHOD.
   METHOD clear_selected_vars.
 
     CLEAR mo_debugger->mt_selected_var.
     mo_debugger->disarm_live_search( ). "the search stops being a watchpoint
 
-    DATA(nodes) = mo_debugger->mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
-    LOOP AT nodes INTO DATA(node).
-      node-node->set_row_style( if_salv_c_tree_style=>default ).
-    ENDLOOP.
+    mo_debugger->mo_tree_local->reset_styles( ).
 
     mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
     mo_debugger->mo_tree_local->display( ).
+
+  ENDMETHOD.
+  METHOD open_flow.
+
+    CHECK m_flow_open IS INITIAL.
+
+    "the left column is the one the hit list uses; the flow trees take it
+    "over while they are open
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_hits_width ).
+    IF mv_hide_variables IS INITIAL.
+      mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_narrow ).
+    ENDIF.
+
+    IF mo_hist_search IS BOUND.
+      mo_hist_search->show_hits( abap_false ).
+    ENDIF.
+
+    IF mo_flow_view IS NOT BOUND.
+      mo_flow_view = NEW zcl_smd_flow_view( io_debugger  = mo_debugger
+                                            io_container = mo_hits_container ).
+    ENDIF.
+
+    mo_flow_view->set_visible( abap_true ).
+    mo_flow_view->refresh( ).
+
+    m_flow_open = abap_true.
+
+  ENDMETHOD.
+  METHOD close_flow.
+
+    CHECK m_flow_open IS NOT INITIAL.
+
+    IF mo_flow_view IS BOUND.
+      mo_flow_view->set_visible( abap_false ).
+    ENDIF.
+    CLEAR m_flow_open.
+
+    IF m_search_open IS NOT INITIAL.
+      "the hit list gets its panel back
+      IF mo_hist_search IS BOUND.
+        mo_hist_search->show_hits( abap_true ).
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
+    IF mv_hide_variables IS INITIAL.
+      mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+    ENDIF.
 
   ENDMETHOD.
   METHOD open_search.
@@ -1712,14 +3655,12 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'DIRECTION' icon = CONV #( icon_column_right ) quickinfo = 'Forward' text = 'Forward' )
      ( butn_type = 3  )
      ( function = 'DEPTH' icon = CONV #( icon_next_hierarchy_level ) quickinfo = 'History depth level' text = |Depth { m_hist_depth }| )
-     ( butn_type = 3  )
+     ( function = 'VARS' text = 'Variables' quickinfo = 'Show or hide all variable areas' )
+     ( function = 'VSTACK' text = 'Stack' quickinfo = 'Show or hide the call stack' )
      ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
-      THEN VALUE #( function = 'DIAGRAM' icon = CONV #( icon_workflow_process ) quickinfo = ' Calls Flow' text = 'Diagram' ) ) )
-     ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
-      THEN VALUE #( function = 'LIVEDBG' icon = CONV #( icon_workflow_process ) quickinfo = 'Live debug with calls graph' text = 'Live Debug' ) ) )
-     ( function = 'SMART' icon = CONV #( icon_wizard ) quickinfo = 'Calculations sequence' text = 'Calculations Flow' )
-     ( function = 'COVERAGE' icon = CONV #( icon_wizard ) quickinfo = 'Coverage ' text = 'Coverage' )
+       THEN VALUE #( function = 'LIVEDBG' icon = icon_workflow_process text = 'Debug History' ) ) )
      ( butn_type = 3  )
+     ( function = 'FLOW' icon = CONV #( icon_tree ) quickinfo = 'Analyse flow path: call, logic and statement trees of the program, and where a value comes from' text = 'Flow' )
      ( function = 'HISTSRCH' icon = CONV #( icon_search ) quickinfo = 'Search variables history: when was a value / field / table cell written' text = 'Search' )
      ( function = 'HISTHELP' icon = CONV #( icon_information ) quickinfo = 'How to search the variables history' text = '' )
      ( butn_type = 3  )
@@ -2155,6 +4096,37 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDIF.
     CASE fcode.
 
+      WHEN 'VARS'.
+        mv_hide_variables = xsdbool( mv_hide_variables IS INITIAL ).
+        IF mv_hide_variables = abap_true.
+          DATA(lv_code_width) = 100.
+          IF m_ai_open IS NOT INITIAL.
+            lv_code_width = lv_code_width - 28.
+          ENDIF.
+          IF m_search_open IS NOT INITIAL.
+            lv_code_width = lv_code_width - c_hits_width.
+          ENDIF.
+          mo_splitter_code->set_column_width( id = 3 width = lv_code_width ).
+        ELSEIF m_search_open IS NOT INITIAL.
+          mo_splitter_code->set_column_width( id = 3 width = c_code_narrow ).
+        ELSEIF m_ai_open IS NOT INITIAL.
+          mo_splitter_code->set_column_width( id = 3 width = 45 ).
+        ELSE.
+          mo_splitter_code->set_column_width( id = 3 width = c_code_width ).
+        ENDIF.
+        CLEAR m_debug_button.
+        RETURN.
+
+      WHEN 'VSTACK'.
+        mv_hide_stack = xsdbool( mv_hide_stack IS INITIAL ).
+        IF mv_hide_stack = abap_true.
+          mo_splitter->set_row_height( id = 3 height = 100 ).
+        ELSE.
+          mo_splitter->set_row_height( id = 3 height = c_code_height ).
+        ENDIF.
+        CLEAR m_debug_button.
+        RETURN.
+
       WHEN 'LOADVARS'.
         DATA(lt_stack) = mt_stack.
         m_varhist = '01'.
@@ -2224,18 +4196,14 @@ CLASS zcl_smd_window IMPLEMENTATION.
         ENDIF.
         mo_toolbar->set_button_info( EXPORTING fcode = 'DEPTH' text = |Depth { m_hist_depth }| ).
 
-      WHEN 'DIAGRAM'.
-        DATA(o_mermaid) = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type =  'DIAG' ).
-
       WHEN 'LIVEDBG'.
-        "pre-draw the live-debug window (own F5/6/7/8 buttons + calls graph);
-        "it then refreshes itself on every stop via maybe_show_live_graph
+        "Open the recorded calls graph for playback.
         IF mo_debugger->mo_live_graph IS INITIAL.
           mo_debugger->mo_live_graph = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type = 'LIVE' ).
         ENDIF.
 
       WHEN 'SMART'.
-        o_mermaid = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type =  'SMART' ).
+        DATA(o_mermaid) = NEW zcl_smd_mermaid( io_debugger = mo_debugger i_type =  'SMART' ).
         mo_debugger->show_step( ).
 
       WHEN 'COVERAGE'.
@@ -2301,18 +4269,29 @@ CLASS zcl_smd_window IMPLEMENTATION.
                                     title       = 'Variables history search'
                                     size        = cl_abap_browser=>large ).
 
+      WHEN 'FLOW'.
+        IF m_flow_open IS INITIAL.
+          open_flow( ).
+        ELSE.
+          close_flow( ).
+        ENDIF.
+        RETURN.
+
       WHEN 'HISTSRCH'.
         "a dynpro (POPUP_GET_VALUES) cannot be opened from this handler - the
         "toolbar events are system events and the script has no screen of its
         "own - so the criteria live in a strip right under the toolbar,
         "built once and then only shown/hidden
         IF m_search_open IS INITIAL.
+          close_flow( ).
           open_search( ).
         ELSE.
           mo_splitter->set_row_height( id = 2 height = 0 ).
           mo_splitter->set_row_height( id = 3 height = c_code_height ).
-          mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
-          mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+          IF m_flow_open IS INITIAL.
+            mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
+            mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+          ENDIF.
           CLEAR m_search_open.
         ENDIF.
         RETURN.
@@ -2357,6 +4336,2102 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   ENDMETHOD.
 
+ENDCLASS.
+
+CLASS zcl_smd_value_origin IMPLEMENTATION.
+  METHOD constructor.
+    mo_model = io_model.
+    mo_debugger = io_debugger.
+    mo_stmt = NEW #( io_model = io_model ).
+    mo_fold = NEW #( me ).
+  ENDMETHOD.
+  METHOD folded_rule.
+    "A conditional/iterated result has no single unconditional polynomial.
+    CHECK NOT line_exists( mt_point[ kind = c_kind_cond ] )
+      AND NOT line_exists( mt_point[ kind = c_kind_loop ] ).
+    rv_html = mo_fold->product_form( ).
+  ENDMETHOD.
+  METHOD folded_line.
+    CHECK NOT line_exists( mt_point[ kind = c_kind_cond ] )
+      AND NOT line_exists( mt_point[ kind = c_kind_loop ] ).
+    rv_html = mo_fold->inline_text( zif_smd_formula_src~root( ) ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~root.
+    READ TABLE mt_point INTO DATA(ls_root) WITH KEY parent = 0.
+    IF sy-subrc = 0.
+      rv_id = ls_root-id.
+    ENDIF.
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~node.
+
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    CHECK sy-subrc = 0.
+
+    "a value is written by its candidate, and the statement's own text and
+    "pieces live on that candidate
+    DATA(lv_at) = COND i( WHEN ls_point-kind = c_kind_value
+                          THEN zif_smd_formula_src~made( i_id ) ELSE i_id ).
+    DATA(ls_at) = ls_point.
+    IF lv_at > 0 AND lv_at <> i_id.
+      READ TABLE mt_point INTO ls_at WITH KEY id = lv_at.
+    ENDIF.
+
+    rs_node = VALUE #( id     = i_id
+                       var    = ls_point-var
+                       value  = ls_point-value
+                       text   = ls_at-text
+                       pieces = fold_conv( ls_at-pieces )
+                       "a value the walk did not open is as far as it goes
+                       outside = xsdbool( ls_at-kind = c_kind_select
+                                       OR ls_at-kind = c_kind_data
+                                       OR ls_at-kind = c_kind_open
+                                       OR ls_at-kind = c_kind_input
+                                       OR ls_at-pieces IS INITIAL ) ).
+
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~made.
+
+    "the one candidate that wrote it. With several branches the value has
+    "no single statement behind it, and there is nothing to fold.
+    DATA(lv_seen) = 0.
+    LOOP AT mt_point INTO DATA(ls_cand) WHERE parent = i_id
+      AND kind <> c_kind_cond AND kind <> c_kind_loop.
+      IF lv_seen > 0.
+        CLEAR rv_id.
+        RETURN.
+      ENDIF.
+      lv_seen = ls_cand-id.
+      rv_id   = ls_cand-id.
+    ENDLOOP.
+
+    IF rv_id = 0.
+      rv_id = i_id.
+    ELSE.
+      READ TABLE mt_point INTO DATA(ls_next) WITH KEY id = rv_id.
+      IF ls_next-kind = c_kind_call OR ls_next-kind = c_kind_param
+        OR ls_next-kind = c_kind_value.
+        rv_id = zif_smd_formula_src~made( rv_id ).
+      ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~read_in.
+
+    LOOP AT mt_point INTO DATA(ls_read)
+      WHERE parent = i_id AND kind = c_kind_value.
+      CHECK to_upper( ls_read-var ) = to_upper( i_chain ).
+      rv_id = ls_read-id.
+      RETURN.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~key_of.
+
+    "two readings of the same name written by the same statement are the
+    "same value
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    CHECK sy-subrc = 0.
+    DATA(ls_at) = ls_point.
+    DATA(lv_at) = zif_smd_formula_src~made( i_id ).
+    IF lv_at > 0 AND lv_at <> i_id.
+      READ TABLE mt_point INTO ls_at WITH KEY id = lv_at.
+    ENDIF.
+    rv_key = |{ to_upper( ls_point-var ) }@{ ls_at-include }:{ ls_at-line }|.
+
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~is_compound.
+    "more than one piece means an operator stands between them
+    DATA(ls_node) = zif_smd_formula_src~node( i_id ).
+    rv_yes = xsdbool( lines( ls_node-pieces ) > 1 ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~named.
+
+    rv_html = escape( val    = to_lower( i_name )
+                      format = cl_abap_format=>e_html_text ).
+    IF i_value IS NOT INITIAL.
+      rv_html = |{ rv_html } ({ escape( val    = i_value
+                                        format = cl_abap_format=>e_html_text ) })|.
+    ENDIF.
+    rv_html = link_to( i_id = i_id i_html = rv_html ).
+
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~mark.
+    "the static walk marks nothing: it has no recorded values to doubt
+    RETURN.
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~equals.
+    rv_html = `=`.
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~source_text.
+    rv_html = escape( val = i_text format = cl_abap_format=>e_html_text ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~collect.
+    "the names the folded line leaves standing. The static pane has no
+    "block that lists them yet, so they are only kept.
+    APPEND VALUE #( name = i_name id = i_id ) TO mt_fold_name.
+  ENDMETHOD.
+  METHOD points.
+
+    "The same value reached from several branches is traced afresh under
+    "each of them: the guard in TRACE only stops a cycle along one path.
+    "A repeated subtree carries nothing the first one does not, so the
+    "second and later ones are shown as their head alone. MT_POINT itself
+    "is left whole - FORMULA_OF reads it to substitute each derivation.
+    DATA(lt_point_sign) = signs( ).
+    DATA lt_sign TYPE string_table.
+    LOOP AT mt_point INTO DATA(ls_root) WHERE parent = 0.
+      emit_points( EXPORTING i_id     = ls_root-id
+                             it_sign  = lt_point_sign
+                   CHANGING  ct_sign  = lt_sign
+                             ct_point = rt_point ).
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD signs.
+
+    DATA(lv_i) = lines( mt_point ).
+    WHILE lv_i >= 1.
+      READ TABLE mt_point INTO DATA(ls_point) INDEX lv_i.
+      DATA(lv_sign) =
+             |{ ls_point-kind }~@~{ ls_point-var }~@~{ ls_point-part }|
+          && |~@~{ ls_point-value }~@~{ ls_point-text }~@~{ ls_point-note }|
+          && |~@~{ ls_point-uname }~@~{ ls_point-line }~@~{ ls_point-step }|.
+      LOOP AT mt_point INTO DATA(ls_child) WHERE parent = ls_point-id.
+        READ TABLE rt_sign INTO DATA(ls_kid) WITH TABLE KEY id = ls_child-id.
+        IF sy-subrc = 0.
+          lv_sign = |{ lv_sign }~#~{ ls_kid-sign }|.
+        ENDIF.
+      ENDLOOP.
+      INSERT VALUE ts_sign( id = ls_point-id sign = lv_sign ) INTO TABLE rt_sign.
+      SUBTRACT 1 FROM lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD emit_points.
+
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    READ TABLE mt_point TRANSPORTING NO FIELDS WITH KEY parent = i_id.
+    DATA(lv_has_kids) = xsdbool( sy-subrc = 0 ).
+
+    IF lv_has_kids = abap_true.
+      READ TABLE it_sign INTO DATA(ls_sign) WITH TABLE KEY id = i_id.
+      DATA(lv_sign) = ls_sign-sign.
+      READ TABLE ct_sign TRANSPORTING NO FIELDS WITH KEY table_line = lv_sign.
+      IF sy-subrc = 0.
+        ls_point-note = COND string(
+          WHEN ls_point-note IS INITIAL
+          THEN `derived above, not written out again`
+          ELSE |{ ls_point-note }, derived above, not written out again| ).
+        APPEND ls_point TO ct_point.
+        RETURN.
+      ENDIF.
+      APPEND lv_sign TO ct_sign.
+    ENDIF.
+
+    APPEND ls_point TO ct_point.
+
+    LOOP AT mt_point INTO DATA(ls_child) WHERE parent = i_id.
+      emit_points( EXPORTING i_id     = ls_child-id
+                             it_sign  = it_sign
+                   CHANGING  ct_sign  = ct_sign
+                             ct_point = ct_point ).
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD slice.
+    rt_place = mt_place.
+  ENDMETHOD.
+  METHOD sources.
+    rt_source = mt_source.
+  ENDMETHOD.
+  METHOD in_slice.
+    READ TABLE mt_place TRANSPORTING NO FIELDS
+      WITH KEY include = i_include line = i_line.
+    rv_hit = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+  METHOD covers.
+    rv_yes = xsdbool( i_name = i_base OR i_name CP |{ i_base }-*| ).
+  ENDMETHOD.
+  METHOD names_of.
+
+    DATA(lv_name) = to_upper( condense( i_var ) ).
+    CHECK lv_name IS NOT INITIAL.
+    APPEND lv_name TO rt_name.
+    IF lv_name CS '-'.
+      SPLIT lv_name AT '-' INTO TABLE DATA(lt_part).
+      IF lines( lt_part ) >= 1 AND lt_part[ 1 ] IS NOT INITIAL.
+        READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lt_part[ 1 ].
+        IF sy-subrc <> 0.
+          APPEND lt_part[ 1 ] TO rt_name.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD add_point.
+
+    ADD 1 TO mv_id.
+    APPEND VALUE ts_point( id      = mv_id
+                           parent  = i_parent
+                           level   = i_level
+                           kind    = i_kind
+                           var     = i_var
+                           include = is_unit-include
+                           line    = i_line
+                           utype   = is_unit-utype
+                           uname   = is_unit-uname
+                           owner   = is_unit-owner
+                           text    = no_conv( i_text )
+                           expr    = no_conv( i_expr )
+                           cond    = i_cond
+                           part    = i_part
+                           value   = i_value
+                           plain   = i_plain
+                           step    = i_step
+                           note    = i_note
+                           pieces  = COND #( WHEN i_line > 0
+                                             THEN mo_stmt->at(
+                                                    i_include = is_unit-include
+                                                    i_line    = i_line )-pieces )
+                           ) TO mt_point.
+    rv_id = mv_id.
+
+    IF i_line > 0.
+      READ TABLE mt_place TRANSPORTING NO FIELDS
+        WITH KEY include = is_unit-include line = i_line.
+      IF sy-subrc <> 0.
+        APPEND VALUE ts_place( include = is_unit-include line = i_line ) TO mt_place.
+      ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD tok.
+    READ TABLE it_tok INTO DATA(ls_tok) INDEX i_index.
+    IF sy-subrc = 0.
+      rv_str = ls_tok-str.
+    ENDIF.
+  ENDMETHOD.
+  METHOD find_tok.
+
+    DATA(lv_i) = i_from.
+    WHILE lv_i <= lines( it_tok ).
+      IF tok( it_tok = it_tok i_index = lv_i ) = i_kw.
+        rv_index = lv_i.
+        RETURN.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD is_name.
+
+    "only an identifier can be one, and never a literal, an operator or a
+    "functional call's own name - the call is followed separately
+    CHECK is_tok-type = 'I'.
+    DATA(lv_str) = is_tok-str.
+    CHECK lv_str IS NOT INITIAL.
+    CHECK lv_str NS '('.
+    CHECK lv_str NS ')'.
+    CHECK NOT lv_str CO '0123456789.,+-*/ '.
+    CHECK lv_str(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_</@'.
+
+    "the words of the language itself, met in the same expressions
+    DATA(lv_kw) =
+      ' IF ELSEIF ELSE ENDIF CASE WHEN OTHERS ENDCASE LOOP ENDLOOP DO WHILE ENDDO ENDWHILE' &&
+      ' AT ENDAT CHECK EXIT CONTINUE RETURN MOVE TO INTO FROM WHERE AND OR NOT IS INITIAL' &&
+      ' BOUND ASSIGNED REQUESTED SUPPLIED EQ NE LT GT LE GE CP NP CS NS CA NA CO CN BETWEEN' &&
+      ' IN DATA FIELD-SYMBOL FIELD-SYMBOLS TYPE TYPES REF LIKE VALUE DEFAULT OPTIONAL' &&
+      ' COND SWITCH NEW CORRESPONDING CONV EXACT REDUCE FILTER LINES FOR THEN LET BASE' &&
+      ' OF LINE TABLE SELECT SINGLE DISTINCT UP ROWS ORDER BY GROUP HAVING JOIN INNER' &&
+      ' LEFT RIGHT OUTER ON AS APPEND INSERT MODIFY DELETE UPDATE CLEAR FREE READ WITH' &&
+      ' KEY BINARY SEARCH TRANSPORTING NO FIELDS CALL METHOD FUNCTION PERFORM USING' &&
+      ' CHANGING EXPORTING IMPORTING RECEIVING EXCEPTIONS RAISING ENDMETHOD METHOD FORM' &&
+      ' ENDFORM CONCATENATE SPLIT CONDENSE TRANSLATE WRITE MESSAGE RAISE TRY CATCH' &&
+      ' ENDTRY CLEANUP PARAMETERS SELECT-OPTIONS CONSTANTS STATICS BEGIN END ASSIGN' &&
+      ' CREATE OBJECT SEPARATED ESCAPING ASCENDING DESCENDING ABAP_TRUE ABAP_FALSE' &&
+      ' ABAP_ON ABAP_OFF SPACE NULL '.
+    CHECK lv_kw NS | { lv_str } |.
+
+    rv_yes = abap_true.
+
+  ENDMETHOD.
+  METHOD refs_in.
+
+    DATA(lv_to) = i_to.
+    IF lv_to <= 0 OR lv_to > lines( it_tok ).
+      lv_to = lines( it_tok ).
+    ENDIF.
+
+    DATA(lv_i) = i_from.
+    WHILE lv_i <= lv_to.
+      READ TABLE it_tok INTO DATA(ls_tok) INDEX lv_i.
+      IF sy-subrc = 0 AND is_name( ls_tok ) = abap_true.
+        DATA(lv_name) = ls_tok-str.
+        IF lv_name(1) = '@'.
+          lv_name = substring( val = lv_name off = 1 ).
+        ENDIF.
+        READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+        IF sy-subrc <> 0.
+          APPEND lv_name TO rt_name.
+        ENDIF.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD text_of.
+
+    DATA(lv_to) = i_to.
+    IF lv_to <= 0 OR lv_to > lines( it_tok ).
+      lv_to = lines( it_tok ).
+    ENDIF.
+
+    DATA(lv_i) = i_from.
+    WHILE lv_i <= lv_to.
+      READ TABLE it_tok INTO DATA(ls_tok) INDEX lv_i.
+      IF sy-subrc = 0.
+        IF rv_text IS INITIAL.
+          rv_text = ls_tok-str.
+        ELSE.
+          rv_text = |{ rv_text } { ls_tok-str }|.
+        ENDIF.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD stmts.
+
+    READ TABLE mt_stmt INTO DATA(ls_cache) WITH KEY include = i_include.
+    IF sy-subrc = 0.
+      rt_stmt = ls_cache-stmts.
+      RETURN.
+    ENDIF.
+
+    DATA(ls_src) = mo_model->source( i_include ).
+    IF ls_src-scan IS BOUND.
+
+      DATA(lv_idx) = 0.
+      LOOP AT ls_src-scan->statements INTO DATA(ls_scan).
+        CHECK ls_scan-type <> 'P' AND ls_scan-type <> 'S'.
+        CHECK ls_scan-from > 0 AND ls_scan-to >= ls_scan-from.
+
+        DATA ls_stmt TYPE ts_stmt.
+        CLEAR ls_stmt.
+        DATA(lv_i) = ls_scan-from.
+        WHILE lv_i <= ls_scan-to.
+          READ TABLE ls_src-scan->tokens INTO DATA(ls_tk) INDEX lv_i.
+          IF sy-subrc = 0 AND ls_tk-type <> 'C'.
+            APPEND VALUE ts_tok(
+              str  = COND string( WHEN ls_tk-type = 'I'
+                                  THEN to_upper( ls_tk-str )
+                                  ELSE ls_tk-str )
+              line = ls_tk-row
+              type = ls_tk-type ) TO ls_stmt-toks.
+          ENDIF.
+          ADD 1 TO lv_i.
+        ENDWHILE.
+        CHECK ls_stmt-toks IS NOT INITIAL.
+
+        ADD 1 TO lv_idx.
+        ls_stmt-idx  = lv_idx.
+        ls_stmt-line = ls_stmt-toks[ 1 ]-line.
+        ls_stmt-last = ls_stmt-toks[ lines( ls_stmt-toks ) ]-line.
+        ls_stmt-kw   = ls_stmt-toks[ 1 ]-str.
+        ls_stmt-text = |{ text_of( ls_stmt-toks ) }.|.
+        APPEND ls_stmt TO rt_stmt.
+      ENDLOOP.
+    ENDIF.
+
+    APPEND VALUE ts_stmt_cache( include = i_include stmts = rt_stmt ) TO mt_stmt.
+
+  ENDMETHOD.
+  METHOD assign_of.
+
+    CLEAR: ev_name, et_expr, ev_compound.
+
+    DATA(lt_tok) = is_stmt-toks.
+    DATA(lv_n) = lines( lt_tok ).
+    CHECK lv_n >= 3.
+
+    DATA(lv_from) = 0.
+    DATA(lv_to) = 0.
+
+    IF is_stmt-kw = 'MOVE'.
+      "MOVE a TO b - the written name comes last
+      DATA(lv_at) = find_tok( it_tok = lt_tok i_kw = 'TO' ).
+      CHECK lv_at > 2 AND lv_at < lv_n.
+      ev_name = tok( it_tok = lt_tok i_index = lv_at + 1 ).
+      lv_from = 2.
+      lv_to   = lv_at - 1.
+    ELSE.
+      DATA(lv_op) = tok( it_tok = lt_tok i_index = 2 ).
+      CHECK lv_op = '=' OR lv_op = '+=' OR lv_op = '-=' OR lv_op = '*='
+         OR lv_op = '/=' OR lv_op = '&&='.
+      ev_name = tok( it_tok = lt_tok i_index = 1 ).
+      IF lv_op <> '='.
+        ev_compound = abap_true.
+      ENDIF.
+      lv_from = 3.
+      lv_to   = lv_n.
+    ENDIF.
+
+    "an inline declaration writes the name inside the parentheses
+    IF ev_name CS '('.
+      SPLIT ev_name AT '(' INTO DATA(lv_head) DATA(lv_inner).
+      REPLACE ALL OCCURRENCES OF ')' IN lv_inner WITH ``.
+      IF lv_head = 'DATA' OR lv_head = 'FINAL' OR lv_head = 'FIELD-SYMBOL'.
+        ev_name = lv_inner.
+      ELSE.
+        "a functional call, not an assignment target
+        CLEAR ev_name.
+      ENDIF.
+    ENDIF.
+    CHECK ev_name IS NOT INITIAL.
+
+    "the trailing period is not part of the expression
+    IF lv_to >= lv_from
+      AND tok( it_tok = lt_tok i_index = lv_to ) = '.'.
+      SUBTRACT 1 FROM lv_to.
+    ENDIF.
+    CHECK lv_to >= lv_from.
+
+    DATA(lv_i) = lv_from.
+    WHILE lv_i <= lv_to.
+      READ TABLE lt_tok INTO DATA(ls_tok) INDEX lv_i.
+      IF sy-subrc = 0.
+        APPEND ls_tok TO et_expr.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    "X = X + 1 keeps the value it had
+    DATA(lt_read) = refs_in( et_expr ).
+    READ TABLE lt_read TRANSPORTING NO FIELDS WITH KEY table_line = ev_name.
+    IF sy-subrc = 0.
+      ev_compound = abap_true.
+    ENDIF.
+
+    rv_yes = abap_true.
+
+  ENDMETHOD.
+  METHOD conds_at.
+
+    TYPES: BEGIN OF lty_open,
+             kw     TYPE string,
+             text   TYPE string,
+             branch TYPE string,
+             toks   TYPE tt_tok,
+             btoks  TYPE tt_tok,
+             line   TYPE i,
+             loop   TYPE abap_bool,
+           END OF lty_open.
+    DATA lt_open TYPE STANDARD TABLE OF lty_open WITH EMPTY KEY.
+
+    LOOP AT it_stmt INTO DATA(ls_stmt)
+      WHERE idx < i_index
+        AND line >= is_unit-line
+        AND line <= is_unit-last.
+
+      CASE ls_stmt-kw.
+        WHEN 'IF' OR 'CASE' OR 'LOOP' OR 'DO' OR 'WHILE' OR 'TRY' OR 'AT'.
+          APPEND VALUE lty_open(
+            kw   = ls_stmt-kw
+            text = ls_stmt-text
+            toks = ls_stmt-toks
+            line = ls_stmt-line
+            loop = xsdbool( ls_stmt-kw = 'LOOP' OR ls_stmt-kw = 'DO'
+                         OR ls_stmt-kw = 'WHILE' ) ) TO lt_open.
+
+        WHEN 'ELSEIF' OR 'ELSE' OR 'WHEN' OR 'CATCH'.
+          IF lines( lt_open ) > 0.
+            READ TABLE lt_open ASSIGNING FIELD-SYMBOL(<ls_open>)
+              INDEX lines( lt_open ).
+            <ls_open>-branch = ls_stmt-text.
+            <ls_open>-btoks  = ls_stmt-toks.
+          ENDIF.
+
+        WHEN 'ENDIF' OR 'ENDCASE' OR 'ENDLOOP' OR 'ENDDO' OR 'ENDWHILE'
+          OR 'ENDTRY' OR 'ENDAT'.
+          IF lines( lt_open ) > 0.
+            DELETE lt_open INDEX lines( lt_open ).
+          ENDIF.
+      ENDCASE.
+
+    ENDLOOP.
+
+    LOOP AT lt_open INTO DATA(ls_open).
+      "TRY carries no condition of its own - only its CATCH arms do
+      CHECK ls_open-kw <> 'TRY' OR ls_open-branch IS NOT INITIAL.
+      APPEND VALUE ts_cond(
+        text   = ls_open-text
+        branch = ls_open-branch
+        toks   = COND tt_tok( WHEN ls_open-btoks IS NOT INITIAL
+                              THEN ls_open-btoks ELSE ls_open-toks )
+        line   = ls_open-line
+        loop   = ls_open-loop ) TO rt_cond.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD add_conds.
+
+    LOOP AT it_cond INTO DATA(ls_cond).
+
+      DATA(lv_text) = ls_cond-text.
+      IF ls_cond-branch IS NOT INITIAL.
+        lv_text = |{ lv_text } / { ls_cond-branch }|.
+      ENDIF.
+
+      DATA(lv_node) = add_point(
+        i_parent = i_parent
+        i_level  = i_level
+        i_kind   = COND string( WHEN ls_cond-loop = abap_true
+                                THEN c_kind_loop ELSE c_kind_cond )
+        i_var    = ``
+        is_unit  = is_unit
+        i_line   = ls_cond-line
+        i_text   = lv_text
+        i_cond   = lv_text
+        i_note   = COND string( WHEN ls_cond-loop = abap_true
+                     THEN `possible iteration - order and count are not evaluated` ) ).
+
+      "what the condition itself reads
+      DATA(lt_read) = refs_in( it_tok = ls_cond-toks i_from = 2 ).
+      LOOP AT lt_read INTO DATA(lv_read).
+        trace( i_var    = lv_read
+               is_unit  = is_unit
+               i_upto   = ls_cond-line - 1
+               i_parent = lv_node
+               i_level  = i_level + 1
+               i_left   = i_left
+               it_path  = it_path ).
+      ENDLOOP.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD add_select.
+
+    DATA(lt_tok) = is_stmt-toks.
+
+    "the tables it reads
+    DATA lt_table TYPE string_table.
+    DATA(lv_i) = 1.
+    WHILE lv_i < lines( lt_tok ).
+      DATA(lv_kw) = tok( it_tok = lt_tok i_index = lv_i ).
+      IF lv_kw = 'FROM' OR lv_kw = 'JOIN'.
+        DATA(lv_tab) = tok( it_tok = lt_tok i_index = lv_i + 1 ).
+        IF lv_tab IS NOT INITIAL.
+          READ TABLE lt_table TRANSPORTING NO FIELDS WITH KEY table_line = lv_tab.
+          IF sy-subrc <> 0.
+            APPEND lv_tab TO lt_table.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    DATA(lv_tables) = concat_lines_of( table = lt_table sep = `, ` ).
+
+    DATA(lv_rows) = add_point(
+      i_parent = i_parent
+      i_level  = i_level
+      i_kind   = c_kind_data
+      i_var    = i_var
+      is_unit  = is_unit
+      i_line   = is_stmt-line
+      i_text   = |Database rows: { lv_tables }|
+      i_note   = `contents and sy-subrc need a run to be known` ).
+
+    DATA(lv_short) = short_select( it_tok = lt_tok i_var = i_var ).
+    DATA(ls_src) = VALUE ts_source(
+      var   = i_var
+      text  = COND string( WHEN lv_short IS NOT INITIAL
+                           THEN lv_short ELSE is_stmt-text )
+      id    = lv_rows
+      owner = COND string( WHEN is_unit-owner IS NOT INITIAL
+                           THEN is_unit-owner
+                           ELSE CONV string( is_unit-include ) ) ).
+    "the same read reached from several branches is the same source: it is
+    "listed once
+    READ TABLE mt_source TRANSPORTING NO FIELDS
+      WITH KEY var = ls_src-var text = ls_src-text owner = ls_src-owner.
+    IF sy-subrc <> 0.
+      APPEND ls_src TO mt_source.
+    ENDIF.
+    "the host variables it is given - everything the WHERE rests on
+    DATA(lv_into) = find_tok( it_tok = lt_tok i_kw = 'INTO' ).
+    LOOP AT lt_tok INTO DATA(ls_tok).
+      DATA(lv_at) = sy-tabix.
+      "only an escaped host variable is certainly a value of the program -
+      "a bare name after WHERE is a column of the table
+      DATA(lv_read) = ls_tok-str.
+      IF lv_read = '@'.
+        lv_read = tok( it_tok = lt_tok i_index = lv_at + 1 ).
+      ELSEIF lv_read CS '@'.
+        REPLACE ALL OCCURRENCES OF '@' IN lv_read WITH ``.
+      ELSE.
+        CONTINUE.
+      ENDIF.
+      "the target of the INTO is the value itself, not an input
+      CHECK lv_into = 0 OR lv_at < lv_into OR lv_at > lv_into + 2.
+      CHECK lv_read IS NOT INITIAL.
+      CHECK lv_read(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_<'.
+      CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
+      trace( i_var    = lv_read
+             is_unit  = is_unit
+             i_upto   = is_stmt-line - 1
+             i_parent = i_parent
+             i_level  = i_level
+             i_left   = i_left
+             it_path  = it_path ).
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD result_method.
+
+    DATA(lv_depth) = 0.
+    LOOP AT it_expr INTO DATA(ls_tok).
+      DATA(lv_head_depth) = lv_depth.
+      IF ls_tok-str CS '->'.
+        SPLIT ls_tok-str AT '->' INTO DATA(lv_prefix) DATA(lv_suffix).
+        lv_head_depth = lv_depth - count( val = lv_prefix sub = ')' ).
+      ENDIF.
+      IF lv_head_depth = 0.
+        IF ls_tok-str = '+' OR ls_tok-str = '-' OR ls_tok-str = '*'
+          OR ls_tok-str = '/' OR ls_tok-str = '&&'.
+          CLEAR rv_method.
+          RETURN.
+        ENDIF.
+        IF ls_tok-str CS '(' AND ( ls_tok-str CS '->' OR ls_tok-str CS '=>' ).
+          DATA(lv_name) = ls_tok-str.
+          REPLACE ALL OCCURRENCES OF '=>' IN lv_name WITH '->'.
+          SPLIT lv_name AT '->' INTO DATA(lv_receiver) lv_name.
+          SPLIT lv_name AT '(' INTO rv_method DATA(lv_rest).
+        ENDIF.
+      ENDIF.
+      IF ls_tok-type <> 'S'.
+        lv_depth = lv_depth + count( val = ls_tok-str sub = '(' )
+                            - count( val = ls_tok-str sub = ')' ).
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD add_call.
+
+    DATA(lt_call) = mo_model->calls_of( is_unit ).
+    DATA(ls_parsed) = mo_stmt->at( i_include = is_unit-include i_line = is_stmt-line ).
+    assign_of( EXPORTING is_stmt = is_stmt
+               IMPORTING ev_name = DATA(lv_written) et_expr = DATA(lt_expr) ).
+    DATA(lv_result) = result_method( lt_expr ).
+
+    "An unresolved interface denotes alternatives, never an arbitrary first
+    "implementation. The loop order/count remains a condition in the tree.
+    DATA lt_calls TYPE zcl_smd_flow_model=>tt_call.
+    LOOP AT lt_call INTO DATA(ls_possible) WHERE line >= is_stmt-line AND line <= is_stmt-last.
+      IF ls_possible-target-include IS INITIAL AND ls_possible-utype = 'METHOD'.
+        DATA(lv_before) = lines( lt_calls ).
+        DATA(lt_impl) = mo_model->implementors( ls_possible-owner ).
+        LOOP AT lt_impl INTO DATA(lv_impl).
+          DATA(lv_method) = |{ ls_possible-owner }~{ ls_possible-uname }|.
+          DATA(lv_include) = mo_model->method_include( i_class = lv_impl i_method = lv_method ).
+          CHECK lv_include IS NOT INITIAL.
+          DATA(lt_units) = mo_model->units( lv_include ).
+          READ TABLE lt_units INTO DATA(ls_target) WITH KEY utype = 'METHOD'.
+          CHECK sy-subrc = 0.
+          DATA(ls_variant) = ls_possible.
+          ls_target-owner = lv_impl.
+          ls_variant-target = ls_target.
+          APPEND ls_variant TO lt_calls.
+        ENDLOOP.
+        IF lines( lt_calls ) > lv_before.
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+      APPEND ls_possible TO lt_calls.
+    ENDLOOP.
+
+    LOOP AT lt_calls INTO DATA(ls_call).
+
+      "For an assignment only the outer result is the value being traced;
+      "constructors and calls used as arguments must not become outputs.
+      IF lv_written IS NOT INITIAL.
+        CHECK covers( i_base = lv_written i_name = i_var ) = abap_true.
+        CHECK lv_result IS NOT INITIAL AND ls_call-uname = lv_result.
+      ENDIF.
+
+      DATA(lv_label) = COND string(
+        WHEN ls_call-owner IS NOT INITIAL
+        THEN |{ ls_call-owner }=>{ ls_call-uname }|
+        ELSE ls_call-uname ).
+
+      DATA(lv_node) = add_point( i_parent = i_parent
+                                 i_level  = i_level
+                                 i_kind   = c_kind_call
+                                 i_var    = i_var
+                                 is_unit  = is_unit
+                                 i_line   = is_stmt-line
+                                 i_text   = lv_label ).
+
+      IF ls_call-target-include IS INITIAL.
+        add_point( i_parent = lv_node
+                   i_level  = i_level + 1
+                   i_kind   = c_kind_open
+                   i_var    = i_var
+                   is_unit  = is_unit
+                   i_line   = 0
+                   i_text   = lv_label
+                   i_note   = `the callee is not in this program - the walk stops here` ).
+        CONTINUE.
+      ENDIF.
+
+      IF i_left <= 0.
+        add_point( i_parent = lv_node i_level = i_level + 1
+                   i_kind = c_kind_open i_var = i_var is_unit = is_unit
+                   i_line = 0 i_text = i_var i_note = `call depth reached` ).
+        CONTINUE.
+      ENDIF.
+
+      IF ls_call-owner <> ls_call-target-owner AND lines( lt_calls ) > 1.
+        add_point( i_parent = lv_node i_level = i_level + 1
+                   i_kind = c_kind_cond i_var = `` is_unit = is_unit
+                   i_line = 0 i_text = |implementation { ls_call-target-owner }|
+                   i_cond = |IF implementation = { ls_call-target-owner }| ).
+      ENDIF.
+
+      DATA(ls_frame) = VALUE ts_frame( callee = ls_call-target caller = is_unit
+                                       line = is_stmt-line budget = i_left
+                                       binds = ls_parsed-binds ).
+      APPEND ls_frame TO mt_frame.
+      DATA(lt_params) = mo_model->parameters_of( ls_call-target ).
+      DATA(lv_outputs) = 0.
+      LOOP AT lt_params INTO DATA(ls_param).
+        DATA(lv_formal) = ``.
+        IF lv_written IS NOT INITIAL.
+          CHECK ls_param-kind = cl_abap_objectdescr=>returning.
+          lv_formal = ls_param-name && substring( val = i_var off = strlen( lv_written ) ).
+        ELSE.
+          CHECK ls_param-kind = cl_abap_objectdescr=>exporting
+             OR ls_param-kind = cl_abap_objectdescr=>changing
+             OR ls_param-kind = cl_abap_objectdescr=>returning.
+          LOOP AT ls_parsed-binds INTO DATA(ls_bind) WHERE formal = ls_param-name.
+            CHECK ls_bind-mode = 'IMPORTING' OR ls_bind-mode = 'CHANGING'
+               OR ls_bind-mode = 'RECEIVING'.
+            CHECK covers( i_base = ls_bind-actual i_name = i_var ) = abap_true.
+            lv_formal = ls_param-name && substring( val = i_var off = strlen( ls_bind-actual ) ).
+            EXIT.
+          ENDLOOP.
+        ENDIF.
+        CHECK lv_formal IS NOT INITIAL.
+        ADD 1 TO lv_outputs.
+        trace( i_var    = lv_formal
+               is_unit  = ls_call-target
+               i_upto   = ls_call-target-last
+               i_parent = lv_node
+               i_level  = i_level + 1
+               i_left   = i_left - 1
+               it_path  = it_path ).
+      ENDLOOP.
+      DELETE mt_frame INDEX lines( mt_frame ).
+      IF lv_outputs = 0.
+        add_point( i_parent = lv_node i_level = i_level + 1
+                   i_kind = c_kind_open i_var = i_var is_unit = is_unit
+                   i_line = 0 i_text = i_var
+                   i_note = `no matching output parameter could be resolved` ).
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD trace.
+
+    DATA(lv_guard) = |{ is_unit-include }/{ is_unit-uname }/{ i_var }/{ i_upto }|.
+    READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
+    IF sy-subrc = 0.
+      RETURN.
+    ENDIF.
+    DATA(lt_path) = it_path.
+    APPEND lv_guard TO lt_path.
+
+    DATA(lt_name) = names_of( i_var ).
+    IF lt_name IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_stmt) = stmts( is_unit-include ).
+    DATA(lt_calls) = mo_model->calls_of( is_unit ).
+
+    DATA(lv_to) = i_upto.
+    IF lv_to > is_unit-last.
+      lv_to = is_unit-last.
+    ENDIF.
+
+    "the value itself; every way it could have been produced hangs under it
+    DATA(lv_root) = add_point( i_parent = i_parent
+                               i_level  = i_level
+                               i_kind   = c_kind_value
+                               i_var    = i_var
+                               is_unit  = is_unit
+                               i_line   = 0
+                               i_text   = i_var ).
+
+    IF lt_stmt IS INITIAL.
+      add_point( i_parent = lv_root
+                 i_level  = i_level + 1
+                 i_kind   = c_kind_open
+                 i_var    = i_var
+                 is_unit  = is_unit
+                 i_line   = 0
+                 i_text   = i_var
+                 i_note   = |the source of { is_unit-include } could not be scanned| ).
+      RETURN.
+    ENDIF.
+
+    TYPES: BEGIN OF lty_cand,
+             stmt     TYPE ts_stmt,
+             kind     TYPE string,
+             part     TYPE string,
+             expr     TYPE tt_tok,
+             compound TYPE abap_bool,
+             clear    TYPE abap_bool,
+             conds    TYPE tt_cond,
+           END OF lty_cand.
+    DATA lt_cand TYPE STANDARD TABLE OF lty_cand WITH EMPTY KEY.
+
+    LOOP AT lt_stmt INTO DATA(ls_stmt)
+      WHERE line >= is_unit-line AND line <= lv_to.
+
+      DATA ls_cand TYPE lty_cand.
+      CLEAR ls_cand.
+      ls_cand-stmt = ls_stmt.
+      DATA(lv_hit) = abap_false.
+      DATA(lv_part_only) = abap_false.
+
+      "an assignment, whole or to one of its components
+      assign_of( EXPORTING is_stmt     = ls_stmt
+                 IMPORTING ev_name     = DATA(lv_written)
+                           et_expr     = DATA(lt_expr)
+                           ev_compound = DATA(lv_compound)
+                 RECEIVING rv_yes      = DATA(lv_written_here) ).
+      IF lv_written_here = abap_true.
+        IF covers( i_base = lv_written i_name = i_var ) = abap_true.
+          ls_cand-kind     = c_kind_calc.
+          ls_cand-expr     = lt_expr.
+          ls_cand-compound = lv_compound.
+          lv_hit = abap_true.
+          "A whole-structure copy preserves the requested component.
+          IF lv_written <> i_var AND lines( lt_expr ) = 1
+            AND is_name( lt_expr[ 1 ] ) = abap_true.
+            ls_cand-expr[ 1 ]-str = lt_expr[ 1 ]-str
+              && substring( val = i_var off = strlen( lv_written ) ).
+          ENDIF.
+          DATA(lv_result_method) = result_method( lt_expr ).
+          IF lv_result_method IS NOT INITIAL.
+            LOOP AT lt_calls TRANSPORTING NO FIELDS
+              WHERE line >= ls_stmt-line AND line <= ls_stmt-last
+                AND uname = lv_result_method.
+              ls_cand-kind = c_kind_call.
+              EXIT.
+            ENDLOOP.
+          ENDIF.
+        ELSEIF lv_written CP |{ i_var }-*|.
+          "a write to one component leaves the rest as it was: it is kept
+          "beside the definitions before it, not in their place
+          ls_cand-kind      = c_kind_calc.
+          ls_cand-expr      = lt_expr.
+          ls_cand-compound  = lv_compound.
+          ls_cand-part      = substring( val = lv_written off = strlen( i_var ) ).
+          lv_hit      = abap_true.
+          lv_part_only = abap_true.
+        ENDIF.
+      ENDIF.
+
+      "CLEAR / FREE put the initial value there
+      IF lv_hit = abap_false AND ( ls_stmt-kw = 'CLEAR' OR ls_stmt-kw = 'FREE' ).
+        IF covers( i_base = tok( it_tok = ls_stmt-toks i_index = 2 )
+                   i_name = i_var ) = abap_true.
+          ls_cand-kind  = c_kind_calc.
+          ls_cand-clear = abap_true.
+          lv_hit = abap_true.
+        ENDIF.
+      ENDIF.
+
+      "a SELECT that reads into it
+      IF lv_hit = abap_false AND ls_stmt-kw = 'SELECT'.
+        DATA(lv_into) = find_tok( it_tok = ls_stmt-toks i_kw = 'INTO' ).
+        IF lv_into > 0.
+          DATA(lv_at) = lv_into + 1.
+          WHILE tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'TABLE'
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'CORRESPONDING'
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'FIELDS'
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'OF'.
+            ADD 1 TO lv_at.
+          ENDWHILE.
+          DATA(lv_target) = tok( it_tok = ls_stmt-toks i_index = lv_at ).
+          REPLACE ALL OCCURRENCES OF '@' IN lv_target WITH ``.
+          IF lv_target CS '('.
+            SPLIT lv_target AT '(' INTO DATA(lv_head) DATA(lv_inner).
+            REPLACE ALL OCCURRENCES OF ')' IN lv_inner WITH ``.
+            IF lv_head = 'DATA' OR lv_head = 'FINAL'.
+              lv_target = lv_inner.
+            ENDIF.
+          ENDIF.
+          IF covers( i_base = lv_target i_name = i_var ) = abap_true.
+            ls_cand-kind = c_kind_select.
+            lv_hit = abap_true.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+
+      "a call that hands it back
+      IF lv_hit = abap_false.
+        DATA(lv_out) = 0.
+        LOOP AT ls_stmt-toks INTO DATA(ls_tok).
+          DATA(lv_ix) = sy-tabix.
+          IF ls_tok-str = 'IMPORTING' OR ls_tok-str = 'CHANGING'
+            OR ls_tok-str = 'RECEIVING'.
+            lv_out = lv_ix.
+          ELSEIF lv_out > 0 AND is_name( ls_tok ) = abap_true
+            AND covers( i_base = ls_tok-str i_name = i_var ) = abap_true.
+            ls_cand-kind = c_kind_call.
+            lv_hit = abap_true.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+      ENDIF.
+
+      CHECK lv_hit = abap_true.
+
+      ls_cand-conds = conds_at( it_stmt = lt_stmt
+                                i_index = ls_stmt-idx
+                                is_unit = is_unit ).
+
+      "a definition that always runs replaces everything before it
+      IF ls_cand-conds IS INITIAL AND lv_part_only = abap_false.
+        CLEAR lt_cand.
+      ENDIF.
+      APPEND ls_cand TO lt_cand.
+
+    ENDLOOP.
+
+    IF lt_cand IS INITIAL.
+
+      "A formal input (including the old CHANGING value) belongs to this
+      "invocation. Resume at the actual before the call, preserving its tail.
+      READ TABLE mt_frame INTO DATA(ls_frame) INDEX lines( mt_frame ).
+      IF sy-subrc = 0 AND ls_frame-callee-include = is_unit-include
+        AND ls_frame-callee-uname = is_unit-uname.
+        LOOP AT ls_frame-binds INTO DATA(ls_in)
+          WHERE mode = 'EXPORTING' OR mode = 'CHANGING'.
+          CHECK covers( i_base = ls_in-formal i_name = i_var ) = abap_true.
+          DATA(lv_actual) = ls_in-actual
+            && substring( val = i_var off = strlen( ls_in-formal ) ).
+          DATA(lv_alias) = add_point( i_parent = lv_root i_level = i_level + 1
+            i_kind = c_kind_param i_var = i_var is_unit = is_unit i_line = 0
+            i_text = |{ i_var } = { lv_actual }| ).
+          DELETE mt_frame INDEX lines( mt_frame ).
+          trace( i_var = lv_actual is_unit = ls_frame-caller
+                 i_upto = ls_frame-line - 1 i_parent = lv_alias
+                 i_level = i_level + 2 i_left = ls_frame-budget it_path = lt_path ).
+          APPEND ls_frame TO mt_frame.
+          RETURN.
+        ENDLOOP.
+      ENDIF.
+
+      "not assigned here: a parameter, a loop row, a declaration, or
+      "something the scan does not read as an assignment. Said plainly
+      "instead of guessed at.
+      DATA(ls_src) = mo_model->source( is_unit-include ).
+      READ TABLE ls_src-t_params INTO DATA(ls_par)
+        WITH KEY name = is_unit-uname param = i_var.
+      IF sy-subrc = 0.
+        add_point( i_parent = lv_root
+                   i_level  = i_level + 1
+                   i_kind   = c_kind_param
+                   i_var    = i_var
+                   is_unit  = is_unit
+                   i_line   = 0
+                   i_text   = i_var
+                   i_note   = |{ i_var } is a parameter of { is_unit-uname }| ).
+        RETURN.
+      ENDIF.
+
+      LOOP AT lt_stmt INTO DATA(ls_loop)
+        WHERE kw = 'LOOP' AND line >= is_unit-line AND line <= lv_to.
+        DATA(lv_in) = find_tok( it_tok = ls_loop-toks i_kw = 'INTO' ).
+        CHECK lv_in > 0.
+        DATA(lv_row) = tok( it_tok = ls_loop-toks i_index = lv_in + 1 ).
+        IF lv_row = 'DATA' OR lv_row CP 'DATA(*)' OR lv_row CP 'FIELD-SYMBOL(*)'.
+          IF lv_row CS '('.
+            SPLIT lv_row AT '(' INTO DATA(lv_h) DATA(lv_name).
+            REPLACE ALL OCCURRENCES OF ')' IN lv_name WITH ``.
+            lv_row = lv_name.
+          ELSE.
+            lv_row = tok( it_tok = ls_loop-toks i_index = lv_in + 2 ).
+          ENDIF.
+        ENDIF.
+        CHECK covers( i_base = lv_row i_name = i_var ) = abap_true.
+        DATA(lv_lnode) = add_point( i_parent = lv_root
+                                    i_level  = i_level + 1
+                                    i_kind   = c_kind_loop
+                                    i_var    = i_var
+                                    is_unit  = is_unit
+                                    i_line   = ls_loop-line
+                                    i_text   = ls_loop-text
+                                    i_note   = `one row of the table read here` ).
+        IF i_left >= 0.
+          DATA(lv_att) = find_tok( it_tok = ls_loop-toks i_kw = 'AT' ).
+          DATA(lt_tabname) = refs_in( it_tok = ls_loop-toks
+                                      i_from = lv_att + 1
+                                      i_to   = lv_in - 1 ).
+          LOOP AT lt_tabname INTO DATA(lv_tabname).
+            trace( i_var    = lv_tabname
+                   is_unit  = is_unit
+                   i_upto   = ls_loop-line - 1
+                   i_parent = lv_lnode
+                   i_level  = i_level + 2
+                   i_left   = i_left
+                   it_path  = lt_path ).
+          ENDLOOP.
+        ENDIF.
+        RETURN.
+      ENDLOOP.
+
+      LOOP AT lt_stmt INTO DATA(ls_decl)
+        WHERE ( kw = 'DATA' OR kw = 'STATICS' OR kw = 'CONSTANTS'
+             OR kw = 'PARAMETERS' OR kw = 'SELECT-OPTIONS' OR kw = 'TYPES' )
+          AND line >= is_unit-line AND line <= lv_to.
+        CHECK covers( i_base = tok( it_tok = ls_decl-toks i_index = 2 )
+                      i_name = i_var ) = abap_true.
+        add_point( i_parent = lv_root
+                   i_level  = i_level + 1
+                   i_kind   = c_kind_input
+                   i_var    = i_var
+                   is_unit  = is_unit
+                   i_line   = ls_decl-line
+                   i_text   = ls_decl-text
+                   i_note   = `its initial or entered value` ).
+        RETURN.
+      ENDLOOP.
+
+      add_point( i_parent = lv_root
+                 i_level  = i_level + 1
+                 i_kind   = c_kind_open
+                 i_var    = i_var
+                 is_unit  = is_unit
+                 i_line   = 0
+                 i_text   = i_var
+                 i_note   = |not assigned in { is_unit-uname }| ).
+      RETURN.
+
+    ENDIF.
+
+    LOOP AT lt_cand INTO ls_cand.
+
+      DATA(lv_node) = add_point(
+        i_parent = lv_root
+        i_level  = i_level + 1
+        i_kind   = ls_cand-kind
+        i_var    = i_var
+        is_unit  = is_unit
+        i_line   = ls_cand-stmt-line
+        i_text   = ls_cand-stmt-text
+        i_expr   = text_of( ls_cand-expr )
+        i_part   = ls_cand-part ).
+
+      IF ls_cand-kind = c_kind_calc AND lines( ls_cand-expr ) = 1
+        AND is_name( ls_cand-expr[ 1 ] ) = abap_true.
+        "The scanner's pieces still describe the whole-structure copy.
+        READ TABLE mt_point ASSIGNING FIELD-SYMBOL(<ls_projected>) WITH KEY id = lv_node.
+        <ls_projected>-pieces = VALUE #( ( chain = ls_cand-expr[ 1 ]-str ) ).
+      ENDIF.
+
+      add_conds( it_cond  = ls_cand-conds
+                 is_unit  = is_unit
+                 i_parent = lv_node
+                 i_level  = i_level + 2
+                 i_left   = i_left
+                 it_path  = lt_path ).
+
+      IF ls_cand-clear = abap_true.
+        add_point( i_parent = lv_node
+                   i_level  = i_level + 2
+                   i_kind   = c_kind_input
+                   i_var    = i_var
+                   is_unit  = is_unit
+                   i_line   = 0
+                   i_text   = `initial value`
+                   i_expr   = `initial value` ).
+        CONTINUE.
+      ENDIF.
+
+      CASE ls_cand-kind.
+
+        WHEN c_kind_select.
+          add_select( is_stmt  = ls_cand-stmt
+                      is_unit  = is_unit
+                      i_var    = i_var
+                      i_parent = lv_node
+                      i_level  = i_level + 2
+                      i_left   = i_left
+                      it_path  = lt_path ).
+
+        WHEN c_kind_call.
+          add_call( is_stmt  = ls_cand-stmt
+                    is_unit  = is_unit
+                    i_var    = i_var
+                    i_parent = lv_node
+                    i_level  = i_level + 2
+                    i_left   = i_left
+                    it_path  = lt_path ).
+
+        WHEN OTHERS.
+          "everything the expression reads
+          DATA(lt_input) = refs_in( ls_cand-expr ).
+          LOOP AT lt_input INTO DATA(lv_read).
+            CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
+            CHECK covers( i_base = lv_read i_name = i_var ) = abap_false.
+
+            "the formal parameter of a call is not a value this statement
+            "reads: the call writes it, and what it is given stands beside
+            "it as the actual, which is traced on its own. Following the
+            "formal looked for an assignment of it in the calling program,
+            "where there can be none, and hung "not assigned" under the
+            "tree. A name that is its own actual is still read.
+            DATA(lt_bind) = mo_stmt->at( i_include = is_unit-include
+                                         i_line    = ls_cand-stmt-line )-binds.
+            READ TABLE lt_bind INTO DATA(ls_bind) WITH KEY formal = lv_read.
+            IF sy-subrc = 0 AND to_upper( ls_bind-actual ) <> to_upper( lv_read ).
+              CONTINUE.
+            ENDIF.
+
+            trace( i_var    = lv_read
+                   is_unit  = is_unit
+                   i_upto   = ls_cand-stmt-line - 1
+                   i_parent = lv_node
+                   i_level  = i_level + 2
+                   i_left   = i_left
+                   it_path  = lt_path ).
+          ENDLOOP.
+
+          "a functional call on the same line hands a value over as well
+          IF ls_cand-stmt-text CS '(' .
+            add_call( is_stmt  = ls_cand-stmt
+                      is_unit  = is_unit
+                      i_var    = i_var
+                      i_parent = lv_node
+                      i_level  = i_level + 2
+                      i_left   = i_left
+                      it_path  = lt_path ).
+          ENDIF.
+
+      ENDCASE.
+
+      "X = X + 1 keeps what X was before this line
+      IF ls_cand-compound = abap_true.
+        trace( i_var    = i_var
+               is_unit  = is_unit
+               i_upto   = ls_cand-stmt-line - 1
+               i_parent = lv_node
+               i_level  = i_level + 2
+               i_left   = i_left
+               it_path  = lt_path ).
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD is_plain.
+
+    CHECK it_tok IS NOT INITIAL.
+
+    DATA(lv_not_arith) =
+      ' COND SWITCH NEW VALUE CONV EXACT REDUCE FILTER CORRESPONDING WHEN THEN ELSE' &&
+      ' LET FOR BASE EXPORTING IMPORTING CHANGING RECEIVING BOOLC XSDBOOL '.
+
+    LOOP AT it_tok INTO DATA(ls_tok).
+      DATA(lv_str) = ls_tok-str.
+
+      "a call, a component selector of a call, or an inline constructor
+      IF lv_str CS '(' OR lv_str CS ')' OR lv_str CS '->' OR lv_str CS '=>'
+        OR lv_str CS '~'.
+        RETURN.
+      ENDIF.
+
+      IF lv_not_arith CS | { lv_str } |.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    rv_yes = abap_true.
+
+  ENDMETHOD.
+  METHOD named.
+
+    rv_text = COND string( WHEN is_point-value IS NOT INITIAL
+                           THEN |{ is_point-var } ({ is_point-value })|
+                           ELSE is_point-var ).
+    rv_text = |{ rv_text }{ whose( is_point ) }|.
+
+  ENDMETHOD.
+  METHOD whose.
+
+    "LV_PERCENT of the tax step and LV_PERCENT of the discount step are two
+    "values, and a formula that calls both LV_PERCENT cannot be read. The
+    "routine they were read in is said only where the name is not unique.
+    CHECK is_point-var IS NOT INITIAL.
+    DATA(lv_mine) = COND string( WHEN is_point-owner IS NOT INITIAL
+                                 THEN is_point-owner ELSE is_point-uname ).
+    CHECK lv_mine IS NOT INITIAL.
+
+    LOOP AT mt_point INTO DATA(ls_other)
+      WHERE var = is_point-var AND line > 0.
+      DATA(lv_other) = COND string( WHEN ls_other-owner IS NOT INITIAL
+                                    THEN ls_other-owner ELSE ls_other-uname ).
+      CHECK lv_other IS NOT INITIAL AND lv_other <> lv_mine.
+      rv_text = |[{ lv_mine }]|.
+      RETURN.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD last_change.
+
+    CLEAR: ev_step, er_ref, ev_earlier.
+
+    DATA(lv_var) = to_upper( condense( i_var ) ).
+    DATA(lv_rank) = 0.
+    DATA(lv_after) = 0.
+    DATA lr_after TYPE REF TO data.
+
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
+
+      DATA(lv_name) = to_upper( condense( CONV string( ls_hist-name ) ) ).
+      DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
+
+      "the component itself beats the structure it sits in
+      DATA(lv_this) = 0.
+      IF lv_full = lv_var.
+        lv_this = 2.
+      ELSEIF lv_name = lv_var.
+        lv_this = 2.
+      ELSEIF covers( i_base = lv_name i_name = lv_var ) = abap_true
+          OR covers( i_base = lv_var  i_name = lv_name ) = abap_true.
+        lv_this = 1.
+      ENDIF.
+      CHECK lv_this > 0.
+
+      IF ls_hist-step <= i_step.
+        IF lv_this > lv_rank OR ( lv_this = lv_rank AND ls_hist-step >= ev_step ).
+          lv_rank = lv_this.
+          ev_step = ls_hist-step.
+          er_ref  = ls_hist-ref.
+        ENDIF.
+      ELSEIF lv_after = 0 OR ls_hist-step < lv_after.
+        lv_after = ls_hist-step.
+        lr_after = ls_hist-ref.
+      ENDIF.
+
+    ENDLOOP.
+
+    CHECK ev_step = 0.
+
+    "nothing up to here: a value that the run never changed - its first
+    "recorded value is the one it had all along
+    IF lv_after > 0.
+      ev_earlier = abap_true.
+      ev_step    = lv_after.
+      er_ref     = lr_after.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD value_at.
+
+    FIELD-SYMBOLS <lv_any> TYPE any.
+
+    last_change( EXPORTING i_var  = i_var
+                           i_step = i_step
+                 IMPORTING er_ref = DATA(lr_data) ).
+    CHECK lr_data IS BOUND.
+
+    "a table or a structure has no one value to write into a formula
+    DATA(lo_descr) = cl_abap_typedescr=>describe_by_data_ref( lr_data ).
+    CASE lo_descr->type_kind.
+      WHEN cl_abap_typedescr=>typekind_table.
+        rv_value = `table`.
+      WHEN cl_abap_typedescr=>typekind_struct1
+        OR cl_abap_typedescr=>typekind_struct2.
+        rv_value = `structure`.
+      WHEN OTHERS.
+        ASSIGN lr_data->* TO <lv_any>.
+        IF sy-subrc = 0.
+          rv_value = condense( CONV string( <lv_any> ) ).
+        ENDIF.
+    ENDCASE.
+
+  ENDMETHOD.
+  METHOD trace_history.
+
+    DATA(lv_guard) = |{ i_var }/{ i_upto }|.
+    READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
+    IF sy-subrc = 0.
+      RETURN.
+    ENDIF.
+    DATA(lt_path) = it_path.
+    APPEND lv_guard TO lt_path.
+
+    DATA(lt_name) = names_of( i_var ).
+    IF lt_name IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    DATA ls_unit TYPE zcl_smd_flow_model=>ts_unit.
+
+    "the tree has the same shape as the static one: the value, and under it
+    "the step that produced it - so the formula reads both the same way
+    DATA(lv_root) = add_point( i_parent = i_parent
+                               i_level  = i_level
+                               i_kind   = c_kind_value
+                               i_var    = i_var
+                               is_unit  = ls_unit
+                               i_line   = 0
+                               i_text   = i_var
+                               i_value  = value_at( i_var  = i_var
+                                                    i_step = i_upto ) ).
+
+    "the last recorded change of that variable at or before I_UPTO. The
+    "step reported is the one the history search reports as well, so both
+    "features point at the same place in the recording.
+    last_change( EXPORTING i_var      = i_var
+                           i_step     = i_upto
+                 IMPORTING ev_step    = DATA(lv_step)
+                           ev_earlier = DATA(lv_earlier) ).
+
+    IF lv_step = 0 OR lv_earlier = abap_true.
+      "a value the run never changed before this point: an entered
+      "parameter, a constant, something set outside the recording
+      add_point( i_parent = lv_root
+                 i_level  = i_level + 1
+                 i_kind   = c_kind_input
+                 i_var    = i_var
+                 is_unit  = ls_unit
+                 i_line   = 0
+                 i_text   = i_var
+                 i_value  = value_at( i_var = i_var i_step = i_upto )
+                 i_note   = COND string(
+                   WHEN lv_earlier = abap_true
+                   THEN `not changed in the record`
+                   ELSE `no recorded change up to this point` ) ).
+      RETURN.
+    ENDIF.
+
+    READ TABLE mo_debugger->mt_steps INTO DATA(ls_step) WITH KEY step = lv_step.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    ls_unit-include = ls_step-include.
+    ls_unit-utype   = ls_step-eventtype.
+    ls_unit-uname   = ls_step-eventname.
+
+    "the statement that stands on the recorded line, read as tokens - the
+    "recording says which line ran, the source says what it computes
+    DATA ls_stmt TYPE ts_stmt.
+    DATA(lt_stmt) = stmts( ls_step-include ).
+    LOOP AT lt_stmt INTO DATA(ls_cand)
+      WHERE line <= ls_step-line AND last >= ls_step-line.
+      ls_stmt = ls_cand.
+      EXIT.
+    ENDLOOP.
+
+    DATA(lv_text) = ls_stmt-text.
+    IF lv_text IS INITIAL.
+      DATA(ls_src) = mo_model->source( ls_step-include ).
+      IF ls_src-source IS BOUND.
+        FIELD-SYMBOLS <lv_line> TYPE any.
+        READ TABLE ls_src-source->lines ASSIGNING <lv_line> INDEX ls_step-line.
+        IF sy-subrc = 0.
+          lv_text = condense( CONV string( <lv_line> ) ).
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+    assign_of( EXPORTING is_stmt = ls_stmt
+               IMPORTING et_expr = DATA(lt_expr) ).
+
+    DATA(lv_plain) = is_plain( lt_expr ).
+
+    DATA(lv_node) = add_point( i_parent = lv_root
+                               i_level  = i_level + 1
+                               i_kind   = c_kind_calc
+                               i_var    = i_var
+                               is_unit  = ls_unit
+                               i_line   = ls_step-line
+                               i_text   = lv_text
+                               i_expr   = text_of( lt_expr )
+                               i_value  = value_at( i_var  = i_var
+                                                    i_step = lv_step )
+                               i_plain  = lv_plain
+                               i_step   = lv_step ).
+
+    IF i_left <= 1.
+      RETURN.
+    ENDIF.
+
+    IF lv_plain = abap_false.
+      "the value was not computed on this line - a call made it. Follow
+      "what the callee handed back, where the recording kept it.
+      DATA(ls_caller) = mo_model->unit_at( i_include = ls_step-include
+                                           i_line    = ls_step-line ).
+      IF ls_caller-include IS NOT INITIAL.
+        DATA(lt_call) = mo_model->calls_of( ls_caller ).
+        LOOP AT lt_call INTO DATA(ls_call)
+          WHERE line = ls_step-line AND target-include IS NOT INITIAL.
+          DATA(ls_callee) = mo_model->source( ls_call-target-include ).
+          LOOP AT ls_callee-t_params INTO DATA(ls_param)
+            WHERE name = ls_call-target-uname AND type = 'E'.
+            trace_history( i_var    = ls_param-param
+                           i_upto   = lv_step - 1
+                           i_parent = lv_node
+                           i_level  = i_level + 2
+                           i_left   = i_left - 1
+                           it_path  = lt_path ).
+          ENDLOOP.
+        ENDLOOP.
+      ENDIF.
+    ENDIF.
+
+    "every value that statement reads. The tokens are taken over the
+    "parser's own list: it holds keywords and literals as well, and each
+    "of those would hang a dead branch off the tree.
+    DATA(lt_read) = refs_in( lt_expr ).
+    LOOP AT lt_read INTO DATA(lv_read).
+      CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
+      CHECK covers( i_base = lv_read i_name = i_var ) = abap_false.
+
+      "a formal parameter is written by the call, not read by it - see the
+      "same filter on the static walk
+      DATA(lt_bind) = mo_stmt->at( i_include = ls_step-include
+                                   i_line    = ls_step-line )-binds.
+      READ TABLE lt_bind INTO DATA(ls_bind) WITH KEY formal = lv_read.
+      IF sy-subrc = 0 AND to_upper( ls_bind-actual ) <> to_upper( lv_read ).
+        CONTINUE.
+      ENDIF.
+
+      trace_history( i_var    = lv_read
+                     i_upto   = lv_step - 1
+                     i_parent = lv_node
+                     i_level  = i_level + 2
+                     i_left   = i_left - 1
+                     it_path  = lt_path ).
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD analyse.
+
+    CLEAR: mt_point, mt_place, mt_source, mt_frame, mv_id.
+    mv_var = to_upper( condense( i_var ) ).
+    CHECK mv_var IS NOT INITIAL.
+
+    IF i_source = c_src_history.
+      IF mo_debugger IS NOT BOUND OR mo_debugger->mt_steps IS INITIAL.
+        RETURN.
+      ENDIF.
+      DATA lt_hist_path TYPE string_table.
+      READ TABLE mo_debugger->mt_steps INTO DATA(ls_last)
+        INDEX lines( mo_debugger->mt_steps ).
+      trace_history( i_var    = mv_var
+                     i_upto   = ls_last-step
+                     i_parent = 0
+                     i_level  = 0
+                     i_left   = i_depth
+                     it_path  = lt_hist_path ).
+      RETURN.
+    ENDIF.
+
+    DATA(lv_include) = i_include.
+    IF lv_include IS INITIAL.
+      lv_include = mo_model->mv_root.
+    ENDIF.
+
+    DATA(lv_line) = i_line.
+    IF lv_line <= 0.
+      DATA(ls_src) = mo_model->source( lv_include ).
+      IF ls_src-source IS BOUND.
+        lv_line = lines( ls_src-source->lines ).
+      ENDIF.
+    ENDIF.
+
+    DATA(ls_unit) = mo_model->unit_at( i_include = lv_include i_line = lv_line ).
+    IF ls_unit-include IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    DATA lt_path TYPE string_table.
+    trace( i_var    = mv_var
+           is_unit  = ls_unit
+           i_upto   = lv_line
+           i_parent = 0
+           i_level  = 0
+           i_left   = i_depth
+           it_path  = lt_path ).
+
+  ENDMETHOD.
+  METHOD branches_of.
+
+    DATA lt_branch TYPE string_table.
+
+    LOOP AT mt_point INTO DATA(ls_cand) WHERE parent = i_id
+      AND kind <> c_kind_cond AND kind <> c_kind_loop.
+
+      "the branch nodes under a candidate say when it runs. A loop is not a
+      "condition: it says the statement runs once per row, so it is told
+      "apart instead of being read as one more AND.
+      DATA lt_when TYPE string_table.
+      DATA lt_each TYPE string_table.
+      CLEAR: lt_when, lt_each.
+      LOOP AT mt_point INTO DATA(ls_cond)
+        WHERE parent = ls_cand-id
+          AND ( kind = c_kind_cond OR kind = c_kind_loop ).
+
+        IF ls_cond-kind = c_kind_loop.
+          DATA(lv_each) = each_of( ls_cond-cond ).
+          CHECK lv_each IS NOT INITIAL.
+          READ TABLE lt_each TRANSPORTING NO FIELDS WITH KEY table_line = lv_each.
+          CHECK sy-subrc <> 0.
+          APPEND lv_each TO lt_each.
+          CONTINUE.
+        ENDIF.
+
+        DATA(lv_when) = ls_cond-cond.
+        "the keyword that opens the branch is not part of the condition
+        DATA(lv_space) = find( val = lv_when sub = ` ` ).
+        IF lv_space > 0.
+          lv_when = substring( val = lv_when off = lv_space + 1 ).
+        ENDIF.
+        REPLACE ALL OCCURRENCES OF `.` IN lv_when WITH ``.
+        CHECK lv_when IS NOT INITIAL.
+        APPEND condense( lv_when ) TO lt_when.
+      ENDLOOP.
+
+      DATA(lv_text) = formula_of( i_id = ls_cand-id it_seen = it_seen ).
+      IF ls_cand-part IS NOT INITIAL.
+        lv_text = |{ lv_text } (component { ls_cand-part })|.
+      ENDIF.
+      "the same IF above two statements that feed each other prints twice:
+      "the inner one is already said by the branch it stands in
+      DATA(lv_mine) = concat_lines_of( table = lt_when sep = ` AND ` ).
+      IF lv_mine IS NOT INITIAL.
+        REPLACE ALL OCCURRENCES OF | when { lv_mine }| IN lv_text WITH ``.
+      ENDIF.
+      DATA(lv_each_all) = concat_lines_of( table = lt_each sep = `, ` ).
+
+      "A candidate that is itself a choice brings its alternatives up into
+      "this list: one list of ways the value is made reads, two nested ones
+      "do not. Each of them keeps its own condition and takes this
+      "candidate's on top.
+      DATA(lt_alt) = COND string_table( WHEN ls_cand-part IS INITIAL
+                                        THEN alts_of( lv_text ) ).
+      IF lt_alt IS NOT INITIAL.
+        LOOP AT lt_alt INTO DATA(lv_alt).
+          tail_of( EXPORTING i_alt   = lv_alt
+                   IMPORTING ev_body = DATA(lv_body)
+                             ev_cond = DATA(lv_cond) ).
+          IF lv_mine IS NOT INITIAL.
+            lv_cond = COND string( WHEN lv_cond IS INITIAL THEN lv_mine
+                                   ELSE |{ lv_cond } AND { lv_mine }| ).
+          ENDIF.
+          IF lv_each_all IS NOT INITIAL.
+            lv_body = |{ lv_body } { lv_each_all }|.
+          ENDIF.
+          lv_body = COND string( WHEN lv_cond IS NOT INITIAL
+                                 THEN |{ lv_body } when { lv_cond }|
+                                 ELSE |{ lv_body } otherwise| ).
+          APPEND lv_body TO lt_branch.
+        ENDLOOP.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_each_all IS NOT INITIAL.
+        lv_text = |{ lv_text } { lv_each_all }|.
+      ENDIF.
+      IF lv_mine IS NOT INITIAL.
+        lv_text = |{ lv_text } when { lv_mine }|.
+      ELSEIF lt_each IS INITIAL.
+        lv_text = |{ lv_text } otherwise|.
+      ENDIF.
+      APPEND lv_text TO lt_branch.
+
+    ENDLOOP.
+
+    IF lt_branch IS INITIAL.
+      READ TABLE mt_point INTO DATA(ls_self) WITH KEY id = i_id.
+      rv_text = named( ls_self ).
+      RETURN.
+    ENDIF.
+
+    IF lines( lt_branch ) = 1.
+      "one way in, no need to write out that it always holds
+      rv_text = lt_branch[ 1 ].
+      REPLACE FIRST OCCURRENCE OF PCRE ` otherwise$` IN rv_text WITH ``.
+      RETURN.
+    ENDIF.
+
+    rv_text = |\{ { concat_lines_of( table = lt_branch sep = ` | ` ) } \}|.
+
+  ENDMETHOD.
+  METHOD each_of.
+
+    "LOOP AT <table> INTO ... : the table is what the statement is repeated
+    "over. DO and WHILE name nothing, and then only the repetition is said.
+    rv_text = `for each iteration`.
+
+    DATA(lv_text) = to_upper( condense( i_text ) ).
+    REPLACE ALL OCCURRENCES OF `.` IN lv_text WITH ``.
+    CHECK lv_text CP 'LOOP AT *'.
+
+    DATA(lv_rest) = condense( substring( val = lv_text off = 8 ) ).
+    SPLIT lv_rest AT ` ` INTO TABLE DATA(lt_word).
+    READ TABLE lt_word INTO DATA(lv_tab) INDEX 1.
+    CHECK sy-subrc = 0 AND lv_tab IS NOT INITIAL.
+
+    rv_text = |for each row of { lv_tab }|.
+
+  ENDMETHOD.
+  METHOD short_select.
+
+    "the column is the last part of the name: LS_TARIFF-PRICE_PER_UNIT is
+    "read from PRICE_PER_UNIT
+    DATA(lv_col) = to_upper( condense( i_var ) ).
+    WHILE lv_col CS '-'.
+      SPLIT lv_col AT '-' INTO DATA(lv_head) lv_col.
+    ENDWHILE.
+    CHECK lv_col IS NOT INITIAL.
+
+    "where the field list ends and where the row's destination begins
+    DATA(lv_from) = 0.
+    DATA(lv_stop) = 0.
+    DATA(lv_i) = 1.
+    WHILE lv_i <= lines( it_tok ).
+      DATA(lv_kw) = tok( it_tok = it_tok i_index = lv_i ).
+      IF lv_from = 0 AND lv_kw = 'FROM'.
+        lv_from = lv_i.
+      ELSEIF lv_from > 0 AND lv_stop = 0
+        AND ( lv_kw = 'INTO' OR lv_kw = 'ORDER' OR lv_kw = 'GROUP'
+           OR lv_kw = 'HAVING' OR lv_kw = 'UP' ).
+        lv_stop = lv_i.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+    CHECK lv_from > 1.
+    IF lv_stop = 0.
+      lv_stop = lines( it_tok ) + 1.
+    ENDIF.
+
+    "the column has to stand in the list, or this is not the read of it -
+    "SELECT * and an aliased list are shown whole
+    DATA(lv_named) = abap_false.
+    lv_i = 2.
+    WHILE lv_i < lv_from.
+      IF to_upper( tok( it_tok = it_tok i_index = lv_i ) ) = lv_col.
+        lv_named = abap_true.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+    CHECK lv_named = abap_true.
+
+    rv_text = `SELECT`.
+    IF to_upper( tok( it_tok = it_tok i_index = 2 ) ) = 'SINGLE'.
+      rv_text = |{ rv_text } SINGLE|.
+    ENDIF.
+    rv_text = |{ rv_text } { lv_col }|.
+
+    lv_i = lv_from.
+    WHILE lv_i < lv_stop.
+      rv_text = |{ rv_text } { tok( it_tok = it_tok i_index = lv_i ) }|.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+    rv_text = condense( rv_text ).
+    "the scanner leaves the closing period on the last token when the
+    "statement ends there
+    WHILE rv_text CP '*.'.
+      rv_text = substring( val = rv_text len = strlen( rv_text ) - 1 ).
+    ENDWHILE.
+    rv_text = |{ condense( rv_text ) }.|.
+
+  ENDMETHOD.
+  METHOD fold_conv.
+
+    "The scanner gives one piece per token, so a conversion arrives as CONV
+    "and the type with its opening bracket. Together they are the bracket
+    "alone; a piece that already holds both is cleaned as text.
+    DATA(lv_pending) = abap_false.
+    LOOP AT it_piece INTO DATA(ls_piece).
+
+      "CONV is a word of the language and never a name, wherever the
+      "scanner put it
+      DATA(lv_word) = to_upper( condense( COND string(
+        WHEN ls_piece-text IS NOT INITIAL
+        THEN CONV string( ls_piece-text ) ELSE CONV string( ls_piece-chain ) ) ) ).
+
+      IF lv_pending = abap_true.
+        lv_pending = abap_false.
+        IF strlen( lv_word ) > 1
+          AND substring( val = lv_word off = strlen( lv_word ) - 1 ) = '('.
+          APPEND VALUE #( text = `(` ) TO rt_piece.
+          CONTINUE.
+        ENDIF.
+        "not a conversion after all: the word stands as it was written
+        APPEND VALUE #( text = `CONV` ) TO rt_piece.
+      ENDIF.
+
+      IF lv_word = 'CONV'.
+        lv_pending = abap_true.
+        CONTINUE.
+      ENDIF.
+
+      IF ls_piece-chain IS INITIAL.
+        APPEND VALUE #( text = no_conv( CONV string( ls_piece-text ) ) ) TO rt_piece.
+      ELSE.
+        APPEND ls_piece TO rt_piece.
+      ENDIF.
+
+    ENDLOOP.
+
+    IF lv_pending = abap_true.
+      APPEND VALUE #( text = `CONV` ) TO rt_piece.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD no_conv.
+
+    rv_text = i_text.
+    REPLACE ALL OCCURRENCES OF REGEX `CONV\s+[A-Za-z0-9_/]+\s*\(`
+      IN rv_text WITH `(` IGNORING CASE.
+
+  ENDMETHOD.
+  METHOD formula_of.
+
+    DATA(lv_key) = |{ i_id }|.
+    READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+    IF sy-subrc = 0.
+      RETURN.
+    ENDIF.
+    DATA(lt_seen) = it_seen.
+    APPEND lv_key TO lt_seen.
+
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    CASE ls_point-kind.
+
+      WHEN c_kind_value.
+        rv_text = branches_of( i_id = i_id it_seen = lt_seen ).
+        RETURN.
+
+      WHEN c_kind_select OR c_kind_data OR c_kind_open.
+        "a value that comes from outside the code is named, not written out
+        rv_text = named( ls_point ).
+        RETURN.
+
+      WHEN c_kind_input.
+        rv_text = COND string( WHEN ls_point-expr IS NOT INITIAL
+                               THEN ls_point-expr ELSE named( ls_point ) ).
+        RETURN.
+
+      WHEN c_kind_call OR c_kind_param.
+        "Calls and parameter bindings are transparent value transfers.
+        "Several implementations remain explicit alternatives.
+        READ TABLE mt_point TRANSPORTING NO FIELDS WITH KEY parent = i_id.
+        IF sy-subrc = 0.
+          rv_text = branches_of( i_id = i_id it_seen = lt_seen ).
+        ELSE.
+          rv_text = named( ls_point ).
+        ENDIF.
+        RETURN.
+
+    ENDCASE.
+
+    "an assignment: its own expression, with every value it reads written
+    "into it
+    IF ls_point-value IS NOT INITIAL
+      AND ls_point-plain = abap_false
+      AND ls_point-step > 0.
+      "a COND, a constructor expression or a call: over a recording it
+      "stands for the one value it produced, and that is what a formula
+      "with no second reading can say about it
+      rv_text = named( ls_point ).
+      RETURN.
+    ENDIF.
+
+    "The right-hand side is put together from its own pieces: a piece that
+    "reads a name gives way to that name's derivation, everything else
+    "stands as the source wrote it. Searching for names in the finished
+    "string, as the loop below does, cannot tell a read from a write - it
+    "replaced the formal parameter of a call, which the call writes, and it
+    "bracketed names whose derivation is the name itself. The loop is still
+    "reached for a statement the scanner returned no pieces for.
+    IF ls_point-pieces IS NOT INITIAL.
+      LOOP AT ls_point-pieces INTO DATA(ls_piece).
+
+        IF ls_piece-chain IS INITIAL.
+          rv_text = |{ rv_text } { ls_piece-text }|.
+          CONTINUE.
+        ENDIF.
+
+        DATA(lv_part) = CONV string( ls_piece-chain ).
+
+        LOOP AT mt_point INTO DATA(ls_read)
+          WHERE parent = i_id AND kind = c_kind_value.
+          CHECK to_upper( ls_read-var ) = to_upper( ls_piece-chain ).
+          DATA(lv_one) = formula_of( i_id = ls_read-id it_seen = lt_seen ).
+          IF lv_one IS NOT INITIAL AND lv_one <> ls_read-var.
+            "brackets only around an expression. Testing the substitution
+            "against NAMED instead put them around a bare name too, because
+            "NAMED writes the value after the name when there is one and the
+            "derivation of a name that leads nowhere is the name alone.
+            lv_part = COND string( WHEN lv_one CS ` ` THEN |( { lv_one } )|
+                                   ELSE lv_one ).
+          ENDIF.
+          EXIT.
+        ENDLOOP.
+
+        rv_text = |{ rv_text } { lv_part }|.
+
+      ENDLOOP.
+      rv_text = no_conv( condense( rv_text ) ).
+      RETURN.
+    ENDIF.
+
+    rv_text = COND string( WHEN ls_point-expr IS NOT INITIAL
+                           THEN ls_point-expr ELSE ls_point-text ).
+
+    LOOP AT mt_point INTO DATA(ls_child)
+      WHERE parent = i_id AND kind = c_kind_value.
+      DATA(lv_sub) = formula_of( i_id = ls_child-id it_seen = lt_seen ).
+      CHECK lv_sub IS NOT INITIAL AND lv_sub <> ls_child-var.
+      IF lv_sub NS ` ` OR lv_sub = named( ls_child ).
+        "brackets belong around an expression. A single term - a number, a
+        "name, a value standing for the read - needs none, and the pieces
+        "above are put together by the same rule.
+        rv_text = | { rv_text } |.
+        REPLACE ALL OCCURRENCES OF | { ls_child-var } | IN rv_text
+          WITH | { lv_sub } |.
+        rv_text = condense( rv_text ).
+        CONTINUE.
+      ENDIF.
+      rv_text = | { rv_text } |.
+      REPLACE ALL OCCURRENCES OF | { ls_child-var } | IN rv_text
+        WITH | ( { lv_sub } ) |.
+      rv_text = condense( rv_text ).
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD formula.
+
+    READ TABLE mt_point INTO DATA(ls_root) WITH KEY parent = 0.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    DATA lt_seen TYPE string_table.
+    rv_text = |{ named( ls_root ) } = { formula_of( i_id = ls_root-id it_seen = lt_seen ) }|.
+
+  ENDMETHOD.
+  METHOD formula_html.
+
+    "The expression is built as text and linked afterwards: the names in it
+    "are the names of the points, so one pass over the finished string is
+    "enough, and FORMULA itself stays plain for the fold and the tests.
+    rv_html = escape( val = formula( ) format = cl_abap_format=>e_html_text ).
+    CHECK rv_html IS NOT INITIAL.
+    rv_html = laid_out( rv_html ).
+
+    TYPES: BEGIN OF lty_link,
+             len TYPE i,
+             var TYPE string,
+             id  TYPE i,
+           END OF lty_link.
+    DATA lt_link TYPE STANDARD TABLE OF lty_link WITH EMPTY KEY.
+
+    "a name is linked as it is written, the routine it carries included:
+    "two LV_PERCENT of different steps are two labels and two links
+    LOOP AT mt_point INTO DATA(ls_point) WHERE line > 0 AND var IS NOT INITIAL.
+      DATA(lv_label) = |{ ls_point-var }{ whose( ls_point ) }|.
+      READ TABLE lt_link TRANSPORTING NO FIELDS WITH KEY var = lv_label.
+      CHECK sy-subrc <> 0.
+      APPEND VALUE lty_link( len = strlen( lv_label )
+                             var = lv_label
+                             id  = ls_point-id ) TO lt_link.
+    ENDLOOP.
+
+    "the longest name first, so that a component is linked whole instead of
+    "through the structure it sits in
+    SORT lt_link BY len DESCENDING.
+
+    LOOP AT lt_link INTO DATA(ls_link).
+      "a name ends where a name cannot go on; the test looks around the
+      "match without eating it, so two names in a row are both found
+      "the brackets of the routine are brackets of the pattern too
+      DATA(lv_pat) = ls_link-var.
+      REPLACE ALL OCCURRENCES OF `[` IN lv_pat WITH `\[`.
+      REPLACE ALL OCCURRENCES OF `]` IN lv_pat WITH `\]`.
+      REPLACE ALL OCCURRENCES OF PCRE
+        |(?<![A-Z0-9_-]){ lv_pat }(?![A-Z0-9_-])|
+        IN rv_html WITH |<a href="sapevent:SMDFPOINT_{ ls_link-id }">{ ls_link-var }</a>|.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD alts_of.
+
+    SPLIT condense( i_text ) AT ` ` INTO TABLE DATA(lt_word).
+    DATA(lv_last) = lines( lt_word ).
+    CHECK lv_last > 2.
+    CHECK lt_word[ 1 ] = '{' AND lt_word[ lv_last ] = '}'.
+
+    DATA(lv_depth) = 0.
+    DATA(lv_cur) = ``.
+    DATA(lv_i) = 2.
+    WHILE lv_i < lv_last.
+      DATA(lv_word) = lt_word[ lv_i ].
+
+      IF lv_word = '{' OR lv_word = '('.
+        ADD 1 TO lv_depth.
+      ELSEIF lv_word = '}' OR lv_word = ')'.
+        SUBTRACT 1 FROM lv_depth.
+        "the group does not hold the whole text: leave it alone
+        IF lv_depth < 0.
+          CLEAR rt_alt.
+          RETURN.
+        ENDIF.
+      ENDIF.
+
+      IF lv_word = '|' AND lv_depth = 0.
+        APPEND condense( lv_cur ) TO rt_alt.
+        CLEAR lv_cur.
+      ELSE.
+        lv_cur = |{ lv_cur } { lv_word }|.
+      ENDIF.
+
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    IF lv_depth <> 0.
+      CLEAR rt_alt.
+      RETURN.
+    ENDIF.
+    APPEND condense( lv_cur ) TO rt_alt.
+
+  ENDMETHOD.
+  METHOD tail_of.
+
+    CLEAR: ev_body, ev_cond.
+    SPLIT condense( i_alt ) AT ` ` INTO TABLE DATA(lt_word).
+
+    "the alternative's own condition is the last one it carries outside any
+    "bracket - what stands deeper belongs to a value written into it
+    DATA(lv_depth) = 0.
+    DATA(lv_at) = 0.
+    DATA(lv_i) = 1.
+    WHILE lv_i <= lines( lt_word ).
+      DATA(lv_word) = lt_word[ lv_i ].
+      IF lv_word = '{' OR lv_word = '('.
+        ADD 1 TO lv_depth.
+      ELSEIF lv_word = '}' OR lv_word = ')'.
+        SUBTRACT 1 FROM lv_depth.
+      ELSEIF lv_word = 'when' AND lv_depth = 0.
+        lv_at = lv_i.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    IF lv_at > 0.
+      lv_i = 1.
+      WHILE lv_i < lv_at.
+        ev_body = |{ ev_body } { lt_word[ lv_i ] }|.
+        ADD 1 TO lv_i.
+      ENDWHILE.
+      lv_i = lv_at + 1.
+      WHILE lv_i <= lines( lt_word ).
+        ev_cond = |{ ev_cond } { lt_word[ lv_i ] }|.
+        ADD 1 TO lv_i.
+      ENDWHILE.
+    ELSE.
+      ev_body = i_alt.
+    ENDIF.
+
+    ev_body = condense( ev_body ).
+    ev_cond = condense( ev_cond ).
+
+    "a branch with no condition of its own says so in words
+    IF ev_cond IS INITIAL AND ev_body CP '* otherwise'.
+      ev_body = condense( substring( val = ev_body
+                                     len = strlen( ev_body ) - 10 ) ).
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD laid_out.
+
+    "the groups and the bars between alternatives stand as words of their
+    "own in the finished text, so laying it out is a walk over the words
+    SPLIT i_text AT ` ` INTO TABLE DATA(lt_word).
+    DATA(lv_depth) = 0.
+
+    LOOP AT lt_word INTO DATA(lv_word).
+
+      IF lv_word IS INITIAL.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_word = '{'.
+        rv_html = |{ rv_html } \{|.
+        ADD 1 TO lv_depth.
+        rv_html = |{ rv_html }{ break( lv_depth ) }|.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_word = '}'.
+        IF lv_depth > 0.
+          SUBTRACT 1 FROM lv_depth.
+        ENDIF.
+        rv_html = |{ rv_html }{ break( lv_depth ) }\}|.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_word = '|' AND lv_depth > 0.
+        rv_html = |{ rv_html }{ break( lv_depth ) }\||.
+        CONTINUE.
+      ENDIF.
+
+      rv_html = |{ rv_html } { lv_word }|.
+
+    ENDLOOP.
+
+    rv_html = condense( rv_html ).
+
+  ENDMETHOD.
+  METHOD break.
+
+    rv_html = `<br>`.
+    DO i_depth TIMES.
+      rv_html = |{ rv_html }&nbsp;&nbsp;|.
+    ENDDO.
+
+  ENDMETHOD.
+  METHOD link_to.
+
+    rv_html = i_html.
+    CHECK i_id > 0.
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    CHECK sy-subrc = 0 AND ls_point-line > 0.
+    rv_html = |<a href="sapevent:SMDFPOINT_{ i_id }">{ i_html }</a>|.
+
+  ENDMETHOD.
 ENDCLASS.
 
 CLASS ZCL_SMD_TEXT_VIEWER IMPLEMENTATION.
@@ -3119,6 +7194,453 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
   endmethod.
 ENDCLASS.
 
+CLASS zcl_smd_stmt IMPLEMENTATION.
+
+  METHOD constructor.
+    mo_model = io_model.
+  ENDMETHOD.
+  METHOD all.
+
+    READ TABLE mt_cache INTO DATA(ls_cache) WITH KEY include = i_include.
+    IF sy-subrc = 0.
+      rt_stmt = ls_cache-stmts.
+      RETURN.
+    ENDIF.
+
+    DATA(ls_src) = mo_model->source( i_include ).
+    IF ls_src-scan IS BOUND.
+
+      DATA(lv_idx) = 0.
+      LOOP AT ls_src-scan->statements INTO DATA(ls_scan).
+        CHECK ls_scan-type <> 'P' AND ls_scan-type <> 'S'.
+        CHECK ls_scan-from > 0 AND ls_scan-to >= ls_scan-from.
+
+        DATA ls_stmt TYPE ts_stmt.
+        CLEAR ls_stmt.
+        DATA lv_i TYPE i.
+        lv_i = ls_scan-from.
+        WHILE lv_i <= ls_scan-to.
+          READ TABLE ls_src-scan->tokens INTO DATA(ls_tk) INDEX lv_i.
+          IF sy-subrc = 0 AND ls_tk-type <> 'C'.
+            APPEND VALUE ts_tok(
+              str  = COND string( WHEN ls_tk-type = 'I'
+                                  THEN to_upper( ls_tk-str )
+                                  ELSE ls_tk-str )
+              line = ls_tk-row
+              type = ls_tk-type ) TO ls_stmt-toks.
+          ENDIF.
+          ADD 1 TO lv_i.
+        ENDWHILE.
+        CHECK ls_stmt-toks IS NOT INITIAL.
+
+        ADD 1 TO lv_idx.
+        ls_stmt-idx  = lv_idx.
+        ls_stmt-line = ls_stmt-toks[ 1 ]-line.
+        ls_stmt-last = ls_stmt-toks[ lines( ls_stmt-toks ) ]-line.
+        ls_stmt-kw   = ls_stmt-toks[ 1 ]-str.
+        ls_stmt-text = |{ text_of( ls_stmt-toks ) }.|.
+        analyse( CHANGING cs_stmt = ls_stmt ).
+        APPEND ls_stmt TO rt_stmt.
+      ENDLOOP.
+    ENDIF.
+
+    APPEND VALUE ts_cache( include = i_include stmts = rt_stmt ) TO mt_cache.
+
+  ENDMETHOD.
+  METHOD at.
+
+    DATA(lt_stmt) = all( i_include ).
+
+    "the statement that starts on the line is the one the step is at
+    LOOP AT lt_stmt INTO DATA(ls_stmt) WHERE line = i_line.
+      rs_stmt = ls_stmt.
+      RETURN.
+    ENDLOOP.
+
+    "else the statement that spans it
+    LOOP AT lt_stmt INTO ls_stmt WHERE line <= i_line AND last >= i_line.
+      rs_stmt = ls_stmt.
+      RETURN.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD writes.
+
+    DATA(lv_name) = to_upper( i_name ).
+    DATA(lv_base) = head( lv_name ).
+
+    LOOP AT is_stmt-targets INTO DATA(lv_target).
+      IF lv_target = lv_name
+        OR lv_target = lv_base
+        OR covers( i_base = lv_target i_name = lv_name ).
+        rv_yes = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD covers.
+    rv_yes = xsdbool( i_name = i_base OR i_name CP |{ i_base }-*| ).
+  ENDMETHOD.
+  METHOD tail.
+    IF i_name CS '-'.
+      SPLIT to_upper( i_name ) AT '-' INTO DATA(lv_head) rv_tail.
+      CLEAR lv_head.
+    ENDIF.
+  ENDMETHOD.
+  METHOD head.
+    rv_head = to_upper( i_name ).
+    IF rv_head CS '-'.
+      SPLIT rv_head AT '-' INTO rv_head DATA(lv_rest).
+      CLEAR lv_rest.
+    ENDIF.
+  ENDMETHOD.
+  METHOD is_name.
+
+    CHECK is_tok-type = 'I'.
+    DATA(lv_str) = is_tok-str.
+    CHECK lv_str IS NOT INITIAL.
+    CHECK lv_str NS '('.
+    CHECK lv_str NS ')'.
+    CHECK NOT lv_str CO '0123456789.,+-*/ '.
+    CHECK lv_str(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_</@'.
+
+    "the words of the language itself, met in the same expressions
+    DATA(lv_kw) =
+      ' IF ELSEIF ELSE ENDIF CASE WHEN OTHERS ENDCASE LOOP ENDLOOP DO WHILE ENDDO ENDWHILE' &&
+      ' AT ENDAT CHECK EXIT CONTINUE RETURN MOVE TO INTO FROM WHERE AND OR NOT IS INITIAL' &&
+      ' BOUND ASSIGNED REQUESTED SUPPLIED EQ NE LT GT LE GE CP NP CS NS CA NA CO CN BETWEEN' &&
+      ' IN DATA FIELD-SYMBOL FIELD-SYMBOLS TYPE TYPES REF LIKE VALUE DEFAULT OPTIONAL' &&
+      ' COND SWITCH NEW CORRESPONDING CONV EXACT REDUCE FILTER LINES FOR THEN LET BASE' &&
+      ' OF LINE TABLE SELECT SINGLE DISTINCT UP ROWS ORDER BY GROUP HAVING JOIN INNER' &&
+      ' LEFT RIGHT OUTER ON AS APPEND INSERT MODIFY DELETE UPDATE CLEAR FREE READ WITH' &&
+      ' KEY BINARY SEARCH TRANSPORTING NO FIELDS CALL METHOD FUNCTION PERFORM USING' &&
+      ' CHANGING EXPORTING IMPORTING RECEIVING EXCEPTIONS RAISING ENDMETHOD METHOD FORM' &&
+      ' ENDFORM CONCATENATE SPLIT CONDENSE TRANSLATE WRITE MESSAGE RAISE TRY CATCH' &&
+      ' ENDTRY CLEANUP PARAMETERS SELECT-OPTIONS CONSTANTS STATICS BEGIN END ASSIGN' &&
+      ' CREATE OBJECT SEPARATED ESCAPING ASCENDING DESCENDING ABAP_TRUE ABAP_FALSE' &&
+      ' ABAP_ON ABAP_OFF SPACE NULL '.
+    CHECK lv_kw NS | { lv_str } |.
+
+    rv_yes = abap_true.
+
+  ENDMETHOD.
+  METHOD text_of.
+
+    DATA(lv_to) = i_to.
+    IF lv_to <= 0 OR lv_to > lines( it_tok ).
+      lv_to = lines( it_tok ).
+    ENDIF.
+
+    DATA(lv_i) = i_from.
+    WHILE lv_i <= lv_to.
+      READ TABLE it_tok INTO DATA(ls_tok) INDEX lv_i.
+      IF sy-subrc = 0.
+        IF rv_text IS INITIAL.
+          rv_text = ls_tok-str.
+        ELSE.
+          rv_text = |{ rv_text } { ls_tok-str }|.
+        ENDIF.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD refs_in.
+
+    LOOP AT it_tok INTO DATA(ls_tok).
+      CHECK is_name( ls_tok ) = abap_true.
+      DATA(lv_name) = ls_tok-str.
+      IF lv_name(1) = '@'.
+        lv_name = substring( val = lv_name off = 1 ).
+      ENDIF.
+      READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+      IF sy-subrc <> 0.
+        APPEND lv_name TO rt_name.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD declared.
+
+    rv_name = i_str.
+    CHECK rv_name CS '('.
+
+    SPLIT rv_name AT '(' INTO DATA(lv_head) DATA(lv_inner).
+    REPLACE ALL OCCURRENCES OF ')' IN lv_inner WITH ``.
+    IF lv_head = 'DATA' OR lv_head = 'FINAL' OR lv_head = 'FIELD-SYMBOL'.
+      rv_name = lv_inner.
+    ELSE.
+      "a functional call stands in no written place
+      CLEAR rv_name.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD tok.
+    READ TABLE it_tok INTO DATA(ls_tok) INDEX i_index.
+    IF sy-subrc = 0.
+      rv_str = ls_tok-str.
+    ENDIF.
+  ENDMETHOD.
+  METHOD find_tok.
+
+    DATA(lv_i) = i_from.
+    WHILE lv_i <= lines( it_tok ).
+      IF tok( it_tok = it_tok i_index = lv_i ) = i_kw.
+        rv_index = lv_i.
+        RETURN.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD analyse.
+
+    DATA(lt_tok) = cs_stmt-toks.
+    DATA(lv_n) = lines( lt_tok ).
+    DATA(lv_end) = lv_n.
+    IF tok( it_tok = lt_tok i_index = lv_n ) = '.'.
+      lv_end = lv_n - 1.
+    ENDIF.
+    CHECK lv_end >= 1.
+
+    "the token places that are not reads: what the statement writes, and the
+    "formal names of a call - in m( iv_x = lv_y ) the statement reads LV_Y,
+    "while IV_X is a name of the routine being called
+    DATA lt_write TYPE int4_table.
+
+    "--- what a call binds to its parameters. The mode is kept for the
+    "--- callers that ask for it; a binding counts whatever the mode is,
+    "--- as it does in VERTEX.
+    DATA(lv_mode) = ``.
+    DATA(lv_open) = abap_false.
+    DATA(lv_i) = 1.
+    WHILE lv_i <= lv_end.
+      DATA(lv_str) = tok( it_tok = lt_tok i_index = lv_i ).
+
+      IF lv_str = 'EXPORTING' OR lv_str = 'IMPORTING' OR lv_str = 'CHANGING'
+        OR lv_str = 'RECEIVING' OR lv_str = 'TABLES'.
+        lv_mode = lv_str.
+        cs_stmt-call = abap_true.
+      ELSEIF lv_str = 'EXCEPTIONS' OR lv_str = 'RAISING' OR lv_str = 'USING'.
+        CLEAR lv_mode.
+      ENDIF.
+
+      "a token that carries an opening bracket opens a call's arguments
+      IF lv_str CS '(' OR lv_str CS '->' OR lv_str CS '=>'.
+        lv_open = abap_true.
+        cs_stmt-call = abap_true.
+      ENDIF.
+
+      "FORMAL = ACTUAL, inside a section or inside a call's brackets
+      IF ( lv_mode IS NOT INITIAL OR lv_open = abap_true )
+        AND lv_i > 1
+        AND tok( it_tok = lt_tok i_index = lv_i + 1 ) = '='
+        AND lv_i + 2 <= lv_end.
+        DATA(lv_act) = tok( it_tok = lt_tok i_index = lv_i + 2 ).
+        IF lv_act(1) = '@'.
+          lv_act = substring( val = lv_act off = 1 ).
+        ENDIF.
+        APPEND lv_i TO lt_write.
+        APPEND VALUE ts_bind( formal = lv_str
+                              actual = lv_act
+                              mode   = COND string( WHEN lv_mode IS NOT INITIAL
+                                                    THEN lv_mode
+                                                    ELSE `EXPORTING` ) ) TO cs_stmt-binds.
+        "what a call hands back is written there
+        IF lv_mode = 'IMPORTING' OR lv_mode = 'CHANGING'
+          OR lv_mode = 'RECEIVING' OR lv_mode = 'TABLES'.
+          DATA(lv_out) = declared( lv_act ).
+          IF lv_out IS NOT INITIAL.
+            APPEND lv_out TO cs_stmt-targets.
+            APPEND lv_i + 2 TO lt_write.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    "--- what the statement writes
+    DATA(lv_kw) = cs_stmt-kw.
+    DATA(lv_at) = 0.
+
+    CASE lv_kw.
+
+      WHEN 'CLEAR' OR 'FREE' OR 'REFRESH' OR 'MULTIPLY' OR 'DIVIDE'.
+        lv_at = target_at( it_tok = lt_tok i_from = 2 ).
+
+      WHEN 'MOVE'.
+        DATA(lv_to) = find_tok( it_tok = lt_tok i_kw = 'TO' ).
+        IF lv_to > 0.
+          lv_at = target_at( it_tok = lt_tok i_from = lv_to + 1 ).
+          "MOVE a TO b - the right-hand side is what stands before TO
+          DATA(lv_j) = 2.
+          WHILE lv_j <= lv_to - 1.
+            READ TABLE lt_tok INTO DATA(ls_pt) INDEX lv_j.
+            IF sy-subrc = 0.
+              IF is_name( ls_pt ) = abap_true.
+                APPEND VALUE ts_piece( chain = ls_pt-str ) TO cs_stmt-pieces.
+              ELSE.
+                APPEND VALUE ts_piece( text = ls_pt-str ) TO cs_stmt-pieces.
+              ENDIF.
+            ENDIF.
+            ADD 1 TO lv_j.
+          ENDWHILE.
+        ENDIF.
+
+      WHEN 'ADD'.
+        lv_to = find_tok( it_tok = lt_tok i_kw = 'TO' ).
+        IF lv_to > 0.
+          lv_at = target_at( it_tok = lt_tok i_from = lv_to + 1 ).
+        ENDIF.
+
+      WHEN 'SUBTRACT'.
+        DATA(lv_from) = find_tok( it_tok = lt_tok i_kw = 'FROM' ).
+        IF lv_from > 0.
+          lv_at = target_at( it_tok = lt_tok i_from = lv_from + 1 ).
+        ENDIF.
+
+      WHEN 'ASSIGN'.
+        lv_to = find_tok( it_tok = lt_tok i_kw = 'TO' ).
+        IF lv_to > 0.
+          lv_at = target_at( it_tok = lt_tok i_from = lv_to + 1 ).
+        ENDIF.
+
+      WHEN 'SPLIT'.
+        "SPLIT a AT b INTO c d e - every name after INTO is written
+        DATA(lv_into) = find_tok( it_tok = lt_tok i_kw = 'INTO' ).
+        IF lv_into > 0.
+          lv_j = target_at( it_tok = lt_tok i_from = lv_into + 1 ).
+          WHILE lv_j > 0 AND lv_j <= lv_end.
+            READ TABLE lt_tok INTO DATA(ls_sp) INDEX lv_j.
+            IF sy-subrc = 0 AND is_name( ls_sp ) = abap_true.
+              DATA(lv_sn) = declared( ls_sp-str ).
+              IF lv_sn IS NOT INITIAL.
+                APPEND lv_sn TO cs_stmt-targets.
+                APPEND lv_j TO lt_write.
+              ENDIF.
+            ENDIF.
+            ADD 1 TO lv_j.
+          ENDWHILE.
+        ENDIF.
+
+      WHEN OTHERS.
+
+        "INTO / ASSIGNING / REFERENCE INTO - a SELECT, a LOOP, a READ
+        lv_into = find_tok( it_tok = lt_tok i_kw = 'INTO' ).
+        DATA(lv_asg) = find_tok( it_tok = lt_tok i_kw = 'ASSIGNING' ).
+        IF lv_asg > 0 AND ( lv_into = 0 OR lv_asg < lv_into ).
+          lv_into = lv_asg.
+        ENDIF.
+        IF lv_into > 0.
+          lv_at = target_at( it_tok = lt_tok i_from = lv_into + 1 ).
+        ELSE.
+          "a plain assignment: the operator stands second
+          DATA(lv_op) = tok( it_tok = lt_tok i_index = 2 ).
+          IF lv_op = '=' OR lv_op = '+=' OR lv_op = '-=' OR lv_op = '*='
+            OR lv_op = '/=' OR lv_op = '&&='.
+            lv_at = 1.
+            IF lv_op <> '='.
+              cs_stmt-compound = abap_true.
+            ENDIF.
+            "the right-hand side, in pieces
+            lv_j = 3.
+            WHILE lv_j <= lv_end.
+              READ TABLE lt_tok INTO DATA(ls_rp) INDEX lv_j.
+              IF sy-subrc = 0.
+                IF is_name( ls_rp ) = abap_true.
+                  APPEND VALUE ts_piece( chain = ls_rp-str ) TO cs_stmt-pieces.
+                ELSE.
+                  APPEND VALUE ts_piece( text = ls_rp-str ) TO cs_stmt-pieces.
+                ENDIF.
+              ENDIF.
+              ADD 1 TO lv_j.
+            ENDWHILE.
+          ENDIF.
+        ENDIF.
+
+    ENDCASE.
+
+    IF lv_at > 0.
+      DATA(lv_tgt) = declared( tok( it_tok = lt_tok i_index = lv_at ) ).
+      IF lv_tgt IS NOT INITIAL.
+        IF lv_tgt(1) = '@'.
+          lv_tgt = substring( val = lv_tgt off = 1 ).
+        ENDIF.
+        APPEND lv_tgt TO cs_stmt-targets.
+        APPEND lv_at TO lt_write.
+      ENDIF.
+    ENDIF.
+
+    "--- what it reads: every name that does not stand in a written place.
+    "--- In a SELECT only the host variables are names of the program; the
+    "--- rest are columns and tables of the database.
+    DATA(lv_sql) = xsdbool( lv_kw = 'SELECT' OR lv_kw = 'WITH'
+                            OR lv_kw = 'UPDATE' OR lv_kw = 'DELETE'
+                            OR lv_kw = 'INSERT' OR lv_kw = 'MODIFY' ).
+    IF lv_sql = abap_true.
+      READ TABLE lt_tok TRANSPORTING NO FIELDS
+        WITH KEY str = 'FROM'.
+      IF sy-subrc <> 0 AND lv_kw <> 'SELECT'.
+        "INSERT itab / DELETE itab is no database statement
+        CLEAR lv_sql.
+      ENDIF.
+    ENDIF.
+
+    lv_i = 1.
+    WHILE lv_i <= lv_end.
+      READ TABLE lt_tok INTO DATA(ls_tok) INDEX lv_i.
+      IF sy-subrc = 0 AND is_name( ls_tok ) = abap_true
+        AND ( lv_sql = abap_false OR ls_tok-str CS '@' ).
+        READ TABLE lt_write TRANSPORTING NO FIELDS WITH KEY table_line = lv_i.
+        IF sy-subrc <> 0.
+          DATA(lv_rd) = ls_tok-str.
+          IF lv_rd(1) = '@'.
+            lv_rd = substring( val = lv_rd off = 1 ).
+          ENDIF.
+          READ TABLE cs_stmt-reads TRANSPORTING NO FIELDS WITH KEY table_line = lv_rd.
+          IF sy-subrc <> 0.
+            APPEND lv_rd TO cs_stmt-reads.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    "X = X + 1 keeps the value it had
+    LOOP AT cs_stmt-targets INTO DATA(lv_own).
+      READ TABLE cs_stmt-reads TRANSPORTING NO FIELDS WITH KEY table_line = lv_own.
+      IF sy-subrc = 0.
+        cs_stmt-compound = abap_true.
+        EXIT.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD target_at.
+
+    DATA(lv_i) = i_from.
+    WHILE lv_i <= lines( it_tok ).
+      DATA(lv_str) = tok( it_tok = it_tok i_index = lv_i ).
+      IF lv_str = 'TABLE' OR lv_str = '@' OR lv_str = 'CORRESPONDING'
+        OR lv_str = 'FIELDS' OR lv_str = 'OF' OR lv_str = 'NEW'.
+        ADD 1 TO lv_i.
+        CONTINUE.
+      ENDIF.
+      IF lv_str = 'DATA' AND tok( it_tok = it_tok i_index = lv_i + 1 ) = '('.
+        ADD 2 TO lv_i.
+        CONTINUE.
+      ENDIF.
+      rv_index = lv_i.
+      RETURN.
+    ENDWHILE.
+
+  ENDMETHOD.
+
+ENDCLASS.
+
 CLASS zcl_smd_source_parser IMPLEMENTATION.
 
   METHOD parse_tokens.
@@ -3158,6 +7680,50 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
       o_scan = NEW cl_ci_scan( p_include = source-source ).
 
       source-include = i_program.
+
+      "Keep declared type expressions before RTTS replaces them with %_T names.
+      DATA: declared TYPE zcl_smd_window=>ts_int_tabs,
+            decl_event TYPE string,
+            decl_kind TYPE string,
+            collecting TYPE abap_bool.
+      LOOP AT o_scan->statements INTO DATA(decl_stmt).
+        READ TABLE o_scan->tokens INDEX decl_stmt-from INTO DATA(decl_token).
+        DATA(decl_kw) = decl_token-str.
+        IF decl_kw = 'METHOD' OR decl_kw = 'FORM'.
+          decl_kind = decl_kw.
+          READ TABLE o_scan->tokens INDEX decl_stmt-from + 1 INTO decl_token.
+          decl_event = decl_token-str.
+        ELSEIF decl_kw = 'ENDMETHOD' OR decl_kw = 'ENDFORM'.
+          CLEAR: decl_event, decl_kind.
+        ENDIF.
+        CHECK decl_kw = 'DATA' OR decl_kw = 'CLASS-DATA' OR decl_kw = 'STATICS'
+           OR decl_kw = 'PARAMETERS'.
+        CLEAR: declared, collecting.
+        declared-eventtype = decl_kind.
+        declared-eventname = decl_event.
+        READ TABLE o_scan->tokens INDEX decl_stmt-from + 1 INTO decl_token.
+        declared-name = decl_token-str.
+        CHECK declared-name <> 'BEGIN' AND declared-name <> 'END'.
+        LOOP AT o_scan->tokens INTO decl_token FROM decl_stmt-from + 2 TO decl_stmt-to.
+          IF decl_token-str = 'VALUE' OR decl_token-str = 'READ-ONLY'
+             OR decl_token-str = 'WITH' OR decl_token-str = '.'.
+            EXIT.
+          ENDIF.
+          IF decl_token-str = 'TYPE' OR decl_token-str = 'LIKE'.
+            collecting = abap_true.
+            IF decl_token-str = 'LIKE'.
+              declared-type = 'LIKE'.
+            ENDIF.
+            CONTINUE.
+          ENDIF.
+          IF collecting = abap_true.
+            declared-type = condense( |{ declared-type } { decl_token-str }| ).
+          ENDIF.
+        ENDLOOP.
+        IF declared-type IS NOT INITIAL.
+          APPEND declared TO int_tables.
+        ENDIF.
+      ENDLOOP.
 
       o_statement = cl_cikzn_scan_iterator_factory=>get_statement_iterator( ciscan = o_scan ).
       o_procedure = cl_cikzn_scan_iterator_factory=>get_procedure_iterator( ciscan = o_scan ).
@@ -3220,7 +7786,7 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
           IF param-param IS INITIAL. "No params - save empty row if no params
             READ TABLE source-t_params WITH KEY event = param-event name = param-name TRANSPORTING NO FIELDS.
             IF sy-subrc <> 0.
-              CLEAR param-type.
+              CLEAR: param-type, param-direction.
               APPEND param TO source-t_params.
             ENDIF.
           ENDIF.
@@ -3313,6 +7879,7 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
 
           IF word = 'USING' OR word = 'IMPORTING'.
             param-type = 'I'.
+            param-direction = 'I'.
             CLEAR: type, par.
           ELSEIF word = 'CHANGING' OR word = 'EXPORTING' OR word = 'RETURNING'.
 
@@ -3322,6 +7889,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
             ENDIF.
 
             param-type = 'E'.
+            param-direction = SWITCH #( word WHEN 'CHANGING' THEN 'C'
+                                              WHEN 'RETURNING' THEN 'R' ELSE 'E' ).
             CLEAR: type, par.
           ELSEIF word = 'OPTIONAL' OR word = 'PREFERRED'.
             CONTINUE.
@@ -3742,6 +8311,10 @@ CLASS zcl_smd_settings IMPLEMENTATION.
         name = 'Variables history'
         flag = boolc( io_window->m_varhist IS NOT INITIAL )
         info = 'Record every variable change - needed for the history search' )
+      ( id   = 'INCLSTD'
+        name = 'Include standard object instances'
+        flag = boolc( io_window->m_include_std_objects IS NOT INITIAL )
+        info = 'Record attributes of standard SAP object instances' )
       ( id   = 'CODE'
         name = 'Only Z code'
         flag = boolc( io_window->m_zcode IS NOT INITIAL )
@@ -3806,6 +8379,8 @@ CLASS zcl_smd_settings IMPLEMENTATION.
           mo_window->m_history = lv_on.
         WHEN 'VARHIST'.
           mo_window->m_varhist = lv_on.
+        WHEN 'INCLSTD'.
+          mo_window->m_include_std_objects = lv_on.
         WHEN 'CODE'.
           mo_window->m_zcode = lv_on.
         WHEN 'ENGINE'.
@@ -3815,6 +8390,8 @@ CLASS zcl_smd_settings IMPLEMENTATION.
       ENDCASE.
 
     ENDLOOP.
+
+    mo_window->update_history_slider( ).
 
   ENDMETHOD.
   METHOD on_box_close.
@@ -4377,209 +8954,482 @@ CLASS ZCL_SMD_SEL_OPT IMPLEMENTATION.
 ENDCLASS.
 
 CLASS zcl_smd_rtti_tree IMPLEMENTATION.
-
   METHOD constructor.
 
-    super->constructor( ).
     mo_debugger = i_debugger.
 
-    cl_salv_tree=>factory(
+    DATA(lo_tree_cont) = i_cont.
+    IF mo_debugger IS BOUND AND i_type = 'L'.
+      mo_splitter = NEW #( parent = i_cont rows = 2 columns = 1 ).
+      mo_splitter->set_row_height( id = 1 height = 7 ).
+      mo_toolbar = NEW #( parent = mo_splitter->get_container( row = 1 column = 1 ) ).
+      lo_tree_cont = mo_splitter->get_container( row = 2 column = 1 ).
+    ENDIF.
+
+    CREATE OBJECT m_tree
       EXPORTING
-        r_container = i_cont
-      IMPORTING
-        r_salv_tree = m_tree
+        parent              = lo_tree_cont
+        node_selection_mode = cl_gui_column_tree=>node_sel_mode_single
+        item_selection      = abap_true
+        no_html_header      = abap_true
+        no_toolbar          = abap_false "standard toolbar for now
+      EXCEPTIONS
+        OTHERS              = 1.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    ms_hdr = VALUE treev_hhdr( heading = i_header width = 30 ).
+    DATA(ls_hdr)  = ms_hdr.
+    DATA(lt_fcat) = build_fcat( ).
+
+    CALL METHOD m_tree->set_table_for_first_display
+      EXPORTING
+        is_hierarchy_header = ls_hdr
       CHANGING
-        t_table     = tree_table ).
-
-    DATA(o_setting) =  m_tree->get_tree_settings( ).
-    o_setting->set_hierarchy_header( i_header ).
-    o_setting->set_hierarchy_size( 30 ).
-    o_setting->set_hierarchy_icon( CONV #( icon_tree ) ).
-
-    DATA(o_columns) = m_tree->get_columns( ).
-    o_columns->set_optimize( abap_true ).
-
-    o_columns->get_column( 'VALUE' )->set_short_text( 'Value' ).
-    o_columns->get_column( 'INSTANCE' )->set_short_text( 'Instance' ).
-    o_columns->get_column( 'FULLNAME' )->set_visible( abap_false ).
-    o_columns->get_column( 'PATH' )->set_visible( abap_false ).
-    o_columns->get_column( 'TYPENAME' )->set_short_text( 'Type' ).
-    o_columns->get_column( 'TYPENAME' )->set_medium_text( 'Absolute Type' ).
+        it_outtab           = mt_outtab
+        it_fieldcatalog     = lt_fcat.
 
     add_buttons( i_type ).
 
-    DATA(o_event) = m_tree->get_event( ) .
-    SET HANDLER hndl_double_click
-                hndl_user_command FOR o_event.
+    m_tree->set_registered_events( events = VALUE #(
+      ( eventid = cl_tree_control_base=>eventid_node_double_click appl_event = space )
+      ( eventid = cl_item_tree_control=>eventid_item_double_click appl_event = space )
+      ( eventid = cl_tree_control_base=>eventid_expand_no_children appl_event = space ) ) ).
+    SET HANDLER hndl_double_click FOR m_tree.
+    SET HANDLER hndl_item_double_click FOR m_tree.
+    SET HANDLER hndl_expand_nc FOR m_tree.
 
     m_globals = '01'.
-    m_tree->display( ).
 
   ENDMETHOD.
+  METHOD build_fcat.
 
+    "only what is worth showing - the rest of the row carries identity
+    rt_fcat = VALUE #(
+      ( fieldname = 'VALUE'    coltext = 'Value'    outputlen = 30
+        inttype = 'C' intlen = 128 datatype = 'CHAR' )
+      ( fieldname = 'TYPENAME' coltext = 'Type'     scrtext_m = 'Absolute Type' outputlen = 20
+        inttype = 'C' intlen = 60  datatype = 'CHAR' )
+      ( fieldname = 'INSTANCE' coltext = 'Instance' outputlen = 20
+        inttype = 'C' intlen = 60  datatype = 'CHAR' )
+      ( fieldname = 'KIND'     tech = abap_true
+        inttype = 'C' intlen = 1   datatype = 'CHAR' )
+      ( fieldname = 'FULLNAME' tech = abap_true
+        inttype = 'C' intlen = 132 datatype = 'CHAR' )
+      ( fieldname = 'PATH'     tech = abap_true
+        inttype = 'C' intlen = 132 datatype = 'CHAR' ) ).
+
+  ENDMETHOD.
   METHOD add_buttons.
 
-    DATA(o_functions) = m_tree->get_functions( ).
-    o_functions->set_all( ).
+    CHECK mo_toolbar IS BOUND AND i_type = 'L'.
 
-    o_functions->set_group_layout( abap_false ).
-    o_functions->set_group_aggregation( abap_false ).
-    o_functions->set_group_print( abap_false ).
+    DATA(lt_buttons) = VALUE ttb_button(
+      ( function = 'REFRESH' icon = CONV #( icon_refresh ) quickinfo = 'Load / refresh variables' )
+      ( function = 'INITIALS' icon = CONV #( icon_start_viewer ) text = 'Initials' quickinfo = 'Show/hide initial values' )
+      ( function = 'LOCALS' icon = CONV #( icon_foreign_trade ) text = 'Locals' quickinfo = 'Show/hide local variables' )
+      ( function = 'GLOBALS' icon = CONV #( icon_foreign_trade ) text = 'Globals' quickinfo = 'Show/hide global variables' )
+      ( function = 'SYST' icon = CONV #( icon_foreign_trade ) text = 'SYST' quickinfo = 'Show/hide system variables' )
+      ( function = 'CLASS_DATA' icon = CONV #( icon_oo_class_attribute ) text = 'CLASS-DATA' quickinfo = 'Show/hide class data' )
+      ( function = 'LDB' icon = CONV #( icon_biw_report_view ) text = 'LDB' quickinfo = 'Show/hide logical database variables' ) ).
+    mo_toolbar->add_button_group( lt_buttons ).
 
-    CHECK mo_debugger IS NOT INITIAL AND i_type = 'L'.
-
-    o_functions->add_function(
-      name     = 'INITIALS'
-      icon     = CONV #( icon_start_viewer )
-      text     = 'Initials'
-      tooltip  = 'Show/hide initial values'
-      position = if_salv_c_function_position=>right_of_salv_functions ).
-
-    o_functions->add_function(
-      name     = 'LOCALS'
-      icon     = CONV #( icon_foreign_trade )
-      text     = 'Locals'
-      tooltip  = 'Show/hide locals variables'
-      position = if_salv_c_function_position=>right_of_salv_functions ).
-
-    o_functions->add_function(
-      name     = 'GLOBALS'
-      icon     = CONV #( icon_foreign_trade )
-      text     = 'Globals'
-      tooltip  = 'Show/hide global variables'
-      position = if_salv_c_function_position=>right_of_salv_functions ).
-
-    o_functions->add_function(
-      name     = 'SYST'
-      icon     = CONV #( icon_foreign_trade )
-      text     = 'SYST'
-      tooltip  = 'Show/hide SY sructure'
-      position = if_salv_c_function_position=>right_of_salv_functions ).
-
-    o_functions->add_function(
-      name     = 'CLASS_DATA'
-      icon     = CONV #( icon_oo_class_attribute )
-      text     = 'CLASS-DATA'
-      tooltip  = 'Show/hide Class-Data variables (global)'
-      position = if_salv_c_function_position=>right_of_salv_functions ).
-
-    o_functions->add_function(
-      name     = 'LDB'
-      icon     = CONV #( icon_biw_report_view )
-      text     = 'LDB'
-      tooltip  = 'Show/hide Local Data Base variables (global)'
-      position = if_salv_c_function_position=>right_of_salv_functions ).
-
-    o_functions->add_function(
-      name     = 'REFRESH'
-      icon     = CONV #( icon_refresh )
-      text     = ''
-      tooltip  = 'Refresh'
-      position = if_salv_c_function_position=>left_of_salv_functions ).
+    DATA: lt_events TYPE cntl_simple_events,
+          ls_event  LIKE LINE OF lt_events.
+    ls_event-eventid = cl_gui_toolbar=>m_id_function_selected.
+    ls_event-appl_event = space.
+    APPEND ls_event TO lt_events.
+    mo_toolbar->set_registered_events( events = lt_events ).
+    SET HANDLER hndl_user_command FOR mo_toolbar.
 
   ENDMETHOD.
+  METHOD map_rel.
 
+    CASE i_rel.
+      WHEN if_salv_c_node_relation=>first_child.
+        r_rel = cl_gui_column_tree=>relat_first_child.
+      WHEN if_salv_c_node_relation=>next_sibling.
+        r_rel = cl_gui_column_tree=>relat_next_sibling.
+      WHEN if_salv_c_node_relation=>previous_sibling.
+        r_rel = cl_gui_column_tree=>relat_prev_sibling.
+      WHEN OTHERS.
+        r_rel = cl_gui_column_tree=>relat_last_child.
+    ENDCASE.
+
+  ENDMETHOD.
+  METHOD insert_node.
+
+    DATA(ls_layout) = VALUE lvc_s_layn( n_image   = i_icon
+                                        exp_image = i_icon
+                                        isfolder  = i_folder
+                                        style     = i_style ).
+
+    CALL METHOD m_tree->add_node
+      EXPORTING
+        i_relat_node_key = i_parent
+        i_relationship   = i_rel
+        is_outtab_line   = is_row
+        i_node_text      = i_text
+        is_node_layout   = ls_layout
+      IMPORTING
+        e_new_node_key   = r_key
+      EXCEPTIONS
+        OTHERS           = 1.
+
+    IF sy-subrc <> 0.
+      CLEAR r_key.
+      RETURN.
+    ENDIF.
+
+    m_dirty = abap_true. "a node appeared - the structure changed
+
+  ENDMETHOD.
+  METHOD update_node.
+
+    "the cheap path: only this row is marked, FRONTEND_UPDATE sends it alone
+    CALL METHOD m_tree->change_node
+      EXPORTING
+        i_node_key    = i_key
+        i_outtab_line = is_row
+        i_node_text   = i_text
+      EXCEPTIONS
+        OTHERS        = 1.
+
+    IF sy-subrc = 0.
+      m_dirty = abap_true.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD upsert_node.
+
+    DATA: lv_parent TYPE lvc_nkey,
+          lv_rel    TYPE salv_de_node_relation.
+
+    lv_rel = i_rel.
+
+    "a class attribute hangs under its Public/Private/Protected node
+    IF is_var-cl_leaf IS NOT INITIAL.
+      add_obj_nodes( is_var = is_var ).
+      READ TABLE mt_classes_leaf WITH KEY name = is_var-parent
+                                          type = is_var-cl_leaf INTO DATA(leaf).
+      IF sy-subrc = 0.
+        lv_parent = leaf-key.
+      ENDIF.
+    ELSE.
+      lv_parent = i_parent_key.
+    ENDIF.
+
+    IF lv_parent IS INITIAL.
+      lv_parent = i_parent_key.
+      lv_rel    = i_rel.
+    ENDIF.
+
+    DATA(lv_node) = find_var_node( is_var-name ).
+
+    IF lv_node IS NOT INITIAL.
+      READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
+      IF sy-subrc = 0.
+
+        IF i_check_type IS INITIAL OR is_var-type = var-type.
+
+          "same variable: refresh the row when the value moved, otherwise
+          "leave the node alone. Either way the caller gets its key - the
+          "components of a structure are attached to it.
+          DATA(lv_changed) = abap_false.
+          IF i_check_value = abap_true.
+            TRY.
+                ASSIGN var-ref->* TO FIELD-SYMBOL(<old>).
+                DATA(lv_old_ok) = xsdbool( sy-subrc = 0 ).
+                ASSIGN ir_ref->* TO FIELD-SYMBOL(<new>).
+                IF lv_old_ok = abap_true AND sy-subrc = 0 AND <old> NE <new>.
+                  lv_changed = abap_true.
+                ENDIF.
+              CATCH cx_root.
+                lv_changed = abap_true. "not comparable - treat as changed
+            ENDTRY.
+          ENDIF.
+
+          IF lv_changed = abap_true.
+            update_node( i_key = lv_node is_row = is_row i_text = i_text ).
+            READ TABLE mt_vars ASSIGNING FIELD-SYMBOL(<upd>) WITH KEY name = is_var-name.
+            IF sy-subrc = 0.
+              <upd>-ref  = ir_ref.
+              <upd>-step = mo_debugger->m_step.
+              IF i_type IS NOT INITIAL.
+                <upd>-type = i_type.
+              ENDIF.
+            ENDIF.
+          ENDIF.
+
+          r_key = lv_node.
+          RETURN.
+        ENDIF.
+
+        "another type behind the same name: the node is really replaced
+        lv_parent = var-key.
+        lv_rel    = if_salv_c_node_relation=>next_sibling.
+        DELETE mt_vars WHERE name = is_var-name.
+      ENDIF.
+    ENDIF.
+
+    r_key = insert_node( i_parent = lv_parent
+                         i_rel    = map_rel( lv_rel )
+                         is_row   = is_row
+                         i_text   = i_text
+                         i_icon   = i_icon
+                         i_folder = i_folder ).
+    IF r_key IS INITIAL.
+      "stale sibling or parent key - retry straight under the parent
+      r_key = insert_node( i_parent = i_parent_key
+                           i_rel    = map_rel( i_rel )
+                           is_row   = is_row
+                           i_text   = i_text
+                           i_icon   = i_icon
+                           i_folder = i_folder ).
+      IF r_key IS INITIAL.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<vars>).
+    <vars>-key       = r_key.
+    <vars>-stack     = mo_debugger->ms_stack-stacklevel.
+    <vars>-step      = mo_debugger->m_step.
+    <vars>-program   = mo_debugger->mo_window->m_prg-program.
+    <vars>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
+    <vars>-eventname = mo_debugger->mo_window->m_prg-eventname.
+    <vars>-leaf      = m_leaf.
+    <vars>-name      = is_var-name.
+    <vars>-short     = is_var-short.
+    <vars>-ref       = ir_ref.
+    <vars>-cl_leaf   = is_var-cl_leaf.
+    <vars>-path      = is_var-path.
+    <vars>-type      = i_type.
+
+    IF lv_rel = if_salv_c_node_relation=>next_sibling AND lv_node IS NOT INITIAL.
+      purge_node( lv_node ).
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD find_var_node.
+
+    READ TABLE mt_vars WITH KEY name = i_name INTO DATA(var).
+    IF sy-subrc = 0.
+      r_key = var-key.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD purge_node.
+
+    CHECK i_key IS NOT INITIAL.
+
+    "the subtree goes with the node, so its keys must go from the tables too
+    DATA(lt_children) = VALUE lvc_t_nkey( ).
+    CALL METHOD m_tree->get_subtree
+      EXPORTING
+        i_node_key       = i_key
+      IMPORTING
+        et_subtree_nodes = lt_children
+      EXCEPTIONS
+        OTHERS           = 1.
+
+    IF sy-subrc = 0.
+      LOOP AT lt_children INTO DATA(lv_child).
+        DELETE mt_vars WHERE key = lv_child.
+        DELETE mt_classes_leaf WHERE key = lv_child.
+      ENDLOOP.
+    ENDIF.
+
+    DELETE mt_vars WHERE key = i_key.
+    DELETE mt_classes_leaf WHERE key = i_key.
+
+    CALL METHOD m_tree->delete_subtree
+      EXPORTING
+        i_node_key = i_key
+      EXCEPTIONS
+        OTHERS     = 1.
+
+    m_dirty = abap_true. "a node disappeared - the structure changed
+
+  ENDMETHOD.
+  METHOD delete_node.
+
+    READ TABLE mt_vars WITH KEY key = i_key TRANSPORTING NO FIELDS.
+    CHECK sy-subrc = 0.
+    purge_node( i_key ).
+
+  ENDMETHOD.
   METHOD clear.
 
-    m_tree->get_nodes( )->delete_all( ).
+    m_dirty = abap_true.
+    m_tree->delete_all_nodes( EXCEPTIONS OTHERS = 1 ).
 
-    CLEAR: m_globals_key,
+    CLEAR: main_node_key,
+           m_globals_key,
            m_locals_key,
            m_syst_key,
            m_ldb_key,
            m_class_key,
            mt_vars,
-           mt_classes_leaf.
+           mt_classes_leaf,
+           mt_expand.
 
   ENDMETHOD.
+  METHOD paint_var.
 
+    DATA ls_row TYPE ts_table.
+
+    DATA(lv_key) = find_var_node( i_name ).
+    CHECK lv_key IS NOT INITIAL.
+
+    "i_outtab_line is mandatory even when only the style changes, so the row
+    "is read back and handed over unchanged
+    CALL METHOD m_tree->get_outtab_line
+      EXPORTING
+        i_node_key    = lv_key
+      IMPORTING
+        e_outtab_line = ls_row
+      EXCEPTIONS
+        OTHERS        = 1.
+    CHECK sy-subrc = 0.
+
+    "LVC_S_LACN, not LVC_S_LAYN: change_node needs the update flags that say
+    "which attributes of the layout are to be applied
+    CALL METHOD m_tree->change_node
+      EXPORTING
+        i_node_key     = lv_key
+        i_outtab_line  = ls_row
+        is_node_layout = VALUE lvc_s_lacn( style = i_style u_style = abap_true )
+      EXCEPTIONS
+        OTHERS         = 1.
+
+    IF sy-subrc = 0.
+      m_dirty = abap_true.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD reset_styles.
+
+    DATA ls_row TYPE ts_table.
+
+    LOOP AT mt_vars INTO DATA(var) WHERE key IS NOT INITIAL.
+
+      CALL METHOD m_tree->get_outtab_line
+        EXPORTING
+          i_node_key    = var-key
+        IMPORTING
+          e_outtab_line = ls_row
+        EXCEPTIONS
+          OTHERS        = 1.
+      CHECK sy-subrc = 0.
+
+      CALL METHOD m_tree->change_node
+        EXPORTING
+          i_node_key     = var-key
+          i_outtab_line  = ls_row
+          is_node_layout = VALUE lvc_s_lacn( style   = cl_gui_column_tree=>style_default
+                                             u_style = abap_true )
+        EXCEPTIONS
+          OTHERS         = 1.
+    ENDLOOP.
+
+    m_dirty = abap_true.
+
+  ENDMETHOD.
+  METHOD display.
+
+    "No skipping on m_dirty here. Gating the update on it was my own
+    "optimization and it is what left the tree empty: the flag does not
+    "cover every path that changes the control, and a missed update means
+    "nodes that exist in the model are never shown. Send always; the saving
+    "can come back once it is clear which paths really change something.
+
+    LOOP AT mt_expand INTO DATA(lv_key).
+      m_tree->expand_node( EXPORTING i_node_key = lv_key EXCEPTIONS OTHERS = 1 ).
+    ENDLOOP.
+    CLEAR mt_expand.
+
+    m_tree->frontend_update( EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc = 0.
+      CLEAR m_dirty.
+    ENDIF.
+
+  ENDMETHOD.
   METHOD traverse.
 
     ASSIGN ir_up->* TO FIELD-SYMBOL(<new>).
     IF <new> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
-      me->del_variable( CONV #( is_var-name )  ).
+      purge_node( find_var_node( is_var-name ) ).
       RETURN.
     ENDIF.
 
     CASE io_type_descr->kind.
       WHEN c_kind-struct.
         IF i_struc_name IS SUPPLIED.
-          e_root_key = traverse_struct( io_type_descr  = io_type_descr
-                                        i_parent_key  = i_parent_key
-                                        i_rel         = i_rel
-                                        is_var         = is_var
-                                        ir_up          = ir_up
+          e_root_key = traverse_struct( io_type_descr       = io_type_descr
+                                        i_parent_key        = i_parent_key
+                                        i_rel               = i_rel
+                                        is_var              = is_var
+                                        ir_up               = ir_up
                                         i_parent_calculated = i_parent_calculated
-                                        i_struc_name  = i_struc_name ).
+                                        i_struc_name        = i_struc_name ).
         ELSE.
-          e_root_key = traverse_struct( io_type_descr  = io_type_descr
-                                        i_parent_key  = i_parent_key
-                                        i_rel         = i_rel
-                                        is_var         = is_var
-                                        ir_up          = ir_up
+          e_root_key = traverse_struct( io_type_descr       = io_type_descr
+                                        i_parent_key        = i_parent_key
+                                        i_rel               = i_rel
+                                        is_var              = is_var
+                                        ir_up               = ir_up
                                         i_parent_calculated = i_parent_calculated ).
         ENDIF.
 
       WHEN c_kind-table.
-        e_root_key = traverse_table( io_type_descr  = io_type_descr
-                                     i_parent_key  = i_parent_key
-                                     i_rel         = i_rel
-                                     is_var         = is_var
-                                     ir_up          = ir_up
+        e_root_key = traverse_table( io_type_descr       = io_type_descr
+                                     i_parent_key        = i_parent_key
+                                     i_rel               = i_rel
+                                     is_var              = is_var
+                                     ir_up               = ir_up
                                      i_parent_calculated = i_parent_calculated ).
-      WHEN c_kind-elem.
-        e_root_key = traverse_elem( io_type_descr  = io_type_descr
-                                    i_parent_key  = i_parent_key
-                                    i_rel         = i_rel
-                                    is_var         = is_var
-                                    i_parent_calculated = i_parent_calculated ).
 
+      WHEN c_kind-elem.
+        e_root_key = traverse_elem( io_type_descr       = io_type_descr
+                                    i_parent_key        = i_parent_key
+                                    i_rel               = i_rel
+                                    is_var              = is_var
+                                    i_parent_calculated = i_parent_calculated ).
     ENDCASE.
 
   ENDMETHOD.
-
   METHOD traverse_struct.
-    DATA: component      TYPE abap_component_tab,
-          o_struct_descr TYPE REF TO cl_abap_structdescr,
+
+    DATA: o_struct_descr TYPE REF TO cl_abap_structdescr,
           tree           TYPE ts_table,
           text           TYPE lvc_value,
-          key            TYPE salv_de_node_key,
+          key            TYPE lvc_nkey,
           rel            TYPE salv_de_node_relation,
-          icon           TYPE salv_de_tree_image.
+          icon           TYPE tv_image,
+          split          TYPE TABLE OF string.
 
-    ASSIGN is_var-ref->* TO FIELD-SYMBOL(<new_value>).
     rel = i_rel.
     o_struct_descr ?= io_type_descr.
-    tree-ref =  ir_up.
+
     IF is_var-instance NE '{A:initial}'.
-      "ls_tree-typename = o_struct_descr->absolute_name.
-      "REPLACE FIRST OCCURRENCE OF '\TYPE=' IN tree-typename+0(6) WITH ''.
-      DATA: split TYPE TABLE OF string.
       SPLIT o_struct_descr->absolute_name AT '\TYPE=' INTO TABLE split.
       tree-typename = split[ lines( split ) ].
-
       IF tree-typename+0(1) = '%'.
         tree-typename = |{ o_struct_descr->type_kind }({ o_struct_descr->length / 2 })|.
       ENDIF.
     ENDIF.
 
     tree-kind = o_struct_descr->type_kind.
+    icon = COND #( WHEN m_icon IS INITIAL THEN CONV tv_image( icon_structure ) ELSE m_icon ).
 
-    IF m_icon IS INITIAL.
-      icon = icon_structure.
-    ELSE.
-      icon = m_icon.
-    ENDIF.
-
-    text = is_var-short.
+    text          = is_var-short.
     tree-fullname = is_var-name.
-    tree-path = is_var-path.
+    tree-path     = is_var-path.
 
-    "own new method
     IF is_var-cl_leaf IS NOT INITIAL.
-
-      add_obj_nodes( EXPORTING is_var = is_var ).
-
+      add_obj_nodes( is_var = is_var ).
       READ TABLE mt_classes_leaf WITH KEY name = is_var-parent type = is_var-cl_leaf INTO DATA(leaf).
       IF sy-subrc = 0.
         key = leaf-key.
@@ -4593,108 +9443,70 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       rel = i_rel.
     ENDIF.
 
-    IF  ( i_struc_name IS SUPPLIED AND i_struc_name IS NOT INITIAL ) OR i_struc_name IS NOT SUPPLIED.
-      IF text IS NOT INITIAL.
+    IF ( i_struc_name IS SUPPLIED AND i_struc_name IS NOT INITIAL ) OR i_struc_name IS NOT SUPPLIED.
 
-        DATA(nodes) = m_tree->get_nodes( )->get_all_nodes( ).
-        LOOP AT nodes INTO DATA(node).
-          DATA(lr_row) = node-node->get_data_row( ).
-          FIELD-SYMBOLS <row> TYPE ts_table.
-          ASSIGN lr_row->* TO <row>.
-          IF <row>-fullname = is_var-name.
-            DATA(o_node) = node-node.
-            EXIT.
-          ENDIF.
-        ENDLOOP.
+      DATA(lv_node) = find_var_node( is_var-name ).
 
-        IF o_node IS NOT INITIAL.
-          READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
-          IF sy-subrc = 0.
-            IF o_node IS NOT INITIAL.
-              TRY.
-                  FIELD-SYMBOLS: <old_value> TYPE any.
-                  ASSIGN var-ref->* TO <old_value>.
-                  IF sy-subrc = 0.
-                    IF is_var-type = var-type.
-                      RETURN.
-                    ELSE.
-                      key = var-key.
-                      rel = if_salv_c_node_relation=>next_sibling.
-                      DELETE mt_vars WHERE name = is_var-name.
-                    ENDIF.
-                  ENDIF.
-                CATCH cx_root.
-                  DELETE mt_vars WHERE name = is_var-name.
-              ENDTRY.
-
-            ENDIF.
+      IF lv_node IS NOT INITIAL.
+        READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
+        IF sy-subrc = 0.
+          IF is_var-type = var-type.
+            "the components hang under this node, so the caller needs its
+            "key - returning blank attached them to no parent at all
+            e_root_key = lv_node.
+            RETURN.
           ENDIF.
         ENDIF.
       ENDIF.
 
-      TRY.
-          e_root_key = m_tree->get_nodes( )->add_node(
-                 related_node   = key
-                 relationship   = rel
-                 data_row       = tree
-                 collapsed_icon = icon
-                 expanded_icon  = icon
-                 text           = text
-                 folder         = abap_false )->get_key( ).
-        CATCH cx_root.
-          "stale sibling key (tree rebuilt too fast between steps) - retry as a fresh
-          "node directly under the parent instead of dumping the whole debug session
-          rel = i_rel.
-          TRY.
-              e_root_key = m_tree->get_nodes( )->add_node(
-                     related_node   = i_parent_key
-                     relationship   = rel
-                     data_row       = tree
-                     collapsed_icon = icon
-                     expanded_icon  = icon
-                     text           = text
-                     folder         = abap_false )->get_key( ).
-            CATCH cx_root.
-              "give up on this single node rather than crash the session
-              RETURN.
-          ENDTRY.
-      ENDTRY.
+      e_root_key = insert_node( i_parent = key
+                                i_rel    = map_rel( rel )
+                                is_row   = tree
+                                i_text   = text
+                                i_icon   = icon
+                                i_folder = abap_true ).
+      IF e_root_key IS INITIAL.
+        "Retry without the optional class branch.
+        e_root_key = insert_node( i_parent = i_parent_key
+                                  i_rel    = map_rel( i_rel )
+                                  is_row   = tree
+                                  i_text   = text
+                                  i_icon   = icon
+                                  i_folder = abap_true ).
+        IF e_root_key IS INITIAL.
+          RETURN.
+        ENDIF.
+      ENDIF.
 
       APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<vars>).
-      <vars>-key = e_root_key.
-      <vars>-stack = mo_debugger->ms_stack-stacklevel.
-      <vars>-step  = mo_debugger->m_step - mo_debugger->m_step_delta.
+      <vars>-key       = e_root_key.
+      <vars>-stack     = mo_debugger->ms_stack-stacklevel.
+      <vars>-step      = mo_debugger->m_step.
       <vars>-program   = mo_debugger->mo_window->m_prg-program.
       <vars>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
       <vars>-eventname = mo_debugger->mo_window->m_prg-eventname.
-      <vars>-leaf  = m_leaf.
-      <vars>-name  = is_var-name.
-      <vars>-short = is_var-short.
-      <vars>-ref  = ir_up.
-      <vars>-cl_leaf = is_var-cl_leaf.
-      <vars>-path = is_var-path.
-      <vars>-type = o_struct_descr->absolute_name.
-
+      <vars>-leaf      = m_leaf.
+      <vars>-name      = is_var-name.
+      <vars>-short     = is_var-short.
+      <vars>-ref       = ir_up.
+      <vars>-cl_leaf   = is_var-cl_leaf.
+      <vars>-path      = is_var-path.
+      <vars>-type      = o_struct_descr->absolute_name.
     ENDIF.
 
-    IF rel = if_salv_c_node_relation=>next_sibling AND o_node IS NOT INITIAL.
-      "purge also removes subtree keys (components, class leafs) from the tables
-      purge_node( o_node ).
+    IF e_root_key IS NOT INITIAL AND lv_node IS NOT INITIAL.
+      purge_node( lv_node ).
     ENDIF.
+
   ENDMETHOD.
-
   METHOD traverse_elem.
 
     DATA: o_elem_descr TYPE REF TO cl_abap_elemdescr,
           tree         TYPE ts_table,
           text         TYPE lvc_value,
-          icon         TYPE salv_de_tree_image,
-          key          TYPE salv_de_node_key,
-          rel          TYPE salv_de_node_relation.
+          icon         TYPE tv_image.
 
     o_elem_descr ?= io_type_descr.
-    tree-ref = is_var-ref.
-    rel = i_rel.
 
     IF is_var-instance NE '{A:initial}'.
       tree-typename = o_elem_descr->absolute_name.
@@ -4709,190 +9521,70 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     ASSIGN is_var-ref->* TO FIELD-SYMBOL(<new_value>).
     IF i_value IS SUPPLIED.
       tree-value = i_value.
-    ELSE.
-      IF <new_value> IS NOT INITIAL.
-        tree-value = <new_value>.
-      ENDIF.
+    ELSEIF <new_value> IS NOT INITIAL.
+      tree-value = <new_value>.
     ENDIF.
 
     CASE o_elem_descr->type_kind.
-      WHEN 'D'.
-        icon = icon_date.
-      WHEN 'T'.
-        icon = icon_bw_time_sap.
-      WHEN 'C'.
-        icon = icon_wd_input_field.
-      WHEN 'P'.
-        icon = icon_increase_decimal.
-      WHEN 'g'.
-        icon = icon_text_act.
-      WHEN 'N' OR 'I'.
-        icon = icon_pm_order.
-      WHEN OTHERS.
-        icon = icon_element.
+      WHEN 'D'.           icon = icon_date.
+      WHEN 'T'.           icon = icon_bw_time_sap.
+      WHEN 'C'.           icon = icon_wd_input_field.
+      WHEN 'P'.           icon = icon_increase_decimal.
+      WHEN 'g'.           icon = icon_text_act.
+      WHEN 'N' OR 'I'.    icon = icon_pm_order.
+      WHEN OTHERS.        icon = icon_element.
     ENDCASE.
 
-    text = is_var-short.
-    tree-fullname = is_var-name."is_var-path.
-    tree-path = is_var-path.
+    text          = is_var-short.
+    tree-fullname = is_var-name.
+    tree-path     = is_var-path.
 
-    "own new method
-    IF is_var-cl_leaf IS NOT INITIAL.
-
-      add_obj_nodes( EXPORTING is_var = is_var ).
-
-      READ TABLE mt_classes_leaf WITH KEY name = is_var-parent type = is_var-cl_leaf INTO DATA(leaf).
-      IF sy-subrc = 0.
-        key = leaf-key.
-      ENDIF.
-    ELSE.
-      key = i_parent_key.
-    ENDIF.
-
-    IF key IS INITIAL.
-      key = i_parent_key.
-      rel = i_rel.
-    ENDIF.
-
-    DATA(nodes) = m_tree->get_nodes( )->get_all_nodes( ).
-    LOOP AT nodes INTO DATA(node).
-      DATA(name) = node-node->get_text( ).
-      DATA(lr_row) = node-node->get_data_row( ).
-      FIELD-SYMBOLS <row> TYPE ts_table.
-      ASSIGN lr_row->* TO <row>.
-      IF <row>-fullname = is_var-name.
-        DATA(o_node) = node-node.
-        EXIT.
-      ENDIF.
-    ENDLOOP.
-
-    IF mo_debugger->m_debug IS NOT INITIAL. BREAK-POINT. ENDIF.
-
-    IF o_node IS NOT INITIAL.
-      READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
-      IF sy-subrc = 0.
-        TRY.
-            FIELD-SYMBOLS: <old_value> TYPE any.
-            ASSIGN var-ref->* TO <old_value>.
-            IF sy-subrc = 0.
-              IF is_var-type = var-type.
-                IF <old_value> NE <new_value>.
-                  key = var-key.
-                  rel = if_salv_c_node_relation=>next_sibling.
-                  DELETE mt_vars WHERE name = is_var-name.
-                ELSE.
-                  IF ( <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL ).
-                  ELSE.
-                    RETURN.
-                  ENDIF.
-                ENDIF.
-              ELSE.
-                key = var-key.
-                rel = if_salv_c_node_relation=>next_sibling.
-                DELETE mt_vars WHERE name = is_var-name.
-              ENDIF.
-            ENDIF.
-          CATCH cx_root.
-            DELETE mt_vars WHERE name = is_var-name.
-        ENDTRY.
-      ENDIF.
-    ENDIF.
-
-    DATA(o_nodes) = m_tree->get_nodes( ).
-
-    "o_node is overwritten by RECEIVING below - keep the old node to delete it,
-    "otherwise the fresh node gets deleted and its key stays in mt_vars (stale key -> dump)
-    DATA(o_old_node) = o_node.
-
-    TRY.
-        CALL METHOD o_nodes->add_node
-          EXPORTING
-            related_node   = key
-            relationship   = rel
-            data_row       = tree
-            collapsed_icon = icon
-            expanded_icon  = icon
-            text           = text
-            folder         = abap_false
-          RECEIVING
-            node           = o_node.
-
-        IF sy-subrc = 0.
-          e_root_key = o_node->get_key( ).
-
-          APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<vars>).
-          <vars>-stack = mo_debugger->ms_stack-stacklevel.
-          <vars>-step = mo_debugger->m_step - mo_debugger->m_step_delta.
-          <vars>-program = mo_debugger->mo_window->m_prg-program.
-          <vars>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
-          <vars>-eventname = mo_debugger->mo_window->m_prg-eventname.
-          <vars>-leaf = m_leaf.
-          <vars>-name = is_var-name.
-          <vars>-short = is_var-short.
-          <vars>-key = e_root_key.
-          <vars>-ref = is_var-ref.
-          <vars>-cl_leaf = is_var-cl_leaf.
-          <vars>-type = o_elem_descr->absolute_name.
-          <vars>-path = is_var-path.
-
-          IF rel = if_salv_c_node_relation=>next_sibling AND o_old_node IS NOT INITIAL.
-            purge_node( o_old_node ).
-          ENDIF.
-        ENDIF.
-      CATCH cx_salv_msg.
-    ENDTRY.
+    "an element is unchanged when neither its type nor its value moved
+    e_root_key = upsert_node( is_var        = is_var
+                              i_parent_key  = i_parent_key
+                              i_rel         = i_rel
+                              is_row        = tree
+                              i_text        = text
+                              i_icon        = icon
+                              ir_ref        = is_var-ref
+                              i_type        = CONV string( o_elem_descr->absolute_name )
+                              i_check_type  = abap_true
+                              i_check_value = abap_true ).
 
   ENDMETHOD.
-
   METHOD traverse_obj.
-    DATA: tree TYPE ts_table,
-          text TYPE lvc_value,
-          icon TYPE salv_de_tree_image,
-          key  TYPE salv_de_node_key,
-          rel  TYPE salv_de_node_relation.
+
+    DATA: tree  TYPE ts_table,
+          text  TYPE lvc_value,
+          icon  TYPE tv_image,
+          key   TYPE lvc_nkey,
+          rel   TYPE salv_de_node_relation,
+          split TYPE TABLE OF string.
 
     READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
-    IF mo_debugger->m_debug IS NOT INITIAL.BREAK-POINT.ENDIF.
-    IF sy-subrc = 0.
-      DATA(o_nodes) = m_tree->get_nodes( ).
-      TRY.
-          DATA(o_node) = o_nodes->get_node( var-key ).
-        CATCH cx_salv_msg.
-          "stale key of an already deleted node - drop it instead of dumping
-          DELETE mt_vars WHERE key = var-key.
-          DELETE mt_classes_leaf WHERE key = var-key.
-          CLEAR o_node.
-      ENDTRY.
+    DATA(lv_node) = COND lvc_nkey( WHEN sy-subrc = 0 THEN var-key ).
 
-      IF o_node IS NOT INITIAL AND var-ref = ir_up.
-        RETURN.
-      ENDIF.
-
-    ELSE.
-      rel = i_rel.
+    IF lv_node IS NOT INITIAL AND var-ref = ir_up AND var-instance = is_var-instance.
+      RETURN. "same instance - nothing to do
     ENDIF.
+    rel = i_rel.
 
-    icon = icon_oo_object.
-    text = is_var-short.
+    icon          = icon_oo_object.
+    text          = is_var-short.
     tree-fullname = is_var-name.
-    tree-path = is_var-path.
-
-    DATA(string) = is_var-instance.
-    DATA: split TYPE TABLE OF string.
+    tree-path     = is_var-path.
 
     IF is_var-instance IS NOT INITIAL.
-      string = is_var-instance.
+      DATA(string) = is_var-instance.
       REPLACE ALL OCCURRENCES OF REGEX '[*{}]' IN string WITH ''.
       REPLACE ALL OCCURRENCES OF '\CLASS' IN string WITH ''.
       REPLACE ALL OCCURRENCES OF '\PROGRAM' IN string WITH ''.
       SPLIT string AT '=' INTO TABLE split.
       tree-instance = |{ split[ lines( split ) ] }({ split[ 1 ] })|.
     ENDIF.
-    "own new method
+
     IF is_var-cl_leaf IS NOT INITIAL.
-
-      add_obj_nodes( EXPORTING is_var = is_var ).
-
+      add_obj_nodes( is_var = is_var ).
       READ TABLE mt_classes_leaf WITH KEY name = is_var-parent type = is_var-cl_leaf INTO DATA(leaf).
       IF sy-subrc = 0.
         key = leaf-key.
@@ -4904,148 +9596,143 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       rel = i_rel.
     ENDIF.
 
-    TRY.
-        e_root_key = m_tree->get_nodes( )->add_node(
-         related_node   = key
-         relationship   = rel
-         data_row       = tree
-         collapsed_icon = icon
-         expanded_icon  = icon
-         text           = text
-         folder         = abap_false )->get_key( ).
-      CATCH cx_root.
-        "stale sibling/parent key (tree rebuilt too fast between steps) - retry
-        "as a fresh node directly under the parent instead of dumping the session
-        TRY.
-            e_root_key = m_tree->get_nodes( )->add_node(
-             related_node   = i_parent_key
-             relationship   = i_rel
-             data_row       = tree
-             collapsed_icon = icon
-             expanded_icon  = icon
-             text           = text
-             folder         = abap_false )->get_key( ).
-          CATCH cx_root.
-            "give up on this single node rather than crash the session
-            RETURN.
-        ENDTRY.
-    ENDTRY.
+    e_root_key = insert_node( i_parent = key
+                              i_rel    = map_rel( rel )
+                              is_row   = tree
+                              i_text   = text
+                              i_icon   = icon ).
+    IF e_root_key IS INITIAL.
+      e_root_key = insert_node( i_parent = i_parent_key
+                                i_rel    = map_rel( i_rel )
+                                is_row   = tree
+                                i_text   = text
+                                i_icon   = icon
+                                i_folder = abap_true ).
+      IF e_root_key IS INITIAL.
+        RETURN.
+      ENDIF.
+    ENDIF.
 
-    "the old entry must go before appending the replacement, otherwise READ TABLE
-    "keeps finding the stale row with the key of the node deleted below
+    "the old row must go before the replacement is appended, otherwise
+    "READ TABLE keeps finding the stale key of the node deleted below
     DELETE mt_vars WHERE name = is_var-name.
 
     APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<vars>).
-    <vars>-stack = mo_debugger->ms_stack-stacklevel.
-    <vars>-step = mo_debugger->m_step - mo_debugger->m_step_delta.
-    <vars>-program = mo_debugger->mo_window->m_prg-program.
+    <vars>-stack     = mo_debugger->ms_stack-stacklevel.
+    <vars>-step      = mo_debugger->m_step.
+    <vars>-program   = mo_debugger->mo_window->m_prg-program.
     <vars>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
     <vars>-eventname = mo_debugger->mo_window->m_prg-eventname.
-    <vars>-leaf = m_leaf.
-    <vars>-name = is_var-name.
-    <vars>-short = is_var-short.
-    <vars>-key = e_root_key.
-    <vars>-cl_leaf = is_var-cl_leaf.
-    <vars>-path = is_var-path.
+    <vars>-leaf      = m_leaf.
+    <vars>-name      = is_var-name.
+    <vars>-short     = is_var-short.
+    <vars>-key       = e_root_key.
+    <vars>-ref       = ir_up.
+    <vars>-instance  = is_var-instance.
+    <vars>-cl_leaf   = is_var-cl_leaf.
+    <vars>-path      = is_var-path.
 
-    purge_node( o_node ).
+    IF lv_node IS NOT INITIAL.
+      purge_node( lv_node ).
+    ENDIF.
+
   ENDMETHOD.
-
   METHOD traverse_table.
+
     DATA: o_table_descr TYPE REF TO cl_abap_tabledescr,
           tree          TYPE ts_table,
           text          TYPE lvc_value,
-          icon          TYPE salv_de_tree_image,
-          key           TYPE salv_de_node_key,
-          rel           TYPE salv_de_node_relation.
+          icon          TYPE tv_image,
+          key           TYPE lvc_nkey,
+          rel           TYPE salv_de_node_relation,
+          split         TYPE TABLE OF string.
 
-    FIELD-SYMBOLS: <tab> TYPE ANY TABLE.
+    FIELD-SYMBOLS <tab> TYPE ANY TABLE.
 
     ASSIGN ir_up->* TO <tab>.
     DATA(lines) = lines( <tab> ).
-    tree-ref = ir_up.
     key = i_parent_key.
+    rel = i_rel.
 
     o_table_descr ?= io_type_descr.
 
-    tree-fullname = |{ is_var-short } ({ lines })|.
+    DATA(lv_caption) = |{ is_var-short } ({ lines })|.
     tree-kind = o_table_descr->type_kind.
-    IF is_var-instance NE '{A:initial}'.
 
-      READ TABLE mo_debugger->mo_window->mt_source WITH KEY include = mo_debugger->ms_stack-include INTO DATA(source).
-      READ TABLE source-tt_tabs WITH KEY name = is_var-short INTO DATA(tab).
+    IF is_var-instance NE '{A:initial}'.
+      READ TABLE mo_debugger->mo_window->mt_source
+        WITH KEY include = mo_debugger->ms_stack-include INTO DATA(source).
+      READ TABLE source-tt_tabs WITH KEY name      = is_var-short
+                                         eventtype = mo_debugger->ms_stack-eventtype
+                                         eventname = mo_debugger->ms_stack-eventname INTO DATA(tab).
       IF sy-subrc <> 0.
-        DATA: split TYPE TABLE OF string.
+        READ TABLE source-tt_tabs WITH KEY name = is_var-short
+                                           eventtype = space eventname = space INTO tab.
+      ENDIF.
+      IF sy-subrc <> 0.
         SPLIT o_table_descr->absolute_name AT '\TYPE=' INTO TABLE split.
         tree-typename = split[ lines( split ) ].
       ELSE.
         tree-typename = tab-type.
       ENDIF.
     ENDIF.
+
     icon = icon_view_table.
+    text = COND #( WHEN is_var-name IS NOT INITIAL THEN lv_caption ELSE tree-typename ).
 
-    IF is_var-name IS NOT INITIAL.
-      text = tree-fullname.
-    ELSE.
-      text = tree-typename.
-    ENDIF.
+    "the row carries the name, the node text carries "NAME (n)"
+    tree-fullname = is_var-name.
+    tree-path     = is_var-path.
 
-    rel = i_rel.
     ASSIGN ir_up->* TO FIELD-SYMBOL(<new_value>).
-    IF mo_debugger->m_debug IS NOT INITIAL. BREAK-POINT. ENDIF.
 
     READ TABLE mt_vars WITH KEY name = is_var-name INTO DATA(var).
-    DATA(nodes) = m_tree->get_nodes( )->get_all_nodes( ).
-    LOOP AT nodes INTO DATA(node).
-      DATA(lr_row) = node-node->get_data_row( ).
-      FIELD-SYMBOLS <row> TYPE ts_table.
-      ASSIGN lr_row->* TO <row>.
-      IF <row>-fullname = is_var-name.
-        DATA(o_node) = node-node.
-        EXIT.
-      ENDIF.
-    ENDLOOP.
+    DATA(lv_node) = find_var_node( is_var-name ).
 
-    IF o_node IS NOT INITIAL.
+    IF lv_node IS NOT INITIAL.
       TRY.
-          FIELD-SYMBOLS: <old_value> TYPE any.
+          FIELD-SYMBOLS <old_value> TYPE any table.
           ASSIGN var-ref->* TO <old_value>.
           IF sy-subrc = 0.
-            IF var-type IS NOT INITIAL AND var-type <> o_table_descr->absolute_name.
-              "same name but another table type (variable of another block) -
-              "comparing the values would dump, just replace the node
-              key = var-key.
-              rel = if_salv_c_node_relation=>next_sibling.
-              DELETE mt_vars WHERE name = is_var-name.
-            ELSEIF <old_value> NE <new_value>.
-              key = var-key.
-              rel = if_salv_c_node_relation=>next_sibling.
-              DELETE mt_vars WHERE name = is_var-name.
+            "no type comparison: every elem_clone( ) builds its own anonymous
+            "type (%_T...), so two snapshots of the same table never share an
+            "absolute_name. Compare the contents instead.
+            IF <old_value> NE <new_value>.
+              update_node( i_key = lv_node is_row = tree i_text = text ).
+              READ TABLE mt_vars ASSIGNING FIELD-SYMBOL(<upd>) WITH KEY name = is_var-name.
+              IF sy-subrc = 0.
+                <upd>-ref  = ir_up.
+                <upd>-step = mo_debugger->m_step.
+                <upd>-type = o_table_descr->absolute_name.
+              ENDIF.
+              e_root_key = lv_node.
+              RETURN.
             ELSE.
-              IF ( <new_value> IS INITIAL AND mo_Debugger->m_hide IS NOT INITIAL ).
-                me->del_variable( CONV #( is_var-name )  ).
+              IF <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
+                purge_node( lv_node ).
+                RETURN.
+              ELSE.
+                e_root_key = lv_node.
+                RETURN. "unchanged - the node is already there
               ENDIF.
             ENDIF.
           ENDIF.
 
           IF <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
-            me->del_variable( CONV #( is_var-name ) ).
+            purge_node( lv_node ).
             RETURN.
           ENDIF.
         CATCH cx_root.
-          me->del_variable( CONV #( is_var-name )  ).
+          "The previous value cannot be compared with this table type.
       ENDTRY.
     ELSE.
-
-      IF <new_value> IS INITIAL AND mo_Debugger->m_hide IS NOT INITIAL.
+      IF <new_value> IS INITIAL AND mo_debugger->m_hide IS NOT INITIAL.
         RETURN.
       ENDIF.
     ENDIF.
 
     IF is_var-cl_leaf IS NOT INITIAL.
-
-      add_obj_nodes( EXPORTING is_var = is_var ).
-
+      add_obj_nodes( is_var = is_var ).
       READ TABLE mt_classes_leaf WITH KEY name = is_var-parent type = is_var-cl_leaf INTO DATA(leaf).
       IF sy-subrc = 0.
         key = leaf-key.
@@ -5054,339 +9741,134 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       key = i_parent_key.
     ENDIF.
 
-    READ TABLE mt_vars WITH KEY name = i_parent_calculated TRANSPORTING NO FIELDS.
-    IF sy-subrc NE 0.
+    "The parent is normally present: that is where this table belongs.
+    "Only a missing parent prevents the caller from inserting this node.
+    IF key IS NOT INITIAL.
 
-      tree-fullname = is_var-name.
-
-      TRY.
-          e_root_key =
-            m_tree->get_nodes( )->add_node(
-              related_node   = key
-              relationship   = i_rel
-              collapsed_icon = icon
-              expanded_icon  = icon
-              data_row       = tree
-              text           = text
-              folder         = abap_true
-            )->get_key( ).
-        CATCH cx_root.
-          "stale sibling/parent key (tree rebuilt too fast between steps) - retry
-          "as a fresh node directly under the parent instead of dumping the session
-          TRY.
-              e_root_key =
-                m_tree->get_nodes( )->add_node(
-                  related_node   = i_parent_key
-                  relationship   = i_rel
-                  collapsed_icon = icon
-                  expanded_icon  = icon
-                  data_row       = tree
-                  text           = text
-                  folder         = abap_true
-                )->get_key( ).
-            CATCH cx_root.
-              "give up on this single node rather than crash the session
-              RETURN.
-          ENDTRY.
-      ENDTRY.
+      e_root_key = insert_node( i_parent = key
+                                i_rel    = map_rel( i_rel )
+                                is_row   = tree
+                                i_text   = text
+                                i_icon   = icon
+                                i_folder = abap_true ).
+      IF e_root_key IS INITIAL.
+        e_root_key = insert_node( i_parent = i_parent_key
+                                  i_rel    = map_rel( i_rel )
+                                  is_row   = tree
+                                  i_text   = text
+                                  i_icon   = icon
+                                  i_folder = abap_true ).
+        IF e_root_key IS INITIAL.
+          RETURN.
+        ENDIF.
+      ENDIF.
 
       APPEND INITIAL LINE TO mt_vars ASSIGNING FIELD-SYMBOL(<vars>).
-      <vars>-stack = mo_debugger->ms_stack-stacklevel.
-      <vars>-leaf = m_leaf.
-      <vars>-name = is_var-name.
-      <vars>-program = mo_debugger->mo_window->m_prg-program.
+      <vars>-stack     = mo_debugger->ms_stack-stacklevel.
+      <vars>-leaf      = m_leaf.
+      <vars>-name      = is_var-name.
+      <vars>-program   = mo_debugger->mo_window->m_prg-program.
       <vars>-eventtype = mo_debugger->mo_window->m_prg-eventtype.
       <vars>-eventname = mo_debugger->mo_window->m_prg-eventname.
-      <vars>-short = is_var-short.
-      <vars>-key = e_root_key.
-      <vars>-ref = ir_up.
-      <vars>-step = mo_debugger->m_step - mo_debugger->m_step_delta.
-      <vars>-cl_leaf = is_var-cl_leaf.
-      <vars>-path = is_var-path.
-      <vars>-type = o_table_descr->absolute_name.
+      <vars>-short     = is_var-short.
+      <vars>-key       = e_root_key.
+      <vars>-ref       = ir_up.
+      <vars>-step      = mo_debugger->m_step.
+      <vars>-cl_leaf   = is_var-cl_leaf.
+      <vars>-path      = is_var-path.
+      <vars>-type      = o_table_descr->absolute_name.
 
-      IF rel = if_salv_c_node_relation=>next_sibling AND o_node IS NOT INITIAL.
-        "purge also removes subtree keys from the tables
-        purge_node( o_node ).
+      IF lv_node IS NOT INITIAL.
+        purge_node( lv_node ).
       ENDIF.
     ENDIF.
-  ENDMETHOD.
 
+  ENDMETHOD.
   METHOD add_node.
-    TRY.
-        main_node_key =
-              m_tree->get_nodes( )->add_node(
-                related_node   = ''
-                collapsed_icon = i_icon
-                expanded_icon = i_icon
-                relationship   = if_salv_c_node_relation=>last_child
-                row_style = if_salv_c_tree_style=>intensified
-                text           = CONV #( i_name )
-                folder         = abap_true
-              )->get_key( ).
-      CATCH cx_root.
-        "avoid dumping the whole debug session if the tree is mid-rebuild
-        RETURN.
-    ENDTRY.
+
+    DATA(ls_row) = VALUE ts_table( fullname = i_name ).
+
+    main_node_key = insert_node( i_parent = ''
+                                 i_rel    = cl_gui_column_tree=>relat_last_child
+                                 is_row   = ls_row
+                                 i_text   = CONV lvc_value( i_name )
+                                 i_icon   = i_icon
+                                 i_folder = abap_true
+                                 i_style  = cl_gui_column_tree=>style_intensified ).
+    CHECK main_node_key IS NOT INITIAL.
 
     CASE i_name.
       WHEN 'Locals'.
         m_locals_key = main_node_key.
+        APPEND main_node_key TO mt_expand.
       WHEN 'Globals'.
         m_globals_key = main_node_key.
-      WHEN 'LDB'.
-        m_ldb_key = main_node_key.
-
-      WHEN 'Class-data global variables'.
-        m_class_key = main_node_key.
-
-      WHEN 'System variables'.
-        m_syst_key = main_node_key.
+        APPEND main_node_key TO mt_expand.
+      WHEN 'LDB'.                           m_ldb_key     = main_node_key.
+      WHEN 'Class-data global variables'.   m_class_key   = main_node_key.
+      WHEN 'System variables'.              m_syst_key    = main_node_key.
     ENDCASE.
-  ENDMETHOD.
 
+  ENDMETHOD.
   METHOD add_obj_nodes.
-    DATA match TYPE match_result_tab.
-    FIND ALL OCCURRENCES OF  '-' IN is_var-name RESULTS match. "Only first level of instance should be here
+
+    DATA: match TYPE match_result_tab,
+          text  TYPE lvc_value,
+          icon  TYPE tv_image.
+
+    FIND ALL OCCURRENCES OF '-' IN is_var-name RESULTS match. "only the first level
     IF lines( match ) > 1.
       RETURN.
     ENDIF.
 
-    DATA text TYPE lvc_value.
-    DATA node_key TYPE salv_de_node_key.
-    DATA icon TYPE salv_de_tree_image.
-
     CASE is_var-cl_leaf.
-      WHEN 1.
-        icon = icon_led_green.
-        text = 'Public'.
-      WHEN 2.
-        icon = icon_led_red.
-        text = 'Private'.
-      WHEN 3.
-        icon = icon_led_yellow.
-        text = 'Protected'.
+      WHEN 1. icon = icon_led_green.  text = 'Public'.
+      WHEN 2. icon = icon_led_red.    text = 'Private'.
+      WHEN 3. icon = icon_led_yellow. text = 'Protected'.
     ENDCASE.
 
-    READ TABLE mt_classes_leaf WITH KEY name = is_var-parent type = is_var-cl_leaf ASSIGNING FIELD-SYMBOL(<class>).
-    IF sy-subrc NE 0.
-
-      READ TABLE mt_vars WITH KEY path = is_var-parent INTO DATA(var).
-
-      TRY.
-          node_key =
-            m_tree->get_nodes( )->add_node(
-              related_node   = var-key
-              relationship   = if_salv_c_node_relation=>last_child
-              collapsed_icon = icon
-              expanded_icon  = icon
-              text           = text
-              folder         = abap_true
-            )->get_key( ).
-        CATCH cx_root.
-          "stale parent key (tree rebuilt too fast) - skip this leaf node
-          "rather than dumping the whole debug session
-          RETURN.
-      ENDTRY.
-
-      APPEND INITIAL LINE TO mt_classes_leaf ASSIGNING <class>.
-      <class>-name = is_var-parent.
-      <class>-key = node_key.
-      <class>-type = is_var-cl_leaf.
-    ENDIF.
-  ENDMETHOD.
-
-  METHOD delete_node.
-
-    DATA(o_nodes) = m_tree->get_nodes( ).
-    TRY.
-        DATA(o_node) = o_nodes->get_node( i_key ).
-      CATCH cx_salv_msg.
-        "node already gone - just drop its stale keys from the tables
-        CLEAR o_node.
-    ENDTRY.
-    purge_node( o_node ).
-    DELETE mt_vars WHERE key = i_key.
-    DELETE mt_classes_leaf WHERE key = i_key.
-
-  ENDMETHOD.
-
-  METHOD purge_node.
-
-    CHECK io_node IS NOT INITIAL.
-    TRY.
-        DATA(subtree) = io_node->get_subtree( ).
-        LOOP AT subtree INTO DATA(sub).
-          DATA(sub_key) = sub-node->get_key( ).
-          DELETE mt_vars WHERE key = sub_key.
-          DELETE mt_classes_leaf WHERE key = sub_key.
-        ENDLOOP.
-        DATA(node_key) = io_node->get_key( ).
-        DELETE mt_vars WHERE key = node_key.
-        DELETE mt_classes_leaf WHERE key = node_key.
-        io_node->delete( ).
-      CATCH cx_root.
-        "node was already deleted from the tree - table entries are purged above
-    ENDTRY.
-
-  ENDMETHOD.
-
-  METHOD display.
-
-    DATA(o_columns) = m_tree->get_columns( ).
-    o_columns->get_column( 'KIND' )->set_visible( abap_false ).
-
-    DATA(o_nodes) = m_tree->get_nodes( ).
-    DATA(nodes) =  o_nodes->get_all_nodes( ).
-    DATA sub TYPE salv_t_nodes.
-    LOOP AT nodes INTO DATA(node).
-      READ TABLE sub WITH KEY node = node-node TRANSPORTING NO FIELDS. "expanding only first level nodes.
-      IF sy-subrc NE 0.
-        TRY.
-            node-node->expand( ).
-            sub = node-node->get_subtree( ).
-          CATCH cx_root.
-        ENDTRY.
-      ENDIF.
-    ENDLOOP.
-    m_tree->display( ).
-
-  ENDMETHOD.
-
-  METHOD hndl_user_command.
-
-    CONSTANTS: c_mask TYPE x VALUE '01'.
-
-    CASE e_salv_function.
-
-      WHEN 'REFRESH'."
-        IF mo_debugger->mo_window->m_varhist IS INITIAL.
-          "First refresh loads the current values and enables subsequent recording.
-          mo_debugger->mo_window->hnd_toolbar( fcode = 'LOADVARS' ).
-          RETURN.
-        ENDIF.
-        m_refresh = abap_true.
-        mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
-        mo_debugger->mo_tree_local->display( ).
-        mo_debugger->mo_window->raise_navigated( ). "refresh open table popups too
-        RETURN.
-
-      WHEN 'INITIALS'."Show/hide empty variables
-        mo_debugger->m_hide = mo_debugger->m_hide BIT-XOR c_mask.
-        m_clear = abap_true.
-
-      WHEN 'LOCALS'."Show/hide locals variables
-        m_locals = m_locals BIT-XOR c_mask.
-        m_refresh = abap_true.
-      WHEN 'GLOBALS'."Show/hide global variables
-        m_globals = m_globals BIT-XOR c_mask.
-        m_refresh = abap_true.
-      WHEN 'SYST'."Show/hide sy structure
-        m_syst = m_syst BIT-XOR c_mask.
-        m_refresh = abap_true.
-      WHEN 'CLASS_DATA'."Show/hide CLASS-DATA variables (globals)
-        m_class_data = m_class_data BIT-XOR c_mask.
-
-      WHEN 'LDB'."Show/hide LDB variables (globals)
-        m_ldb = m_ldb BIT-XOR c_mask.
-    ENDCASE.
-
-    m_refresh = abap_true.
-    mo_debugger->mo_tree_local->clear( ).
-    mo_debugger->mo_tree_exp->clear( ).
-    mo_debugger->mo_tree_imp->clear( ).
-
-    "mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
-    "mo_debugger->mo_tree_local->display( ).
-
-    "RETURN.
-
-    mo_debugger->m_update = abap_true.
-
-    mo_debugger->mo_tree_local->display( ).
-
-    CLEAR mo_debugger->mo_window->m_debug_button.
-    IF mo_debugger->m_hist_step = mo_debugger->m_step.
-      CLEAR mo_debugger->is_history.
-    ENDIF.
-    IF e_salv_function NE 'TEST'.
-
-      IF mo_debugger->is_history = abap_true.
-
-        mo_debugger->run_script_hist( ).
-      ELSE.
-        mo_debugger->run_script( ).
-        mo_debugger->hndl_script_buttons( mo_debugger->mv_stack_changed ).
-      ENDIF.
-      mo_debugger->show_step( ).
+    READ TABLE mt_classes_leaf WITH KEY name = is_var-parent
+                                        type = is_var-cl_leaf ASSIGNING FIELD-SYMBOL(<class>).
+    IF sy-subrc = 0.
+      e_root_key = <class>-key.
+      RETURN.
     ENDIF.
 
-  ENDMETHOD.
+    READ TABLE mt_vars WITH KEY path = is_var-parent INTO DATA(var).
 
-  METHOD hndl_double_click.
+    e_root_key = insert_node( i_parent = var-key
+                              i_rel    = cl_gui_column_tree=>relat_last_child
+                              is_row   = VALUE ts_table( fullname = is_var-parent )
+                              i_text   = text
+                              i_icon   = icon
+                              i_folder = abap_true ).
+    CHECK e_root_key IS NOT INITIAL.
 
-    DATA(o_nodes) = m_tree->get_nodes( ).
-    DATA(o_node) =  o_nodes->get_node( node_key ).
-    DATA r_row TYPE REF TO data.
-
-    r_row = o_node->get_data_row( ).
-    ASSIGN r_row->* TO FIELD-SYMBOL(<row>).
-    ASSIGN COMPONENT 'REF' OF STRUCTURE <row> TO FIELD-SYMBOL(<ref>).
-    ASSIGN COMPONENT 'KIND' OF STRUCTURE <row> TO FIELD-SYMBOL(<kind>).
-    ASSIGN COMPONENT 'FULLNAME' OF STRUCTURE <row> TO FIELD-SYMBOL(<fullname>).
-    ASSIGN COMPONENT 'PATH' OF STRUCTURE <row> TO FIELD-SYMBOL(<path>).
-
-    IF <fullname> IS NOT INITIAL.
-      READ TABLE mo_debugger->mt_selected_var WITH KEY name =  <fullname> TRANSPORTING NO FIELDS.
-      IF sy-subrc = 0.
-        DELETE mo_debugger->mt_selected_var WHERE name = <fullname>.
-        o_node->set_row_style( if_salv_c_tree_style=>default ).
-      ELSE.
-        o_node->set_row_style( if_salv_c_tree_style=>emphasized_b ).
-        APPEND INITIAL LINE TO mo_debugger->mt_selected_var ASSIGNING FIELD-SYMBOL(<sel>).
-        <sel>-name = <fullname>.
-        <sel>-is_sel = abap_true.
-
-        "the picked variable becomes the criteria of the search strip, which
-        "is also the watchpoint of the live run - open the strip if needed
-        mo_debugger->mo_window->open_search( ).
-        IF mo_debugger->mo_window->mo_hist_search IS BOUND.
-          mo_debugger->mo_window->mo_hist_search->set_variable( CONV string( <fullname> ) ).
-        ENDIF.
-      ENDIF.
-
-      CASE <kind>.
-        WHEN cl_abap_datadescr=>typekind_table.
-          zcl_smd_appl=>open_int_table( i_name = <fullname> it_ref = <ref> io_window = mo_debugger->mo_window ).
-        WHEN cl_abap_datadescr=>typekind_string.
-          NEW zcl_smd_text_viewer( <ref> ).
-      ENDCASE.
-    ENDIF.
+    APPEND INITIAL LINE TO mt_classes_leaf ASSIGNING <class>.
+    <class>-name = is_var-parent.
+    <class>-key  = e_root_key.
+    <class>-type = is_var-cl_leaf.
 
   ENDMETHOD.
-
   METHOD del_variable.
 
     IF mo_debugger->m_debug IS NOT INITIAL. BREAK-POINT. ENDIF.
+
     DATA(vars_hist) = mo_debugger->mt_vars_hist.
     SORT vars_hist BY step DESCENDING.
     LOOP AT vars_hist INTO DATA(hist) WHERE name = i_full_name.
       IF hist-del IS INITIAL.
         CLEAR: hist-ref, hist-first, hist-is_delta, hist-delta_from, hist-delta_del.
-        hist-del = abap_true.
-        hist-step = mo_debugger->m_hist_step - 1.
+        hist-del  = abap_true.
+        hist-step = mo_debugger->m_hist_step.
         INSERT hist INTO mo_debugger->mt_vars_hist INDEX 1.
       ENDIF.
     ENDLOOP.
 
-    DATA(o_nodes) = m_tree->get_nodes( ).
-    READ TABLE mo_debugger->mt_state WITH KEY name = i_full_name ASSIGNING FIELD-SYMBOL(<var>).
+    READ TABLE mo_debugger->mt_state WITH KEY name = i_full_name TRANSPORTING NO FIELDS.
     IF sy-subrc = 0.
 
-      TRY.
-          DATA(o_node) =  o_nodes->get_node( <var>-key ).
-        CATCH cx_salv_msg.
-      ENDTRY.
+      purge_node( find_var_node( i_full_name ) ).
 
       DELETE mt_vars WHERE name = i_full_name.
       DELETE mt_classes_leaf WHERE name = i_full_name.
@@ -5396,12 +9878,129 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
       DATA(nam) = i_full_name && '-'.
       DELETE mt_vars WHERE name CS nam.
-      DELETE mt_classes_leaf WHERE name  CS nam.
+      DELETE mt_classes_leaf WHERE name CS nam.
       IF i_state = abap_true.
         DELETE mo_debugger->mt_state WHERE name CS nam.
       ENDIF.
-      purge_node( o_node ).
     ENDIF.
+
+  ENDMETHOD.
+  METHOD hndl_expand_nc.
+
+    "send what the model already holds, then open the node
+    m_tree->frontend_update( EXCEPTIONS OTHERS = 1 ).
+    m_tree->expand_node( EXPORTING i_node_key = node_key EXCEPTIONS OTHERS = 1 ).
+
+  ENDMETHOD.
+  METHOD hndl_item_double_click.
+    hndl_double_click( node_key ).
+  ENDMETHOD.
+
+  METHOD hndl_double_click.
+
+    CONSTANTS c_mask TYPE x VALUE '01'.
+
+    READ TABLE mt_vars WITH KEY key = node_key INTO DATA(var).
+    CHECK sy-subrc = 0 AND var-name IS NOT INITIAL.
+
+    DATA(lv_name) = CONV string( var-name ).
+
+    READ TABLE mo_debugger->mt_selected_var WITH KEY name = lv_name TRANSPORTING NO FIELDS.
+    IF sy-subrc = 0.
+      DELETE mo_debugger->mt_selected_var WHERE name = lv_name.
+      paint_var( i_name = lv_name i_style = cl_gui_column_tree=>style_default ).
+    ELSE.
+      paint_var( i_name = lv_name i_style = cl_gui_column_tree=>style_emphasized_b ).
+      APPEND INITIAL LINE TO mo_debugger->mt_selected_var ASSIGNING FIELD-SYMBOL(<sel>).
+      <sel>-name   = lv_name.
+      <sel>-is_sel = abap_true.
+
+      "the picked variable becomes the criteria of the search strip, which is
+      "also the watchpoint of the live run - open the strip if needed
+      mo_debugger->mo_window->open_search( ).
+      IF mo_debugger->mo_window->mo_hist_search IS BOUND.
+        mo_debugger->mo_window->mo_hist_search->set_variable( lv_name ).
+      ENDIF.
+    ENDIF.
+
+    "a table opens in its own window, a string in the text viewer
+    READ TABLE mt_vars WITH KEY key = node_key INTO var.
+    CASE var-type.
+      WHEN OTHERS.
+        DATA(lv_kind) = cl_abap_typedescr=>describe_by_data_ref( var-ref )->kind.
+        CASE lv_kind.
+          WHEN cl_abap_typedescr=>kind_table.
+            zcl_smd_appl=>open_int_table( i_name    = lv_name
+                                          it_ref    = var-ref
+                                          io_window = mo_debugger->mo_window ).
+          WHEN cl_abap_typedescr=>kind_elem.
+            IF cl_abap_typedescr=>describe_by_data_ref( var-ref )->type_kind
+                 = cl_abap_typedescr=>typekind_string.
+              NEW zcl_smd_text_viewer( var-ref ).
+            ENDIF.
+        ENDCASE.
+    ENDCASE.
+
+  ENDMETHOD.
+  METHOD hndl_user_command.
+
+    CONSTANTS c_mask TYPE x VALUE '01'.
+
+    CASE fcode.
+
+      WHEN 'REFRESH'.
+        IF mo_debugger->mo_window->m_varhist IS INITIAL OR mo_debugger->is_history IS INITIAL.
+          mo_debugger->mo_window->hnd_toolbar( fcode = 'LOADVARS' ).
+          RETURN.
+        ENDIF.
+        mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
+        mo_debugger->mo_tree_local->display( i_force = abap_true ).
+        mo_debugger->mo_tree_imp->display( ).
+        mo_debugger->mo_tree_exp->display( ).
+        mo_debugger->mo_window->raise_navigated( ).
+        RETURN.
+
+      WHEN 'INITIALS'.
+        mo_debugger->m_hide = mo_debugger->m_hide BIT-XOR c_mask.
+
+      WHEN 'LOCALS'.
+        m_locals = m_locals BIT-XOR c_mask.
+
+      WHEN 'GLOBALS'.
+        m_globals = m_globals BIT-XOR c_mask.
+
+      WHEN 'SYST'.
+        m_syst = m_syst BIT-XOR c_mask.
+
+      WHEN 'CLASS_DATA'.
+        m_class_data = m_class_data BIT-XOR c_mask.
+        CLEAR mo_debugger->mv_class_read. "switched on later - read them now
+
+      WHEN 'LDB'.
+        m_ldb = m_ldb BIT-XOR c_mask.
+
+      WHEN OTHERS.
+        RETURN.
+    ENDCASE.
+
+    mo_debugger->mo_tree_local->clear( ).
+    mo_debugger->mo_tree_exp->clear( ).
+    mo_debugger->mo_tree_imp->clear( ).
+
+    mo_debugger->m_update = abap_true.
+
+    CLEAR mo_debugger->mo_window->m_debug_button.
+    IF mo_debugger->m_hist_step = mo_debugger->m_step.
+      CLEAR mo_debugger->is_history.
+    ENDIF.
+
+    IF mo_debugger->is_history = abap_true.
+      mo_debugger->goto_hist_step( mo_debugger->m_hist_step ).
+      RETURN.
+    ENDIF.
+    mo_debugger->run_script( ).
+    mo_debugger->hndl_script_buttons( mo_debugger->mv_stack_changed ).
+    mo_debugger->show_step( ).
 
   ENDMETHOD.
 
@@ -5431,6 +10030,1792 @@ CLASS ZCL_SMD_RTTI IMPLEMENTATION.
     CREATE DATA c_table TYPE HANDLE o_new_tab.  "Create a New table type
 
   endmethod.
+ENDCLASS.
+
+CLASS zcl_smd_rec_formula IMPLEMENTATION.
+
+  METHOD zif_smd_formula_src~root.
+    rv_id = mv_root.
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~node.
+    DATA(ls_int) = int( i_id ).
+    rs_node = VALUE #( id      = i_id
+                       var     = ls_int-node-var
+                       value   = ls_int-node-value
+                       text    = ls_int-node-text
+                       outside = ls_int-node-outside
+                       pieces  = ls_int-rhs ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~made.
+    rv_id = made( i_id ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~read_in.
+    rv_id = read_in( i_id = i_id i_chain = i_chain ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~key_of.
+    rv_key = key_of( i_id ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~is_compound.
+    rv_yes = is_compound( i_id ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~named.
+    rv_html = named( i_name  = i_name
+                     i_value = i_value
+                     i_id    = i_id
+                     i_mark  = i_mark
+                     i_known = i_known ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~mark.
+    rv_html = mark( i_name = i_name i_id = i_id i_reader = i_reader ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~equals.
+    rv_html = equals( i_id ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~source_text.
+    rv_html = source_text( i_text ).
+  ENDMETHOD.
+  METHOD zif_smd_formula_src~collect.
+    APPEND VALUE ts_name( name = i_name node = i_id ) TO mt_collect.
+  ENDMETHOD.
+  METHOD constructor.
+
+    mo_model    = io_model.
+    mo_debugger = io_debugger.
+    mo_stmt     = io_stmt.
+    IF mo_stmt IS NOT BOUND.
+      mo_stmt = NEW zcl_smd_stmt( io_model ).
+    ENDIF.
+
+    mo_fold = NEW #( me ).
+  ENDMETHOD.
+  METHOD steps.
+
+    IF mt_step IS NOT INITIAL.
+      rt_step = mt_step.
+      RETURN.
+    ENDIF.
+
+    CHECK mo_debugger IS BOUND.
+
+    DATA(lv_index) = 0.
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
+      ADD 1 TO lv_index.
+      "a stop the recording read no values at only carries the value from
+      "before: the change was made later than it
+      READ TABLE mo_debugger->mt_vars_hist TRANSPORTING NO FIELDS
+        WITH KEY step = ls_step-step.
+      APPEND VALUE ts_step( index   = lv_index
+                            step    = ls_step-step
+                            depth   = ls_step-stacklevel
+                            act     = ls_step-activation
+                            include = ls_step-include
+                            line    = ls_step-line
+                            owner   = ls_step-eventname
+                            read    = xsdbool( sy-subrc = 0 ) ) TO mt_step.
+    ENDLOOP.
+
+    rt_step = mt_step.
+
+  ENDMETHOD.
+  METHOD depth_of.
+    READ TABLE steps( ) INTO DATA(ls_step) WITH KEY index = i_index.
+    IF sy-subrc = 0.
+      rv_depth = ls_step-depth.
+    ENDIF.
+  ENDMETHOD.
+  METHOD int.
+    READ TABLE mt_int INTO rs_int WITH KEY node-id = i_id.
+  ENDMETHOD.
+  METHOD has_values.
+    rv_yes = mv_values.
+  ENDMETHOD.
+  METHOD log.
+    rt_log = mt_log.
+  ENDMETHOD.
+  METHOD note.
+
+    APPEND VALUE ts_log( idx   = lines( mt_log ) + 1
+                         level = mv_loglev
+                         depth = i_depth
+                         from  = mv_logvar
+                         to    = i_to
+                         step  = i_step
+                         why   = i_why ) TO mt_log.
+
+  ENDMETHOD.
+  METHOD nodes.
+    rt_node = mt_shown.
+  ENDMETHOD.
+  METHOD hist_row.
+
+    CLEAR: ev_step, er_ref, ev_found, ev_other.
+
+    DATA(lt_step) = steps( ).
+    DATA(lv_index) = i_index.
+    IF lv_index > lines( lt_step ).
+      lv_index = lines( lt_step ).
+    ENDIF.
+    READ TABLE lt_step INTO DATA(ls_at) WITH KEY index = lv_index.
+    CHECK sy-subrc = 0.
+
+    DATA(lv_name) = to_upper( condense( i_name ) ).
+    DATA lv_seen_rows TYPE string.
+
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
+
+      "I_BEFORE replaces the bound by the stop the value was seen at: for a
+      "parameter that stop is the entry into the routine, long before the
+      "statement that reads it, so the entry value would be taken even where
+      "the routine has since written the parameter.
+      IF i_before > 0.
+        IF ls_hist-step >= i_before.
+          CONTINUE.
+        ENDIF.
+      ELSEIF ls_hist-step > ls_at-step.
+        CONTINUE.
+      ENDIF.
+
+      "the name, whole: a component is its own row, not the structure's
+      DATA(lv_full) = to_upper( condense( |{ ls_hist-name }{ ls_hist-path }| ) ).
+      DATA(lv_own)  = to_upper( condense( CONV string( ls_hist-name ) ) ).
+      CHECK lv_full = lv_name OR lv_own = lv_name.
+
+      "and from this run of this routine
+      DATA(lv_mine) = abap_true.
+      IF ls_hist-leaf <> 'GLOBAL' AND ls_hist-leaf <> 'CLASS'
+     AND ls_hist-name(3) <> '{O:'
+     AND ls_hist-activation <> ls_at-act.
+        CLEAR lv_mine.
+        ADD 1 TO ev_other.
+      ENDIF.
+
+      "every row the name has, with the frame and the run it was recorded in,
+      "so the log says which one was taken and why the others were not
+      DATA(lv_row) = |[step { ls_hist-step }|.
+      lv_row = |{ lv_row } act { ls_hist-activation }|.
+      lv_row = |{ lv_row } st { ls_hist-stack }|.
+      lv_row = |{ lv_row } { condense( CONV string( ls_hist-eventname ) ) }|.
+      lv_row = |{ lv_row } { ls_hist-leaf }|.
+      lv_row = |{ lv_row } = { shown( ls_hist-ref ) }|.
+      IF lv_mine = abap_false.
+        lv_row = |{ lv_row } LEFT|.
+      ENDIF.
+      lv_seen_rows = |{ lv_seen_rows } { lv_row }]|.
+
+      CHECK lv_mine = abap_true.
+
+      IF ls_hist-step >= ev_step.
+        ev_step = ls_hist-step.
+        er_ref  = ls_hist-ref.
+      ENDIF.
+
+    ENDLOOP.
+
+    ev_found = xsdbool( ev_step > 0 ).
+
+    IF lv_seen_rows IS NOT INITIAL.
+      DATA(lv_head) = |{ to_lower( i_name ) } at stop { ls_at-step }|.
+      lv_head = |{ lv_head } (act { ls_at-act }):|.
+      note( i_why = |{ lv_head }{ lv_seen_rows }| ).
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD value_at.
+
+    hist_row( EXPORTING i_name  = i_name
+                        i_index = i_index
+              IMPORTING er_ref  = DATA(lr_data) ).
+    CHECK lr_data IS BOUND.
+    rv_value = shown( lr_data ).
+
+  ENDMETHOD.
+  METHOD value_known.
+
+    hist_row( EXPORTING i_name   = i_name
+                        i_index  = i_index
+              IMPORTING ev_found = rv_yes ).
+
+  ENDMETHOD.
+  METHOD value_in_act.
+
+    hist_row( EXPORTING i_name   = i_name
+                        i_index  = i_index
+                        i_before = i_before
+              IMPORTING er_ref   = DATA(lr_data) ).
+    CHECK lr_data IS BOUND.
+    rv_value = shown( lr_data ).
+
+  ENDMETHOD.
+  METHOD known_in_act.
+
+    hist_row( EXPORTING i_name   = i_name
+                        i_index  = i_index
+                        i_before = i_before
+              IMPORTING ev_found = rv_yes ).
+
+  ENDMETHOD.
+  METHOD shown.
+
+    FIELD-SYMBOLS <lv_any> TYPE any.
+
+    CHECK ir_data IS BOUND.
+
+    DATA(lo_descr) = cl_abap_typedescr=>describe_by_data_ref( ir_data ).
+
+    CASE lo_descr->type_kind.
+
+      WHEN cl_abap_typedescr=>typekind_table.
+        FIELD-SYMBOLS <lt_any> TYPE ANY TABLE.
+        ASSIGN ir_data->* TO <lt_any>.
+        IF sy-subrc = 0.
+          rv_value = |{ lines( <lt_any> ) } rows|.
+        ENDIF.
+
+      WHEN cl_abap_typedescr=>typekind_struct1
+        OR cl_abap_typedescr=>typekind_struct2.
+        rv_value = `structure`.
+
+      WHEN cl_abap_typedescr=>typekind_oref
+        OR cl_abap_typedescr=>typekind_iref.
+        rv_value = `object`.
+
+      WHEN OTHERS.
+        ASSIGN ir_data->* TO <lv_any>.
+        CHECK sy-subrc = 0.
+        rv_value = condense( CONV string( <lv_any> ) ).
+        "a packed number keeps its decimals as zeros (1200.000): the formula
+        "writes it without them
+        IF rv_value CS '.' AND rv_value CO '0123456789.- '.
+          WHILE strlen( rv_value ) > 1 AND substring( val = rv_value
+                                                      off = strlen( rv_value ) - 1 ) = '0'.
+            rv_value = substring( val = rv_value len = strlen( rv_value ) - 1 ).
+          ENDWHILE.
+          IF strlen( rv_value ) > 1 AND substring( val = rv_value
+                                                   off = strlen( rv_value ) - 1 ) = '.'.
+            rv_value = substring( val = rv_value len = strlen( rv_value ) - 1 ).
+          ENDIF.
+        ENDIF.
+
+    ENDCASE.
+
+  ENDMETHOD.
+  METHOD stmt_at.
+
+    READ TABLE steps( ) INTO DATA(ls_step) WITH KEY index = i_index.
+    CHECK sy-subrc = 0.
+    CHECK ls_step-include IS NOT INITIAL.
+
+    rs_stmt = mo_stmt->at( i_include = ls_step-include i_line = ls_step-line ).
+
+    IF rs_stmt IS INITIAL.
+      "no source for the include: the pane says its statements are shown by
+      "line
+      READ TABLE mt_said TRANSPORTING NO FIELDS
+        WITH KEY table_line = ls_step-include.
+      IF sy-subrc <> 0.
+        APPEND CONV string( ls_step-include ) TO mt_said.
+      ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD writes_at.
+    DATA(ls_stmt) = stmt_at( i_index ).
+    CHECK ls_stmt IS NOT INITIAL.
+    rv_yes = mo_stmt->writes( is_stmt = ls_stmt i_name = i_name ).
+  ENDMETHOD.
+  METHOD known.
+
+    IF mv_values = abap_true.
+      rv_yes = value_known( i_name = i_name i_index = i_index ).
+      RETURN.
+    ENDIF.
+
+    LOOP AT steps( ) INTO DATA(ls_step).
+      IF writes_at( i_index = ls_step-index i_name = i_name ) = abap_true.
+        rv_yes = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD entered.
+    DATA(ls_stmt) = stmt_at( i_index - 1 ).
+    CHECK ls_stmt IS NOT INITIAL.
+    READ TABLE ls_stmt-binds TRANSPORTING NO FIELDS
+      WITH KEY formal = mo_stmt->head( i_name ).
+    rv_yes = xsdbool( sy-subrc = 0 ).
+  ENDMETHOD.
+
+  METHOD change_of.
+
+    CLEAR: ev_made, ev_seen, ev_after, ev_found.
+
+    DATA(lt_step) = steps( ).
+    DATA(lv_upto) = i_upto.
+    IF lv_upto > lines( lt_step ).
+      lv_upto = lines( lt_step ).
+    ENDIF.
+    CHECK lv_upto >= 1.
+
+    "--- a recording of steps alone still says which statements ran: the
+    "--- value is then derived from the last of them that wrote it
+    IF mv_values = abap_false.
+      DATA(lv_i) = lv_upto - 1.
+      WHILE lv_i >= 1.
+        IF writes_at( i_index = lv_i i_name = i_name ) = abap_true.
+          ev_made  = lv_i.
+          ev_seen  = lv_i + 1.
+          ev_after = lv_i + 1.
+          ev_found = abap_true.
+          RETURN.
+        ENDIF.
+        SUBTRACT 1 FROM lv_i.
+      ENDWHILE.
+      RETURN.
+    ENDIF.
+
+    "--- the recording is a change log: the row written for the name is the
+    "--- stop the change is seen at. VERTEX has to find it by comparing a
+    "--- stop with the one before; here it is recorded.
+    hist_row( EXPORTING i_name   = i_name
+                        i_index  = lv_upto
+              IMPORTING ev_step  = DATA(lv_step)
+                        ev_other = DATA(lv_other) ).
+
+    IF lv_other > 0.
+      note( i_why = |{ lv_other } change(s) of this name belong to another |
+                 && |routine or call and were left out| ).
+    ENDIF.
+
+    IF lv_step = 0.
+      note( i_why = |no change recorded for { to_lower( i_name ) } up to this stop| ).
+      RETURN.
+    ENDIF.
+
+    READ TABLE lt_step INTO DATA(ls_seen) WITH KEY step = lv_step.
+    CHECK sy-subrc = 0.
+    DATA(lv_seen) = ls_seen-index.
+    note( i_to    = |{ ls_seen-include }:{ ls_seen-line }|
+          i_step  = |{ ls_seen-step }|
+          i_depth = ls_seen-depth
+          i_why   = |change seen here| ).
+
+    "the statement that made it ran at the stop before
+    DATA(lv_made) = lv_seen - 1.
+    IF lv_made < 1.
+      note( i_why = |changed at the first stop: nothing before it| ).
+      RETURN.
+    ENDIF.
+
+    "a stop the recording read no values at only carries the value from
+    "before: the change was made after the last stop that was read, by the
+    "last statement since then that writes the name
+    READ TABLE lt_step INTO DATA(ls_made) WITH KEY index = lv_made.
+    IF sy-subrc = 0 AND ls_made-read = abap_false.
+      DATA(lv_last) = lv_made.
+      WHILE lv_last > 1.
+        READ TABLE lt_step INTO DATA(ls_back) WITH KEY index = lv_last.
+        IF sy-subrc <> 0 OR ls_back-read = abap_true.
+          EXIT.
+        ENDIF.
+        SUBTRACT 1 FROM lv_last.
+      ENDWHILE.
+      lv_made = lv_last.
+      DATA(lv_between) = lv_seen - 1.
+      WHILE lv_between > lv_last.
+        IF depth_of( lv_between ) = depth_of( lv_seen )
+          AND writes_at( i_index = lv_between i_name = i_name ) = abap_true.
+          lv_made = lv_between.
+          EXIT.
+        ENDIF.
+        SUBTRACT 1 FROM lv_between.
+      ENDWHILE.
+    ENDIF.
+
+    "a change seen on coming back from a call was made by the call: the
+    "statement is the last stop at the depth the change is seen at
+    DATA(lv_was) = lv_made.
+    WHILE lv_made > 1 AND depth_of( lv_made ) > depth_of( lv_seen ).
+      SUBTRACT 1 FROM lv_made.
+    ENDWHILE.
+    IF lv_made <> lv_was.
+      note( i_why = |the stop before is deeper: stepped out of the call, |
+                 && |{ lv_was } -> { lv_made }| ).
+    ENDIF.
+
+    "VERTEX compares a stop with the one before it, so the statement it lands
+    "on always wrote the value. Here the recording says only at which stop the
+    "change was seen, and the debugger may read the value later than the
+    "statement that made it: the stop before can be an unrelated statement.
+    "So the statement has to own the write - and where no statement of this
+    "routine does, the value came out of the call that ran in between, which
+    "RETURNED_BY then follows.
+    IF writes_at( i_index = lv_made i_name = i_name ) = abap_false.
+      DATA(ls_not) = stmt_at( lv_made ).
+      note( i_why = |{ to_lower( i_name ) } is not written by "|
+                 && |{ ls_not-text }": looking back| ).
+      DATA(lv_level) = depth_of( lv_seen ).
+      DATA(lv_try) = lv_made.
+      DATA(lv_hit) = 0.
+      WHILE lv_try >= 1.
+        DATA(lv_deep) = depth_of( lv_try ).
+        IF lv_deep < lv_level.
+          "left the routine the value belongs to
+          EXIT.
+        ENDIF.
+        IF lv_deep = lv_level
+          AND writes_at( i_index = lv_try i_name = i_name ) = abap_true.
+          lv_hit = lv_try.
+          EXIT.
+        ENDIF.
+        SUBTRACT 1 FROM lv_try.
+      ENDWHILE.
+      IF lv_hit > 0.
+        lv_made = lv_hit.
+        note( i_why = |found the statement that writes it, { lv_was } -> { lv_made }| ).
+      ELSE.
+        note( i_why = |no statement of this routine writes it: |
+                   && |the value came out of a call| ).
+      ENDIF.
+    ENDIF.
+
+    "the value is there from the stop after the statement that made it
+    ev_after = lv_made + 1.
+
+    "SAP stops on the calling line again when the call returns, before the
+    "assignment: that stop is no statement of its own - the call is the stop
+    "before the routine was entered
+    DATA(lv_entry) = lv_made - 1.
+    WHILE lv_entry > 1 AND depth_of( lv_entry ) > depth_of( lv_made ).
+      SUBTRACT 1 FROM lv_entry.
+    ENDWHILE.
+    IF lv_entry >= 1 AND lv_entry < lv_made - 1
+      AND depth_of( lv_entry ) = depth_of( lv_made ).
+      READ TABLE lt_step INTO DATA(ls_entry) WITH KEY index = lv_entry.
+      READ TABLE lt_step INTO DATA(ls_here) WITH KEY index = lv_made.
+      IF ls_entry-include = ls_here-include AND ls_entry-line = ls_here-line.
+        lv_made = lv_entry.
+      ENDIF.
+    ENDIF.
+
+    READ TABLE lt_step INTO DATA(ls_pick) WITH KEY index = lv_made.
+    DATA(ls_how) = stmt_at( lv_made ).
+    note( i_to    = |{ ls_pick-include }:{ ls_pick-line }|
+          i_step  = |{ ls_pick-step }|
+          i_depth = ls_pick-depth
+          i_why   = COND string( WHEN ls_how-text IS NOT INITIAL
+                                 THEN |made by: { ls_how-text }|
+                                 ELSE |made here, no source for the include| ) ).
+
+    ev_made  = lv_made.
+    ev_seen  = lv_seen.
+    ev_found = abap_true.
+
+  ENDMETHOD.
+  METHOD returned_by.
+
+    CLEAR: ev_name, ev_made, ev_found.
+
+    DATA(lt_step) = steps( ).
+    DATA(lv_part) = mo_stmt->tail( i_name ).
+
+    "the routine's stops: from the call to the first stop back at its depth
+    DATA(lv_end) = i_made + 1.
+    WHILE lv_end <= lines( lt_step ) AND depth_of( lv_end ) > depth_of( i_made ).
+      ADD 1 TO lv_end.
+    ENDWHILE.
+    DATA(lv_inside) = lv_end - 1.
+    CHECK lv_inside > i_made.
+
+    "the routine's own name for the value: the statement that last wrote the
+    "same component inside the call, or the whole structure that holds it
+    IF lv_part IS NOT INITIAL.
+      DATA(lv_i) = lv_end - 1.
+      WHILE lv_i > i_made.
+        IF depth_of( lv_i ) = depth_of( i_made ) + 1.
+          DATA(ls_stmt) = stmt_at( lv_i ).
+          DATA(lv_hit) = ``.
+          LOOP AT ls_stmt-targets INTO DATA(lv_target).
+            IF lv_target CP |*-{ lv_part }|.
+              lv_hit = lv_target.
+              EXIT.
+            ENDIF.
+          ENDLOOP.
+          IF lv_hit IS INITIAL.
+            LOOP AT ls_stmt-targets INTO lv_target
+              WHERE table_line NS '-' AND table_line NS '('.
+              DATA(lv_try) = |{ lv_target }-{ lv_part }|.
+              "the structure that holds it, only if the recording has it
+              CHECK value_known( i_name = lv_try i_index = lv_i ) = abap_true.
+              lv_hit = lv_try.
+              EXIT.
+            ENDLOOP.
+          ENDIF.
+          IF lv_hit IS NOT INITIAL.
+            ev_name  = lv_hit.
+            ev_made  = lv_i.
+            ev_found = abap_true.
+            RETURN.
+          ENDIF.
+        ENDIF.
+        SUBTRACT 1 FROM lv_i.
+      ENDWHILE.
+    ENDIF.
+
+    CHECK mv_values = abap_true.
+
+    "a value with no component is matched by value at the routine's last stop
+    CHECK value_known( i_name = i_name i_index = i_seen ) = abap_true.
+    DATA(lv_want) = value_at( i_name = i_name i_index = i_seen ).
+
+    READ TABLE lt_step INTO DATA(ls_inside) WITH KEY index = lv_inside.
+    CHECK sy-subrc = 0.
+
+    DATA(lv_head) = mo_stmt->head( i_name ).
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
+      WHERE step <= ls_inside-step.
+
+      DATA(lv_cand) = to_upper( condense( CONV string( ls_hist-name ) ) ).
+      CHECK lv_cand <> lv_head.
+      IF lv_part IS NOT INITIAL.
+        lv_cand = |{ lv_cand }-{ lv_part }|.
+      ENDIF.
+
+      CHECK value_known( i_name = lv_cand i_index = lv_inside ) = abap_true.
+      CHECK value_at( i_name = lv_cand i_index = lv_inside ) = lv_want.
+
+      change_of( EXPORTING i_name   = lv_cand
+                           i_upto   = lv_inside
+                 IMPORTING ev_made  = DATA(lv_made)
+                           ev_found = DATA(lv_has) ).
+      CHECK lv_has = abap_true.
+
+      ev_name  = lv_cand.
+      ev_made  = lv_made.
+      ev_found = abap_true.
+      RETURN.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD derive.
+
+    ADD 1 TO mv_count.
+    rv_id = mv_count.
+
+    DATA(lt_step) = steps( ).
+    DATA(lv_upto) = i_upto.
+    IF lv_upto > lines( lt_step ).
+      lv_upto = lines( lt_step ).
+    ENDIF.
+
+    DATA(lv_caller) = mv_logvar.
+    DATA(lv_calllev) = mv_loglev.
+    mv_logvar = to_lower( i_name ).
+    mv_loglev = i_level.
+    note( i_why = |asked for { to_lower( i_name ) }, up to stop { lv_upto }| ).
+
+    DATA ls_int TYPE ts_int.
+    ls_int-node-id    = rv_id.
+    ls_int-node-level = i_level.
+    ls_int-node-var   = i_name.
+    ls_int-node-value = value_at( i_name = i_name i_index = lv_upto ).
+
+    DATA(lv_made) = 0.
+    DATA(lv_seen) = 0.
+    DATA(lv_after) = 0.
+    DATA(lv_found) = abap_false.
+
+    IF i_forced_made > 0.
+      lv_made  = i_forced_made.
+      lv_seen  = i_forced_made + 1.
+      lv_after = lv_seen.
+      lv_found = abap_true.
+    ELSE.
+      change_of( EXPORTING i_name   = i_name
+                           i_upto   = lv_upto
+                 IMPORTING ev_made  = lv_made
+                           ev_seen  = lv_seen
+                           ev_after = lv_after
+                           ev_found = lv_found ).
+    ENDIF.
+
+    "the guard is the name at a stop, not the name: X = X + Y reads the X of
+    "an earlier stop, which is derived too
+    DATA(lv_guard) = |{ to_upper( i_name ) }@{ lv_made }|.
+    IF lv_found = abap_true.
+      READ TABLE it_walked TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
+      IF sy-subrc = 0.
+        lv_found = abap_false.
+      ENDIF.
+    ENDIF.
+
+    IF lv_found = abap_false OR mv_count > c_max_node.
+      ls_int-node-outside = abap_true.
+      ls_int-node-text    = i_name.
+      APPEND ls_int TO mt_int.
+      note( i_why = COND string( WHEN mv_count > c_max_node
+                                 THEN |stopped: { c_max_node } nodes reached|
+                                 ELSE |not changed in the record| ) ).
+      mv_logvar = lv_caller.
+      mv_loglev = lv_calllev.
+      RETURN.
+    ENDIF.
+
+    READ TABLE lt_step INTO DATA(ls_made) WITH KEY index = lv_made.
+    DATA(ls_stmt) = stmt_at( lv_made ).
+
+    ls_int-node-include  = ls_made-include.
+    ls_int-node-line     = ls_made-line.
+    ls_int-node-location = ls_made-owner.
+    ls_int-node-stop     = lv_made.
+    ls_int-node-seen     = COND i( WHEN lv_after > 0 THEN lv_after ELSE lv_seen ).
+    ls_int-node-before   = value_at( i_name = i_name i_index = lv_made ).
+    IF i_forced_made > 0 AND i_forced_value IS SUPPLIED.
+      ls_int-node-value = i_forced_value.
+    ELSE.
+      ls_int-node-value = value_at( i_name = i_name i_index = lv_seen ).
+    ENDIF.
+
+    IF value_known( i_name = 'SY-SUBRC' i_index = lv_made ) = abap_true.
+      ls_int-node-subrc = value_at( i_name = 'SY-SUBRC' i_index = lv_made ).
+    ENDIF.
+
+    IF ls_stmt IS INITIAL.
+      ls_int-node-text = |line { ls_made-line }|.
+    ELSE.
+      ls_int-node-text = ls_stmt-text.
+      ls_int-rhs       = fold_conv( ls_stmt-pieces ).
+      ls_int-node-has_rhs = xsdbool( ls_stmt-pieces IS NOT INITIAL ).
+    ENDIF.
+
+    "set on entering a call: a parameter, given by the call's arguments. In
+    "the expression it stays a name.
+    IF mv_values = abap_true AND i_forced_made = 0
+      AND depth_of( lv_seen ) > depth_of( lv_made ).
+      ls_int-node-parameter = abap_true.
+      ls_int-node-has_rhs   = abap_false.
+      CLEAR ls_int-rhs.
+      ls_int-node-text      = |parameter of { ls_int-node-text }|.
+      note( i_why = |set on entering the routine: a parameter| ).
+    ENDIF.
+
+    APPEND ls_int TO mt_int.
+
+    DATA(lt_path) = it_walked.
+    APPEND lv_guard TO lt_path.
+
+    "--- changed by a call: the value came back from the routine it ran
+    "a call ran between the statement and the stop the value is seen at: the
+    "recording went deeper in between
+    DATA(lv_called) = abap_false.
+    IF ls_int-node-parameter = abap_false.
+      DATA(lv_i) = lv_made + 1.
+      WHILE lv_i < lv_seen.
+        IF depth_of( lv_i ) > depth_of( lv_made ).
+          lv_called = abap_true.
+          EXIT.
+        ENDIF.
+        ADD 1 TO lv_i.
+      ENDWHILE.
+    ENDIF.
+
+    IF lv_called = abap_true.
+      returned_by( EXPORTING i_name   = i_name
+                             i_seen   = lv_seen
+                             i_made   = lv_made
+                   IMPORTING ev_name  = DATA(lv_back)
+                             ev_made  = DATA(lv_bmade)
+                             ev_found = DATA(lv_bok) ).
+      IF lv_bok = abap_false.
+        note( i_why = |a call ran in between, but the record holds no name |
+                   && |inside it for this value| ).
+      ENDIF.
+      IF lv_bok = abap_true.
+        note( i_why = |the call gave it back as { to_lower( lv_back ) }| ).
+        DATA(lv_child) = derive( i_name         = lv_back
+                                 i_upto         = lv_bmade
+                                 i_level        = i_level + 1
+                                 it_walked      = lt_path
+                                 i_forced_made  = lv_bmade
+                                 i_forced_value = ls_int-node-value ).
+        mark_child( i_parent = rv_id i_child = lv_child i_returned = abap_true ).
+      ENDIF.
+    ENDIF.
+
+    "--- a parameter came from the argument the call passed it
+    DATA(lv_part) = mo_stmt->tail( i_name ).
+    DATA(lv_head) = mo_stmt->head( i_name ).
+
+    IF ls_int-node-parameter = abap_true AND ls_stmt IS NOT INITIAL.
+      READ TABLE ls_stmt-binds INTO DATA(ls_bind) WITH KEY formal = lv_head.
+      IF sy-subrc = 0.
+        DATA(lv_carry) = ls_bind-actual.
+        IF lv_part IS NOT INITIAL AND lv_carry NS '-'.
+          lv_carry = |{ lv_carry }-{ lv_part }|.
+        ENDIF.
+
+        "The node showed the value the parameter came in with - 0 for a tax
+        "the routine had worked out before the statement that reads it. The
+        "written value is recorded under the parameter's own name, but the
+        "node is dated by the stop the value was seen at, and for a parameter
+        "that is the entry into the routine.
+        "The node is dated by the stop the value was seen at, and for a
+        "parameter that is the entry into the routine - it shows the value
+        "brought in, 0 for a tax the routine works out later. What the
+        "operand holds is the value in force at the statement that reads it,
+        "and that statement is LV_UPTO, the stop this name was asked at, not
+        "LV_MADE, which for a parameter is the call in the caller.
+        "A row dated after LV_UPTO belongs to a later statement - the result
+        "of this one included - so the bound is LV_UPTO, inclusively.
+        "MODE is the caller's side of the call, so the routine writes the
+        "parameter for all of them but EXPORTING.
+        DATA(lv_bound) = lv_upto + 1.
+        IF mv_values = abap_true AND ls_bind-mode <> 'EXPORTING'
+          AND known_in_act( i_name   = i_name
+                            i_index  = lv_seen
+                            i_before = lv_bound ) = abap_true.
+          DATA(lv_out_val) = value_in_act( i_name   = i_name
+                                           i_index  = lv_seen
+                                           i_before = lv_bound ).
+          IF lv_out_val <> ls_int-node-value.
+            note( i_why = |written by the routine, not brought in: | &&
+                          |{ ls_int-node-value } -> { lv_out_val }| ).
+            ls_int-node-value = lv_out_val.
+            READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_me>)
+                 WITH KEY node-id = rv_id.
+            IF sy-subrc = 0.
+              <ls_me>-node-value = lv_out_val.
+            ENDIF.
+          ENDIF.
+        ENDIF.
+
+        lv_child = derive( i_name    = lv_carry
+                           i_upto    = lv_made
+                           i_level   = i_level + 1
+                           it_walked = lt_path ).
+        mark_child( i_parent = rv_id i_child = lv_child i_passed = abap_true ).
+        mv_logvar = lv_caller.
+        mv_loglev = lv_calllev.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    "--- what the statement read. A whole structure copied carries the
+    "--- component the value is: LS_CONTEXT-AMOUNT is read.
+    IF ls_stmt IS INITIAL.
+      mv_logvar = lv_caller.
+      mv_loglev = lv_calllev.
+      RETURN.
+    ENDIF.
+    DATA(lv_whole) = abap_false.
+    IF lv_part IS NOT INITIAL.
+      READ TABLE ls_stmt-targets TRANSPORTING NO FIELDS WITH KEY table_line = lv_head.
+      lv_whole = xsdbool( sy-subrc = 0 ).
+    ENDIF.
+
+    LOOP AT ls_stmt-reads INTO DATA(lv_read).
+      DATA(lv_name) = lv_read.
+      IF lv_whole = abap_true AND lv_name NS '-' AND lv_name NS '('.
+        "a structure copied whole carries the component - but only where the
+        "recording holds that component of it; otherwise the name is read as
+        "it stands, and IO_LOG does not become IO_LOG-AMOUNT
+        DATA(lv_part_of) = |{ lv_name }-{ lv_part }|.
+        IF value_known( i_name = lv_part_of i_index = lv_made ) = abap_true.
+          lv_name = lv_part_of.
+        ENDIF.
+      ENDIF.
+      IF known( i_name = lv_name i_index = lv_made ) = abap_false.
+        note( i_why = |reads { to_lower( lv_name ) }, which the record |
+                   && |says nothing about| ).
+        CONTINUE.
+      ENDIF.
+      lv_child = derive( i_name    = lv_name
+                         i_upto    = lv_made
+                         i_level   = i_level + 1
+                         it_walked = lt_path ).
+      mark_child( i_parent = rv_id i_child = lv_child ).
+      mv_logvar = to_lower( i_name ).
+      mv_loglev = i_level.
+    ENDLOOP.
+
+    mv_logvar = lv_caller.
+    mv_loglev = lv_calllev.
+
+  ENDMETHOD.
+  METHOD mark_child.
+
+    CHECK i_child > 0.
+
+    READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_parent>) WITH KEY node-id = i_parent.
+    CHECK sy-subrc = 0.
+    APPEND i_child TO <ls_parent>-children.
+
+    READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_child>) WITH KEY node-id = i_child.
+    CHECK sy-subrc = 0.
+    <ls_child>-node-parent   = i_parent.
+    <ls_child>-node-returned = i_returned.
+    <ls_child>-node-passed   = i_passed.
+
+  ENDMETHOD.
+  METHOD same_code.
+
+    DATA(ls_a) = int( i_a ).
+    DATA(ls_b) = int( i_b ).
+    rv_yes = xsdbool( ls_a-node-include IS NOT INITIAL
+                      AND ls_a-node-include = ls_b-node-include
+                      AND ls_a-node-line = ls_b-node-line ).
+
+  ENDMETHOD.
+  METHOD kept.
+
+    rv_id = i_id.
+
+    DO 20 TIMES.
+      DATA(ls_int) = int( rv_id ).
+      IF lines( ls_int-children ) <> 1.
+        EXIT.
+      ENDIF.
+      DATA(lv_only) = ls_int-children[ 1 ].
+
+      DATA(lv_give) = same_code( i_a = rv_id i_b = lv_only ).
+      IF lv_give = abap_false AND ls_int-node-parameter = abap_true.
+        LOOP AT it_above INTO DATA(lv_up).
+          IF same_code( i_a = lv_up i_b = rv_id ) = abap_true.
+            lv_give = abap_true.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+      ENDIF.
+      IF lv_give = abap_false.
+        EXIT.
+      ENDIF.
+
+      rv_id = lv_only.
+    ENDDO.
+
+  ENDMETHOD.
+  METHOD shrink.
+
+    DATA(lv_id) = kept( i_id = i_id it_above = it_above ).
+    DATA(ls_int) = int( lv_id ).
+
+    DATA(ls_node) = ls_int-node.
+    ls_node-level  = i_level.
+    ls_node-parent = i_parent.
+    "a value is there from the stop it is seen at - a call's result only
+    "once the call returns
+    IF ls_node-seen > 0 AND ls_node-seen > mv_at.
+      ls_node-pending = abap_true.
+    ENDIF.
+    APPEND ls_node TO mt_shown.
+
+    DATA(lt_above) = it_above.
+    APPEND lv_id TO lt_above.
+
+    LOOP AT ls_int-children INTO DATA(lv_child).
+      shrink( i_id     = lv_child
+              i_level  = i_level + 1
+              i_parent = ls_node-id
+              it_above = lt_above ).
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD build.
+
+    CLEAR: ev_error, mt_int, mt_shown, mt_said, mv_root, mv_count,
+           mt_log, mv_logvar, mv_loglev.
+
+    DATA(lv_var) = to_upper( condense( i_var ) ).
+    IF lv_var IS INITIAL.
+      ev_error = `Choose a value in Variables first.`.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_step) = steps( ).
+    IF lt_step IS INITIAL.
+      ev_error = `Nothing is recorded yet.`.
+      RETURN.
+    ENDIF.
+
+    "a recording of steps alone - no values - still says which statements ran
+    mv_values = xsdbool( mo_debugger->mt_vars_hist IS NOT INITIAL ).
+
+    mv_at = i_at.
+    IF mv_at <= 0 OR mv_at > lines( lt_step ).
+      mv_at = lines( lt_step ).
+    ENDIF.
+
+    "the formula is the one the whole recording gives; at an earlier stop the
+    "part computed by then has its values, a statement still to run has none
+    DATA lt_walked TYPE string_table.
+    mv_root = derive( i_name    = lv_var
+                      i_upto    = lines( lt_step )
+                      i_level   = 0
+                      it_walked = lt_walked ).
+
+    DATA lt_above TYPE int4_table.
+    shrink( i_id     = mv_root
+            i_level  = 0
+            i_parent = 0
+            it_above = lt_above ).
+
+  ENDMETHOD.
+  METHOD esc.
+    rv_text = escape( val = i_text format = cl_abap_format=>e_html_text ).
+  ENDMETHOD.
+  METHOD plain_text.
+    rv_text = i_html.
+    REPLACE ALL OCCURRENCES OF PCRE '<span class="rf-value"[^>]*>[^<]*</span>'
+      IN rv_text WITH ``.
+    REPLACE ALL OCCURRENCES OF PCRE '<[^>]*>' IN rv_text WITH ``.
+    rv_text = condense( rv_text ).
+  ENDMETHOD.
+  METHOD where.
+
+    DATA(ls_int) = int( i_id ).
+
+    IF ls_int-node-outside = abap_true.
+      rv_text = `not changed in the record`.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_at) = ls_int-node-location.
+    IF lv_at CS '->'.
+      SPLIT lv_at AT '->' INTO lv_at DATA(lv_rest).
+      CLEAR lv_rest.
+    ENDIF.
+    IF lv_at IS INITIAL.
+      lv_at = ls_int-node-include.
+    ENDIF.
+
+    READ TABLE steps( ) INTO DATA(ls_step) WITH KEY index = ls_int-node-stop.
+    rv_text = |{ lv_at }:{ ls_int-node-line } &#183; stop { ls_step-step }|.
+
+  ENDMETHOD.
+  METHOD rounded.
+
+    rv_text = i_text.
+    CHECK rv_text CS '.'.
+    CHECK rv_text CO '0123456789.-'.
+
+    SPLIT rv_text AT '.' INTO DATA(lv_whole) DATA(lv_frac).
+    CHECK lv_frac IS NOT INITIAL.
+    CHECK strlen( lv_frac ) > 4.
+
+    "four places at most; the whole value stays on hover
+    TRY.
+        DATA(lv_num) = CONV decfloat34( rv_text ).
+      CATCH cx_sy_conversion_no_number.
+        rv_text = i_text.
+        RETURN.
+    ENDTRY.
+    rv_text = condense( |{ lv_num DECIMALS = 4 }| ).
+
+    "and without the zeros four places leave behind
+    WHILE rv_text CS '.' AND strlen( rv_text ) > 1
+      AND substring( val = rv_text off = strlen( rv_text ) - 1 ) = '0'.
+      rv_text = substring( val = rv_text len = strlen( rv_text ) - 1 ).
+    ENDWHILE.
+    IF strlen( rv_text ) > 1
+      AND substring( val = rv_text off = strlen( rv_text ) - 1 ) = '.'.
+      rv_text = substring( val = rv_text len = strlen( rv_text ) - 1 ).
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD value_span.
+
+    DATA(lv_text) = COND string( WHEN i_value IS INITIAL THEN `empty` ELSE i_value ).
+    DATA(lv_short) = rounded( lv_text ).
+
+    IF lv_short = lv_text.
+      rv_html = |<span class="rf-value"> ({ esc( lv_short ) })</span>|.
+    ELSE.
+      rv_html = |<span class="rf-value" title="{ esc( lv_text ) }">|
+             && | ({ esc( lv_short ) })</span>|.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD fold_conv.
+
+    "The scanner gives one piece per token, so a conversion arrives as CONV
+    "and the type with its opening bracket. Together they are the bracket
+    "alone; a piece that already holds both is cleaned as text.
+    DATA(lv_pending) = abap_false.
+    LOOP AT it_piece INTO DATA(ls_piece).
+
+      "CONV is a word of the language and never a name, wherever the
+      "scanner put it
+      DATA(lv_word) = to_upper( condense( COND string(
+        WHEN ls_piece-text IS NOT INITIAL
+        THEN CONV string( ls_piece-text ) ELSE CONV string( ls_piece-chain ) ) ) ).
+
+      IF lv_pending = abap_true.
+        lv_pending = abap_false.
+        IF strlen( lv_word ) > 1
+          AND substring( val = lv_word off = strlen( lv_word ) - 1 ) = '('.
+          APPEND VALUE #( text = `(` ) TO rt_piece.
+          CONTINUE.
+        ENDIF.
+        "not a conversion after all: the word stands as it was written
+        APPEND VALUE #( text = `CONV` ) TO rt_piece.
+      ENDIF.
+
+      IF lv_word = 'CONV'.
+        lv_pending = abap_true.
+        CONTINUE.
+      ENDIF.
+
+      IF ls_piece-chain IS INITIAL.
+        APPEND VALUE #( text = no_conv( CONV string( ls_piece-text ) ) ) TO rt_piece.
+      ELSE.
+        APPEND ls_piece TO rt_piece.
+      ENDIF.
+
+    ENDLOOP.
+
+    IF lv_pending = abap_true.
+      APPEND VALUE #( text = `CONV` ) TO rt_piece.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD no_conv.
+
+    rv_text = i_text.
+    REPLACE ALL OCCURRENCES OF REGEX `CONV\s+[A-Za-z0-9_/]+\s*\(`
+      IN rv_text WITH `(` IGNORING CASE.
+
+  ENDMETHOD.
+  METHOD source_text.
+
+    "the words of the language, the literals and the numbers of a statement,
+    "coloured; a name is linked and keeps its own styling
+    DATA(lv_kw) =
+      ' SELECT SINGLE FROM WHERE INTO CORRESPONDING FIELDS OF TABLE DATA NEW VALUE' &&
+      ' CONV WHEN THEN ELSE IF ENDIF CASE ENDCASE COND SWITCH CHANGING EXPORTING' &&
+      ' IMPORTING RECEIVING RETURNING ABAP_TRUE ABAP_FALSE REDUCE FOR LET BASE '.
+
+    SPLIT i_text AT ` ` INTO TABLE DATA(lt_word).
+    LOOP AT lt_word INTO DATA(lv_word).
+      DATA(lv_piece) = ``.
+      IF lv_word IS INITIAL.
+        CONTINUE.
+      ELSEIF lv_word(1) = `'` OR lv_word(1) = '`'.
+        lv_piece = |<span class="rf-string">{ esc( lv_word ) }</span>|.
+      ELSEIF lv_word CO '0123456789.,-' AND lv_word CA '0123456789'.
+        lv_piece = |<span class="rf-number">{ esc( lv_word ) }</span>|.
+      ELSEIF lv_kw CS | { to_upper( lv_word ) } |.
+        lv_piece = |<span class="rf-keyword">{ esc( lv_word ) }</span>|.
+      ELSE.
+        lv_piece = esc( lv_word ).
+      ENDIF.
+      IF rv_html IS INITIAL.
+        rv_html = lv_piece.
+      ELSE.
+        rv_html = |{ rv_html } { lv_piece }|.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD link.
+
+    DATA(ls_int) = int( i_id ).
+
+    IF i_id = 0 OR ls_int-node-include IS INITIAL.
+      rv_html = i_label.
+      RETURN.
+    ENDIF.
+
+    rv_html = |<a class="pt" href="sapevent:SMDFGO_{ ls_int-node-include }_|
+           && |{ ls_int-node-line }_{ ls_int-node-stop }" title="|
+           && |{ esc( |Open the statement that set it: { where( i_id ) }| ) }">|
+           && |{ i_label }</a>|.
+
+  ENDMETHOD.
+  METHOD equals.
+
+    DATA(ls_int) = int( i_id ).
+    IF ls_int-node-pending = abap_true.
+      rv_html = `<span class="rf-pending">=</span>`.
+    ELSE.
+      rv_html = `<span class="rf-assigned">=</span>`.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD is_empty.
+    DATA(lv_text) = condense( i_value ).
+    rv_yes = xsdbool( lv_text IS INITIAL
+                      OR ( lv_text CO '0.,' AND lv_text CA '0' ) ).
+  ENDMETHOD.
+  METHOD written_later.
+
+    CLEAR mt_later.
+
+    "only a write of a value counts: a structure filled with the field empty
+    "does not set it
+    LOOP AT mt_shown INTO DATA(ls_node) WHERE outside = abap_false.
+      CHECK is_empty( ls_node-value ) = abap_false.
+
+      DATA(lt_key) = VALUE string_table( ( to_upper( ls_node-var ) ) ).
+      DATA(lv_tail) = mo_stmt->tail( ls_node-var ).
+      IF lv_tail IS NOT INITIAL.
+        APPEND |~{ lv_tail }| TO lt_key.
+      ENDIF.
+
+      LOOP AT lt_key INTO DATA(lv_key).
+        READ TABLE mt_later ASSIGNING FIELD-SYMBOL(<ls_old>)
+          WITH KEY name = lv_key.
+        IF sy-subrc = 0.
+          DATA(ls_old) = int( <ls_old>-node ).
+          IF ls_old-node-stop > ls_node-stop.
+            <ls_old>-node = ls_node-id.
+          ENDIF.
+        ELSE.
+          APPEND VALUE ts_name( name = lv_key node = ls_node-id ) TO mt_later.
+        ENDIF.
+      ENDLOOP.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD later_of.
+
+    CHECK i_id > 0.
+    DATA(ls_int) = int( i_id ).
+
+    READ TABLE mt_later INTO DATA(ls_later)
+      WITH KEY name = to_upper( ls_int-node-var ).
+    IF sy-subrc <> 0.
+      DATA(lv_tail) = mo_stmt->tail( ls_int-node-var ).
+      CHECK lv_tail IS NOT INITIAL.
+      READ TABLE mt_later INTO ls_later WITH KEY name = |~{ lv_tail }|.
+      CHECK sy-subrc = 0.
+    ENDIF.
+
+    rv_id = ls_later-node.
+
+  ENDMETHOD.
+  METHOD read_before_set.
+
+    CHECK i_id > 0.
+    CHECK is_empty( i_value ) = abap_true.
+
+    DATA(lv_later) = later_of( i_id ).
+    CHECK lv_later > 0 AND lv_later <> i_id.
+
+    DATA(ls_later) = int( lv_later ).
+    CHECK is_empty( ls_later-node-value ) = abap_false.
+
+    DATA(ls_int) = int( i_id ).
+    IF ls_int-node-outside = abap_false AND ls_later-node-stop <= ls_int-node-stop.
+      RETURN.
+    ENDIF.
+
+    READ TABLE steps( ) INTO DATA(ls_step) WITH KEY index = ls_later-node-stop.
+    rv_text = |Read before it was set: the run sets |
+           && |{ to_lower( ls_later-node-var ) } later, at stop { ls_step-step }|.
+
+  ENDMETHOD.
+  METHOD empty_from_select.
+
+    CHECK i_id > 0.
+    DATA(ls_int) = int( i_id ).
+    CHECK ls_int-node-outside = abap_false.
+    CHECK to_upper( ls_int-node-text ) CP 'SELECT*'.
+
+    IF ls_int-node-subrc IS NOT INITIAL AND ls_int-node-subrc <> '0'.
+      rv_text = |SELECT found nothing (sy-subrc { ls_int-node-subrc }): |
+             && |the value stayed as it was|.
+      RETURN.
+    ENDIF.
+
+    CHECK is_empty( i_value ) = abap_true.
+    IF ls_int-node-subrc IS INITIAL.
+      rv_text = `SELECT gave an empty value`.
+    ELSE.
+      rv_text = `SELECT found a row whose field is empty (sy-subrc 0)`.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD named.
+
+    DATA(lv_own) = COND i( WHEN i_read > 0 THEN i_read ELSE i_id ).
+    DATA(lv_label) = link( i_id = i_id
+                           i_label = |{ esc( to_lower( i_name ) ) }{ i_mark }| ).
+
+    DATA(lv_why) = read_before_set( i_id = lv_own i_value = i_value ).
+    IF lv_why IS INITIAL.
+      lv_why = empty_from_select( i_id = lv_own i_value = i_value ).
+    ENDIF.
+
+    DATA(lv_shown) = ``.
+    DATA(ls_int) = int( i_id ).
+    IF mv_show = abap_true AND i_known = abap_true
+      AND NOT ( i_id > 0 AND ls_int-node-pending = abap_true ).
+      lv_shown = value_span( i_value ).
+    ENDIF.
+
+    IF lv_why IS NOT INITIAL.
+      rv_html = |<span class="rf-empty" title="{ esc( lv_why ) }">|
+             && |{ lv_label }{ lv_shown }</span>|.
+    ELSE.
+      rv_html = |{ lv_label }{ lv_shown }|.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD carrier_of.
+
+    DATA(ls_int) = int( i_id ).
+
+    "the value a call gave back, or the argument a parameter was given
+    LOOP AT ls_int-children INTO DATA(lv_child).
+      DATA(ls_child) = int( lv_child ).
+      IF ls_child-node-outside = abap_false
+        AND ( ls_child-node-returned = abap_true OR ls_child-node-passed = abap_true ).
+        rv_id = lv_child.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    DATA(lv_tail) = mo_stmt->tail( ls_int-node-var ).
+    CHECK lv_tail IS NOT INITIAL.
+
+    LOOP AT ls_int-children INTO lv_child.
+      ls_child = int( lv_child ).
+      CHECK ls_child-node-outside = abap_false.
+      CHECK mo_stmt->tail( ls_child-node-var ) = lv_tail.
+      "a name the statement itself reads is no carrier
+      READ TABLE ls_int-rhs TRANSPORTING NO FIELDS
+        WITH KEY chain = ls_child-node-var.
+      CHECK sy-subrc <> 0.
+      rv_id = lv_child.
+      RETURN.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD made.
+
+    rv_id = i_id.
+    DATA lt_seen TYPE int4_table.
+
+    DO 20 TIMES.
+      DATA(ls_int) = int( rv_id ).
+      IF ls_int-node-outside = abap_true.
+        EXIT.
+      ENDIF.
+      READ TABLE lt_seen TRANSPORTING NO FIELDS WITH KEY table_line = rv_id.
+      IF sy-subrc = 0.
+        EXIT.
+      ENDIF.
+      APPEND rv_id TO lt_seen.
+      DATA(lv_next) = carrier_of( rv_id ).
+      IF lv_next = 0.
+        EXIT.
+      ENDIF.
+      rv_id = lv_next.
+    ENDDO.
+
+  ENDMETHOD.
+  METHOD key_of.
+    DATA(ls_int) = int( made( i_id ) ).
+    rv_key = |{ ls_int-node-var }@{ ls_int-node-stop }|.
+  ENDMETHOD.
+  METHOD read_in.
+    DATA(ls_int) = int( i_id ).
+    LOOP AT ls_int-children INTO DATA(lv_child).
+      DATA(ls_child) = int( lv_child ).
+      IF ls_child-node-var = i_chain.
+        rv_id = lv_child.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+  METHOD is_compound.
+
+    DATA(lv_at) = made( i_id ).
+    DATA(ls_int) = int( lv_at ).
+    CHECK ls_int-node-outside = abap_false.
+    CHECK ls_int-rhs IS NOT INITIAL.
+
+    "only the shape of the step is asked for here: neither its values nor a
+    "place for a subscript, which would leave a mark that is never drawn and
+    "count as another value of its group
+    DATA(lv_keep) = mv_show.
+    DATA(lv_keepn) = mv_num.
+    CLEAR: mv_show, mv_num.
+    DATA(lv_text) = plain_text( step_text( lv_at ) ).
+    mv_show = lv_keep.
+    mv_num  = lv_keepn.
+
+    rv_yes = xsdbool( lv_text CS ` ` ).
+
+  ENDMETHOD.
+  METHOD mark.
+
+    CHECK mv_num = abap_true.
+    CHECK i_id > 0.
+
+    DATA(lv_at) = made( i_id ).
+    DATA(ls_at) = int( lv_at ).
+    DATA(lv_low) = to_lower( i_name ).
+
+    "a component belongs to a structure handed on from routine to routine and
+    "is one variable wherever it is read; a plain name is each routine's own
+    DATA(lv_group) = lv_low.
+    IF lv_low NS '-'.
+      DATA(lv_in) = COND i( WHEN ls_at-node-outside = abap_true AND i_reader > 0
+                            THEN i_reader ELSE lv_at ).
+      DATA(ls_in) = int( lv_in ).
+      DATA(lv_rout) = ls_in-node-location.
+      IF lv_rout CS '->'.
+        SPLIT lv_rout AT '->' INTO lv_rout DATA(lv_rest).
+        CLEAR lv_rest.
+      ENDIF.
+      lv_group = |{ lv_low }\|{ lv_rout }|.
+    ENDIF.
+
+    DATA(lv_key) = COND string( WHEN ls_at-node-outside = abap_true
+                                THEN `given` ELSE key_of( lv_at ) ).
+
+    READ TABLE mt_ver TRANSPORTING NO FIELDS
+      WITH KEY group = lv_group key = lv_key.
+    IF sy-subrc <> 0.
+      APPEND VALUE ts_ver( group = lv_group
+                           key   = lv_key
+                           stop  = COND i( WHEN ls_at-node-outside = abap_true
+                                           THEN -1 ELSE ls_at-node-stop ) ) TO mt_ver.
+    ENDIF.
+
+    APPEND VALUE ts_mark( group = lv_group key = lv_key ) TO mt_mark.
+    rv_html = |<!--m{ lines( mt_mark ) }-->|.
+
+  ENDMETHOD.
+  METHOD fill.
+
+    CONSTANTS lc_sub TYPE string VALUE '&#8320;&#8321;&#8322;&#8323;&#8324;&#8325;&#8326;&#8327;&#8328;&#8329;'.
+
+    rv_html = i_html.
+
+    LOOP AT mt_mark INTO DATA(ls_mark).
+      DATA(lv_ix) = sy-tabix.
+
+      "the values of the group, in the order they were made
+      DATA(lt_ver) = mt_ver.
+      DELETE lt_ver WHERE group <> ls_mark-group.
+      SORT lt_ver BY stop ASCENDING.
+
+      DATA(lv_text) = ``.
+      IF lines( lt_ver ) > 1.
+        READ TABLE lt_ver TRANSPORTING NO FIELDS WITH KEY key = ls_mark-key.
+        DATA(lv_no) = sy-tabix.
+        DATA(lv_digits) = |{ lv_no }|.
+        DATA(lv_d) = 1.
+        WHILE lv_d <= strlen( lv_digits ).
+          DATA(lv_one) = CONV i( substring( val = lv_digits off = lv_d - 1 len = 1 ) ).
+          lv_text = |{ lv_text }{ substring( val = lc_sub off = lv_one * 7 len = 7 ) }|.
+          ADD 1 TO lv_d.
+        ENDWHILE.
+      ENDIF.
+
+      REPLACE ALL OCCURRENCES OF |<!--m{ lv_ix }-->| IN rv_html WITH lv_text.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD step_text.
+
+    DATA(lv_at) = made( i_id ).
+    DATA(ls_at) = int( lv_at ).
+
+    IF ls_at-node-outside = abap_true OR ls_at-rhs IS INITIAL.
+      rv_html = named( i_name  = ls_at-node-var
+                       i_value = ls_at-node-value
+                       i_id    = lv_at
+                       i_mark  = mark( i_name = ls_at-node-var i_id = lv_at ) ).
+      RETURN.
+    ENDIF.
+
+    LOOP AT ls_at-rhs INTO DATA(ls_piece).
+
+      DATA(lv_piece) = ``.
+
+      IF ls_piece-chain IS INITIAL.
+        lv_piece = source_text( ls_piece-text ).
+      ELSE.
+        DATA(lv_child) = read_in( i_id = lv_at i_chain = ls_piece-chain ).
+        DATA(ls_child) = int( lv_child ).
+
+        DATA(lv_soon) = abap_false.
+        IF lv_child > 0 AND ls_child-node-outside = abap_false.
+          IF is_compound( lv_child ) = abap_true AND i_collect = abap_true.
+            APPEND VALUE ts_name( name = ls_piece-chain node = lv_child ) TO mt_collect.
+          ENDIF.
+        ENDIF.
+        IF lv_child > 0 AND is_compound( lv_child ) = abap_false
+          AND read_before_set( i_id = made( lv_child )
+                               i_value = ls_child-node-value ) IS NOT INITIAL.
+          lv_soon = abap_true.
+          IF i_collect = abap_true.
+            APPEND VALUE ts_name( name   = ls_piece-chain
+                                  node   = lv_child
+                                  early  = abap_true
+                                  reader = lv_at ) TO mt_collect.
+          ENDIF.
+        ENDIF.
+
+        IF lv_soon = abap_true.
+          lv_piece = named( i_name  = ls_piece-chain
+                            i_value = ls_child-node-value
+                            i_id    = lv_at
+                            i_mark  = mark( i_name = ls_piece-chain i_id = lv_child )
+                            i_read  = made( lv_child ) ).
+        ELSE.
+          lv_piece = named( i_name  = ls_piece-chain
+                            i_value = ls_child-node-value
+                            i_id    = COND i( WHEN lv_child > 0
+                                              THEN made( lv_child ) ELSE 0 )
+                            i_mark  = mark( i_name = ls_piece-chain i_id = lv_child )
+                            i_known = xsdbool( lv_child > 0 ) ).
+        ENDIF.
+      ENDIF.
+
+      IF rv_html IS INITIAL.
+        rv_html = lv_piece.
+      ELSE.
+        rv_html = |{ rv_html } { lv_piece }|.
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD decoding.
+
+    DATA(lt_done) = it_done.
+    rv_html = decode_list( it_entry = it_name it_done = lt_done i_level = 0 ).
+
+  ENDMETHOD.
+  METHOD decode_list.
+
+    CHECK i_level < 8.
+    CHECK it_entry IS NOT INITIAL.
+
+    DATA(lt_done) = it_done.
+    DATA(lv_items) = ``.
+
+    LOOP AT it_entry INTO DATA(ls_entry).
+
+      DATA(lv_key) = COND string( WHEN ls_entry-early = abap_true
+                                  THEN |early:{ key_of( ls_entry-node ) }|
+                                  ELSE key_of( ls_entry-node ) ).
+      READ TABLE lt_done TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+      IF sy-subrc = 0.
+        CONTINUE.
+      ENDIF.
+      APPEND lv_key TO lt_done.
+
+      DATA(lv_at) = made( ls_entry-node ).
+      DATA(ls_node) = int( ls_entry-node ).
+      DATA(lv_parts) = ``.
+      DATA(lv_line) = ``.
+
+      IF ls_entry-early = abap_true.
+        "no statement made it; under it, the statement that set it later
+        DATA(lv_later) = later_of( lv_at ).
+        DATA(lv_said) = ``.
+        IF lv_later > 0.
+          READ TABLE lt_done TRANSPORTING NO FIELDS
+            WITH KEY table_line = key_of( lv_later ).
+          IF sy-subrc = 0.
+            lv_said = ` (above)`.
+          ENDIF.
+        ENDIF.
+        DATA(lv_name) = named( i_name  = ls_entry-name
+                               i_value = ls_node-node-value
+                               i_id    = ls_entry-reader
+                               i_mark  = mark( i_name   = ls_entry-name
+                                               i_id     = ls_entry-node
+                                               i_reader = ls_entry-reader )
+                               i_read  = lv_at ).
+        lv_line = |<code>{ lv_name }</code> <span class="edge">|
+               && |{ esc( read_before_set( i_id = lv_at
+                                           i_value = ls_node-node-value ) ) }|
+               && |{ lv_said }</span>|.
+        IF lv_later > 0.
+          lv_parts = decode_list(
+            it_entry = VALUE tt_name( ( name = ls_entry-name node = lv_later ) )
+            it_done  = lt_done
+            i_level  = i_level + 1 ).
+        ENDIF.
+      ELSE.
+        CLEAR mt_collect.
+        DATA(lv_text) = step_text( i_id = lv_at i_collect = abap_true ).
+        DATA(lt_inner) = mt_collect.
+        lv_name = named( i_name  = ls_entry-name
+                         i_value = ls_node-node-value
+                         i_id    = lv_at
+                         i_mark  = mark( i_name   = ls_entry-name
+                                         i_id     = ls_entry-node
+                                         i_reader = lv_at ) ).
+        lv_line = |<code>{ lv_name } { equals( lv_at ) } { lv_text }</code>|.
+        lv_parts = decode_list( it_entry = lt_inner
+                                it_done  = lt_done
+                                i_level  = i_level + 1 ).
+      ENDIF.
+
+      IF lv_parts IS NOT INITIAL.
+        lv_items = |{ lv_items }<li class="more"><details><summary>{ lv_line }|
+                && |</summary>{ lv_parts }</details></li>|.
+      ELSE.
+        lv_items = |{ lv_items }<li>{ lv_line }</li>|.
+      ENDIF.
+
+    ENDLOOP.
+
+    CHECK lv_items IS NOT INITIAL.
+    rv_html = |<ul class="expression-decode">{ lv_items }</ul>|.
+
+  ENDMETHOD.
+  METHOD pane_node.
+
+    DATA(ls_int) = int( i_id ).
+    DATA(ls_node) = ls_int-node.
+
+    "the shown tree carries the level and the parent; the nodes under it are
+    "the shown children of this one
+    READ TABLE mt_shown INTO DATA(ls_shown) WITH KEY id = i_id.
+    IF sy-subrc = 0.
+      ls_node = ls_shown.
+    ENDIF.
+
+    DATA(lv_value) = COND string( WHEN ls_node-pending = abap_true
+                                  THEN `not computed yet`
+                                  ELSE esc( ls_node-value ) ).
+
+    DATA(lv_caption) = |<span class="formula-expression">|
+      && |{ link( i_id = i_id i_label = |<b>{ esc( ls_node-var ) }</b>| ) }|.
+    IF mv_show = abap_true.
+      lv_caption = |{ lv_caption } { equals( i_id ) } { lv_value }|.
+    ENDIF.
+    lv_caption = |{ lv_caption }</span>|.
+
+    IF ls_node-outside = abap_true.
+      lv_caption = |{ lv_caption } <span class="edge">|
+        && |{ esc( COND string( WHEN mv_show = abap_true
+                                THEN where( i_id )
+                                ELSE `not written in the record` ) ) }</span>|.
+    ELSE.
+      lv_caption = |{ lv_caption } <code>{ esc( ls_node-text ) }</code>|
+        && | <span class="edge">{ esc( where( i_id ) ) }|.
+      IF mv_show = abap_true AND ls_node-before IS NOT INITIAL.
+        lv_caption = |{ lv_caption } &#183; before this assignment: |
+          && |{ esc( ls_node-before ) }|.
+      ENDIF.
+      lv_caption = |{ lv_caption }</span>|.
+    ENDIF.
+
+    DATA(lv_children) = ``.
+    LOOP AT mt_shown INTO DATA(ls_child) WHERE parent = i_id.
+      lv_children = |{ lv_children }{ pane_node( ls_child-id ) }|.
+    ENDLOOP.
+
+    IF lv_children IS NOT INITIAL.
+      rv_html = |<details class="formula-node" data-level="{ ls_node-level }"|
+        && |{ COND string( WHEN i_root = abap_true THEN ` open` ELSE `` ) }>|
+        && |<summary>{ lv_caption }</summary>|
+        && |<div class="formula-children">{ lv_children }</div></details>|.
+    ELSE.
+      rv_html = |<div class="formula-leaf" data-level="{ ls_node-level }">|
+        && |{ lv_caption }</div>|.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD formula_pane.
+
+    CHECK mv_root > 0.
+
+    mv_show = mv_values.
+    CLEAR mv_num.
+    written_later( ).
+
+    DATA(lv_head) = `From the run - each value, the statement that set it, `
+                 && `and what that statement read`.
+    IF mv_values = abap_true.
+      lv_head = |{ lv_head }, with the values the record holds|.
+    ELSE.
+      lv_head = |{ lv_head }; recorded without values (Rec steps)|.
+    ENDIF.
+
+    DATA(lv_missing) = ``.
+    IF mt_said IS NOT INITIAL.
+      DATA(lv_list) = ``.
+      LOOP AT mt_said INTO DATA(lv_one).
+        IF lv_list IS INITIAL.
+          lv_list = lv_one.
+        ELSE.
+          lv_list = |{ lv_list }, { lv_one }|.
+        ENDIF.
+      ENDLOOP.
+      lv_missing = |<p class="edge">No source for { esc( lv_list ) }: |
+                && |its statements are shown by line.</p>|.
+    ENDIF.
+
+    rv_html = |<p class="edge">{ esc( lv_head ) }</p>{ lv_missing }|
+           && |{ pane_node( i_id = mv_root i_root = abap_true ) }|.
+
+  ENDMETHOD.
+  METHOD expression_pane.
+
+    CHECK mv_root > 0.
+
+    mv_show = mv_values.
+    CLEAR: mt_mark, mt_ver, mt_collect.
+    mv_num = abap_true.
+
+    DATA(ls_root) = int( mv_root ).
+
+    IF ls_root-node-outside = abap_true.
+      rv_html = |<p class="edge">{ esc( ls_root-node-var ) } was not |
+             && |{ COND string( WHEN mv_values = abap_true
+                                THEN `changed` ELSE `written` ) } in the record.</p>|.
+      RETURN.
+    ENDIF.
+
+    "--- every statement that contributed, in the order it ran
+    DATA lt_change TYPE tt_node.
+    LOOP AT mt_shown INTO DATA(ls_node) WHERE outside = abap_false.
+      READ TABLE lt_change TRANSPORTING NO FIELDS
+        WITH KEY stop = ls_node-stop var = ls_node-var.
+      IF sy-subrc <> 0.
+        APPEND ls_node TO lt_change.
+      ENDIF.
+    ENDLOOP.
+    SORT lt_change BY stop ASCENDING.
+
+    "--- the values it started from
+    DATA lt_input TYPE tt_node.
+    LOOP AT mt_shown INTO ls_node WHERE outside = abap_true.
+      READ TABLE lt_input TRANSPORTING NO FIELDS WITH KEY var = ls_node-var.
+      IF sy-subrc <> 0.
+        APPEND ls_node TO lt_input.
+      ENDIF.
+    ENDLOOP.
+
+    written_later( ).
+
+    "--- the formula: the last statement alone, with the values it read
+    CLEAR mt_collect.
+    DATA(lv_head) = named( i_name  = ls_root-node-var
+                           i_value = ls_root-node-value
+                           i_id    = mv_root
+                           i_mark  = mark( i_name = ls_root-node-var
+                                           i_id   = mv_root ) ).
+    DATA(lv_top) = step_text( i_id = mv_root i_collect = abap_true ).
+    DATA(lt_name) = mt_collect.
+
+    DATA(lt_done) = VALUE string_table( ( key_of( mv_root ) ) ).
+    DATA(lv_decoded) = decoding( it_name = lt_name it_done = lt_done ).
+
+    DATA(lv_result) = ``.
+    IF mv_values = abap_true.
+      IF ls_root-node-pending = abap_true.
+        lv_result = `<p class="edge">Not computed yet at this stop</p>`.
+      ELSE.
+        DATA(lv_total) = ls_root-node-value.
+        DATA(lv_short) = rounded( lv_total ).
+        IF lv_short = lv_total.
+          lv_result = |<p class="edge">= { esc( lv_short ) }</p>|.
+        ELSE.
+          lv_result = |<p class="edge" title="{ esc( lv_total ) }">= |
+                   && |{ esc( lv_short ) }</p>|.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+    "--- the same as one rule. Its own where opens what it reads afresh: it
+    "--- explains another formula, not the one above.
+    CLEAR mt_collect.
+    DATA(lv_product) = mo_fold->product_form( ).
+    DATA(lv_pdecoded) = decoding( it_name = mt_collect it_done = lt_done ).
+
+    "--- and the whole derivation as one line, behind Optimized
+    CLEAR mt_collect.
+    DATA(lv_inline) = mo_fold->inline_text( mv_root ).
+    DATA(lv_idecoded) = decoding( it_name = mt_collect it_done = lt_done ).
+
+    DATA(lv_body) = |<div class="rf-step"><p><code>{ lv_head } |
+                 && |{ equals( mv_root ) } { lv_top }</code></p>|.
+    IF lv_decoded IS NOT INITIAL.
+      lv_body = |{ lv_body }<p class="edge">where</p>{ lv_decoded }|.
+    ENDIF.
+    lv_body = |{ lv_body }{ lv_product }|.
+    IF lv_pdecoded IS NOT INITIAL.
+      lv_body = |{ lv_body }<p class="edge">where</p>{ lv_pdecoded }|.
+    ENDIF.
+    lv_body = |{ lv_body }{ lv_result }</div>|.
+
+    lv_body = |{ lv_body }<details class="rf-inline"><summary>Optimized - the |
+           && |whole derivation as one line</summary><p><code>{ lv_head } |
+           && |{ equals( mv_root ) } { lv_inline }</code></p>|.
+    IF lv_idecoded IS NOT INITIAL.
+      lv_body = |{ lv_body }<p class="edge">where</p>{ lv_idecoded }|.
+    ENDIF.
+    lv_body = |{ lv_body }{ lv_result }</details>|.
+
+    "--- where the values come from
+    DATA(lv_given) = ``.
+    LOOP AT lt_input INTO ls_node.
+      IF mv_values = abap_true.
+        lv_given = |{ lv_given }<li><code>{ esc( to_lower( ls_node-var ) ) } = |
+          && |{ esc( COND string( WHEN ls_node-value IS INITIAL
+                                  THEN `(empty)` ELSE ls_node-value ) ) }</code> |
+          && |<span class="edge">{ esc( where( ls_node-id ) ) }</span></li>|.
+      ELSE.
+        lv_given = |{ lv_given }<li><code>{ esc( to_lower( ls_node-var ) ) }</code> |
+          && |<span class="edge">not written in the record</span></li>|.
+      ENDIF.
+    ENDLOOP.
+
+    "--- the statements, in the order they ran
+    DATA(lv_steps) = ``.
+    LOOP AT lt_change INTO ls_node.
+      DATA(lv_what) = ``.
+      IF ls_node-has_rhs = abap_true.
+        DATA(lv_keep) = mv_show.
+        DATA(lv_keepn) = mv_num.
+        CLEAR: mv_show, mv_num.
+        lv_what = step_text( ls_node-id ).
+        mv_show = lv_keep.
+        mv_num  = lv_keepn.
+      ELSE.
+        lv_what = source_text( ls_node-text ).
+      ENDIF.
+      lv_steps = |{ lv_steps }<li><code>|
+        && |{ named( i_name = ls_node-var i_value = ls_node-value i_id = ls_node-id ) } |
+        && |{ equals( ls_node-id ) } { lv_what }</code> <span class="edge">|
+        && |{ esc( where( ls_node-id ) ) }</span></li>|.
+    ENDLOOP.
+
+    rv_html = fill( lv_body ).
+    IF lv_given IS NOT INITIAL.
+      rv_html = |{ rv_html }<p class="edge">Where the values come from</p>|
+             && |<ul class="expression-where">{ lv_given }</ul>|.
+    ENDIF.
+    IF lv_steps IS NOT INITIAL.
+      rv_html = |{ rv_html }<p class="edge">The statements, in the order they ran</p>|
+             && |<ol class="expression-steps">{ lv_steps }</ol>|.
+    ENDIF.
+
+    CLEAR mv_num.
+
+  ENDMETHOD.
+
+
+
+
+
+
+
+
+
 ENDCLASS.
 
 CLASS ZCL_SMD_POPUP IMPLEMENTATION.
@@ -5601,7 +11986,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         ELSE.
           lv_loc = |{ ls-program }:{ ls-eventname }|.
         ENDIF.
-        text = |Live calls graph - step { mo_debugger->m_step }, stack { ls-stacklevel }, { lv_loc }|.
+        text = |Debug History - step { mo_debugger->m_step }, stack { ls-stacklevel }, { lv_loc }|.
         lv_width = 1200.
         lv_hight = 600.
     ENDCASE.
@@ -5656,7 +12041,16 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       WHEN 'LIVE'.
         "own close handler so the debugger can drop its persistent reference
         SET HANDLER me->hnd_live_close FOR mo_box.
+        "Show the first recorded custom-code frame immediately.
+        mv_step = 0.
+        LOOP AT mo_debugger->mt_steps INTO DATA(ls_initial_step).
+          IF mo_debugger->is_z_or_custom_code( ls_initial_step-program ) = abap_true.
+            mv_step = sy-tabix.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
         steps_flow( ).
+        replay_live( ).
     ENDCASE.
 
   ENDMETHOD.
@@ -5664,6 +12058,9 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   METHOD refresh.
     "re-render the live graph from the current step trace (frame changed)
     CHECK mo_box IS NOT INITIAL.
+    IF mv_type = 'LIVE'.
+      mv_step = lines( mo_debugger->mt_steps ).
+    ENDIF.
     steps_flow( ).
   ENDMETHOD.
 
@@ -5677,6 +12074,12 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD steps_flow.
+
+    IF mv_type = 'LIVE' AND mv_live_source IS NOT INITIAL
+      AND mv_live_count = lines( mo_debugger->mt_steps ).
+      show_live_step( ).
+      RETURN.
+    ENDIF.
 
     TYPES: BEGIN OF lty_entity,
              event TYPE string,
@@ -5705,13 +12108,27 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       DATA lt_keep LIKE copy.
       LOOP AT copy INTO DATA(cstep).
         IF mo_debugger->is_z_or_custom_code( cstep-program ) = abap_true.
+          READ TABLE lt_keep INDEX lines( lt_keep ) ASSIGNING FIELD-SYMBOL(<last_kept>).
+          IF sy-subrc = 0
+            AND <last_kept>-program = cstep-program
+            AND <last_kept>-eventname = cstep-eventname
+            AND <last_kept>-eventtype = cstep-eventtype
+            AND <last_kept>-stacklevel = cstep-stacklevel.
+            <last_kept> = cstep.
+            CONTINUE.
+          ENDIF.
           APPEND cstep TO lt_keep.
         ENDIF.
       ENDLOOP.
       copy = lt_keep.
+      "Do not replace a valid diagram with an empty filtered frame.
+      IF copy IS INITIAL.
+        RETURN.
+      ENDIF.
     ENDIF.
 
     LOOP AT copy ASSIGNING FIELD-SYMBOL(<copy>).
+      CLEAR entity.
       IF <copy>-eventtype = 'METHOD'.
         SPLIT <copy>-program AT '=' INTO TABLE parts.
         <copy>-eventname = entity-name = |"{ parts[ 1 ] }->{ <copy>-eventname }"|.
@@ -5732,6 +12149,23 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       mm_string = |graph TD\n |.
     ELSE.
       mm_string = |graph { i_direction }\n |.
+    ENDIF.
+
+    "Declare nodes explicitly: a trace with no call edge must still draw.
+    LOOP AT entities INTO DATA(ls_entity).
+      IF mv_type = 'LIVE'.
+        DATA(lv_label) = ls_entity-name.
+        REPLACE ALL OCCURRENCES OF '"' IN lv_label WITH ''.
+        mm_string = |{ mm_string }{ sy-tabix }("{ lv_label }")\n|.
+      ELSE.
+        mm_string = |{ mm_string }{ sy-tabix }({ ls_entity-name })\n|.
+      ENDIF.
+    ENDLOOP.
+    IF mv_type = 'LIVE'.
+      CLEAR mt_live_names.
+      LOOP AT entities INTO ls_entity.
+        APPEND ls_entity-name TO mt_live_names.
+      ENDLOOP.
     ENDIF.
 
     "build call edges via a real frame stack so an edge is only drawn from the
@@ -5773,7 +12207,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         "skip self-loops (same node id on both ends - e.g. recursion or a name
         "collision) and already-drawn edges
         IF sy-subrc <> 0 AND ind-from <> ind-to.
-          mm_string = |{ mm_string }{ ind-from }({ ls_caller-name }) --> { ind-to }({ step2-eventname })\n|.
+          mm_string = |{ mm_string }{ ind-from } --> { ind-to }\n|.
           APPEND ind TO indexes.
         ENDIF.
       ENDIF.
@@ -5789,53 +12223,456 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     "caption is not redrawn mid-run (only the mermaid HTML refreshes), so the
     "step/stack are shown as a header node inside the graph.
     IF mv_type = 'LIVE'.
-      DATA(cs) = mo_debugger->ms_stack.
-
-      "header node with the live step counter (id 'hdr' never collides with the
-      "numeric node ids used for the call nodes)
-      mm_string = |{ mm_string }hdr["Step { mo_debugger->m_step } &#124; stack { cs-stacklevel }"]\n|.
-      mm_string = |{ mm_string }classDef hdrcls fill:#fff3cd,stroke:#856404,color:#000\n|.
-      mm_string = |{ mm_string }class hdr hdrcls\n|.
-
-      "green = the most recent custom-code frame that is actually drawn; the
-      "true stack top may be standard code, which is filtered out of the graph
-      READ TABLE copy INDEX lines( copy ) INTO DATA(last_step).
-      IF sy-subrc = 0.
-        READ TABLE entities WITH KEY name = last_step-eventname TRANSPORTING NO FIELDS.
-        IF sy-subrc = 0.
-          mm_string = |{ mm_string }classDef active fill:#4caf50,stroke:#2e7d32,color:#fff\n|.
-          mm_string = |{ mm_string }class { sy-tabix } active\n|.
-        ENDIF.
-      ENDIF.
+      mv_live_source = mm_string.
+      mv_live_count = lines( mo_debugger->mt_steps ).
+      open_mermaid( mv_live_source ).
+    ELSE.
+      open_mermaid( mm_string ).
     ENDIF.
 
-    open_mermaid( mm_string ).
+  ENDMETHOD.
 
+  METHOD show_live_step.
+
+    CHECK mv_live_source IS NOT INITIAL.
+    DATA(lv_source) = mv_live_source.
+    DATA(lv_index) = mv_step.
+    IF lv_index < 1 OR lv_index > lines( mo_debugger->mt_steps ).
+      lv_index = lines( mo_debugger->mt_steps ).
+    ENDIF.
+    READ TABLE mo_debugger->mt_steps INDEX lv_index INTO DATA(ls_step).
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    lv_source = |{ lv_source }hdr["Step { ls_step-step } &#124; stack { ls_step-stacklevel }"]\n|.
+    lv_source = |{ lv_source }classDef hdrcls fill:#fff3cd,stroke:#856404,color:#000\nclass hdr hdrcls\n|.
+
+    "Find the latest custom-code frame up to the playback cursor.
+    WHILE lv_index > 0.
+      READ TABLE mo_debugger->mt_steps INDEX lv_index INTO ls_step.
+      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_true.
+        EXIT.
+      ENDIF.
+      SUBTRACT 1 FROM lv_index.
+    ENDWHILE.
+    IF lv_index > 0.
+      DATA(lv_name) = ||.
+      IF ls_step-eventtype = 'METHOD'.
+        DATA: lv_class TYPE string,
+              lv_rest  TYPE string.
+        SPLIT ls_step-program AT '=' INTO lv_class lv_rest.
+        lv_name = |"{ lv_class }->{ ls_step-eventname }"|.
+      ELSEIF ls_step-eventtype = 'FUNCTION'.
+        lv_name = |"FUNCTION:{ ls_step-eventname }"|.
+      ELSE.
+        lv_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
+      ENDIF.
+      READ TABLE mt_live_names WITH KEY table_line = lv_name TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+        lv_source = |{ lv_source }classDef active fill:#4caf50,stroke:#2e7d32,color:#fff\nclass { sy-tabix } active\n|.
+      ENDIF.
+    ENDIF.
+    open_mermaid( lv_source ).
+
+  ENDMETHOD.
+
+  METHOD replay_live.
+
+    CHECK mv_live_source IS NOT INITIAL.
+    "Mermaid renders the complete graph; JavaScript colours its existing SVG
+    "nodes without calling DISPLAY for every recorded step.
+    DATA lv_html TYPE string.
+    CALL METHOD mo_diagram->('GET_CURRENT_HTML_STRING') RECEIVING result = lv_html.
+
+    DATA: lv_sequence TYPE string,
+          lv_numbers  TYPE string,
+          lv_levels   TYPE string.
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
+      DATA lv_node_id TYPE i.
+      CLEAR lv_node_id.
+      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_true.
+        DATA(lv_name) = ||.
+        IF ls_step-eventtype = 'METHOD'.
+          DATA: lv_class TYPE string,
+                lv_rest  TYPE string.
+          SPLIT ls_step-program AT '=' INTO lv_class lv_rest.
+          lv_name = |"{ lv_class }->{ ls_step-eventname }"|.
+        ELSEIF ls_step-eventtype = 'FUNCTION'.
+          lv_name = |"FUNCTION:{ ls_step-eventname }"|.
+        ELSE.
+          lv_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
+        ENDIF.
+        READ TABLE mt_live_names WITH KEY table_line = lv_name TRANSPORTING NO FIELDS.
+        IF sy-subrc = 0.
+          lv_node_id = sy-tabix.
+        ENDIF.
+      ENDIF.
+      IF lv_sequence IS NOT INITIAL.
+        lv_sequence = lv_sequence && ','.
+        lv_numbers = lv_numbers && ','.
+        lv_levels = lv_levels && ','.
+      ENDIF.
+      lv_sequence = lv_sequence && |{ lv_node_id }|.
+      lv_numbers = lv_numbers && |{ ls_step-step }|.
+      lv_levels = lv_levels && |{ ls_step-stacklevel }|.
+    ENDLOOP.
+
+    DATA(lv_source_json) = /ui2/cl_json=>serialize( data = mv_live_source ).
+    DATA(lv_initial) = COND string( WHEN mv_replay_started = abap_true THEN '1' ELSE '0' ).
+    mv_replay_started = abap_true.
+    DATA(lv_script) = '<style>#smd-controls{position:sticky;top:0;z-index:9999;background:white;'
+      && 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px;}'
+      && '#smd-controls input[type=number]{width:70px}#smd-step{width:240px}'
+      && '#smd-depth,#smd-zoom-live{width:100px}</style><div id="smd-controls">'
+      && '<input id="smd-step" type="range" min="0" max="'
+      && |{ lines( mo_debugger->mt_steps ) }| && '" value="'
+      && |{ lines( mo_debugger->mt_steps ) }| && '"'
+      && ' title="Recorded step">'
+      && '<span id="smd-position">0 / '
+      && |{ lines( mo_debugger->mt_steps ) }| && '</span>'
+      && '<button id="smd-stop">Stop</button><button id="smd-run">Run</button>'
+      && 'From <input id="smd-from" type="number" min="1" value="1" style="width:70px">'
+      && ' To <input id="smd-to" type="number" min="1" style="width:70px">'
+      && ' Stack ≤ <input id="smd-depth" type="range" style="width:120px">'
+      && ' <span id="smd-depth-value"></span>'
+      && 'Zoom <input id="smd-zoom-live" type="range" min="20" max="300" value="100">'
+      && ' <span id="smd-zoom-value">100%</span> <button id="smd-fit-live">Fit</button></div>'
+      && '<script>(function(){var restoreState=' && lv_initial && ';var graphSource=' && lv_source_json && ';var rawIds=[' && lv_sequence && '],rawSteps=[' && lv_numbers
+      && '],rawLevels=[' && lv_levels && '],ids=[],steps=[],levels=[],totals=[],seen={},'
+      && 'rawToGroup=[],groupEnd=[];'
+      && 'document.body.insertBefore(document.getElementById("smd-controls"),document.body.firstChild);'
+      && 'rawIds.forEach(function(id,i){if(id)seen[id]=(seen[id]||0)+1;'
+      && 'var k=ids.length-1;if(k>=0&&ids[k]===id){'
+      && 'steps[k]=rawSteps[i];levels[k]=rawLevels[i];totals[k]=seen[id];groupEnd[k]=i;'
+      && '}else{ids.push(id);steps.push(rawSteps[i]);'
+      && 'levels.push(rawLevels[i]);totals.push(seen[id]);groupEnd.push(i);}'
+      && 'rawToGroup[i]=ids.length-1;});'
+      && 'var pos=0,previous=null,timer=null,counts={};'
+      && 'var slider=document.getElementById("smd-step");slider.max=rawIds.length;'
+      && 'var position=document.getElementById("smd-position");'
+      && 'var zoom=document.getElementById("smd-zoom-live"),zoomValue=document.getElementById("smd-zoom-value");'
+      && 'function zoomGraph(){var svg=document.querySelector(".mermaid svg");if(!svg)return;'
+      && 'var box=svg.viewBox.baseVal,z=Number(zoom.value)/100;svg.style.maxWidth="none";'
+      && 'svg.style.width=(box.width*z)+"px";svg.style.height=(box.height*z)+"px";zoomValue.textContent=zoom.value+"%";}'
+      && 'zoom.oninput=zoomGraph;document.getElementById("smd-fit-live").onclick=function(){'
+      && 'var svg=document.querySelector(".mermaid svg");if(!svg)return;var box=svg.viewBox.baseVal;'
+      && 'zoom.value=Math.max(20,Math.min(300,Math.floor(100*Math.min((innerWidth-32)/box.width,(innerHeight-130)/box.height))));zoomGraph();};'
+      && 'function showPosition(){var n=Number(slider.value);'
+      && 'position.textContent=(n?rawSteps[n-1]:0)+" / "+rawIds.length;}'
+      && 'function node(id){var svg=document.querySelector("svg");'
+      && 'return svg&&svg.querySelector("g.node[id^=flowchart-"+id+"-]");}'
+      && 'function label(n){return n&&(n.querySelector(".nodeLabel")'
+      && '||n.querySelector("foreignObject span")||n.querySelector("text"));}'
+      && 'function color(n,on){if(!n)return;'
+      && 'n.querySelectorAll("rect,polygon,ellipse,path").forEach(function(s){'
+      && 's.style.fill=on?"#4caf50":"";s.style.stroke=on?"#2e7d32":"";});'
+      && 'n.querySelectorAll("text,span").forEach(function(s){'
+      && 's.style.color=on?"#fff":"";s.style.fill=on?"#fff":"";});}'
+      && 'var from=document.getElementById("smd-from"),to=document.getElementById("smd-to");'
+      && 'from.max=to.max=rawIds.length;to.value=rawIds.length;'
+      && 'var depth=document.getElementById("smd-depth"),depthValue=document.getElementById("smd-depth-value");'
+      && 'var saved=null;try{if(restoreState)saved=JSON.parse(sessionStorage.getItem("smd-live-state")||"null");}catch(e){}'
+      && 'function saveState(){try{sessionStorage.setItem("smd-live-state",JSON.stringify({'
+      && 'from:from.value,to:to.value,depth:depth.value,step:slider.value}));}catch(e){}}'
+      && 'function depthBounds(){var min=Infinity,max=-Infinity;'
+      && 'for(var i=Number(from.value)-1;i<Number(to.value);i++){'
+      && 'min=Math.min(min,rawLevels[i]);max=Math.max(max,rawLevels[i]);}'
+      && 'if(!isFinite(min)){min=0;max=0;}depth.min=min;depth.max=max;'
+      && 'depth.value=max;depthValue.textContent=max;}'
+      && 'function bounds(){var a=Math.max(1,Math.min(rawIds.length,Number(from.value)||1));'
+      && 'var b=Math.max(a,Math.min(rawIds.length,Number(to.value)||rawIds.length));'
+      && 'from.value=a;to.value=b;slider.min=a;slider.max=b;'
+      && 'slider.value=Math.max(a,Math.min(b,Number(slider.value)||a));}'
+      && 'var renderVersion=0;'
+      && 'function redraw(){if(timer)clearTimeout(timer);timer=null;bounds();slider.value=to.value;'
+      && 'var selected={},a=Number(from.value)-1,b=Number(to.value),limit=Number(depth.value);'
+      && 'for(var i=a;i<b;i++)if(rawIds[i]&&rawLevels[i]<=limit)selected[rawIds[i]]=true;'
+      && 'var lines=graphSource.split(/\\n|\n/),out=[lines[0]];'
+      && 'lines.slice(1).forEach(function(line){var e=/^\s*(\d+)\s*-->\s*(\d+)/.exec(line);'
+      && 'var n=/^\s*(\d+)\s*\(/.exec(line);'
+      && 'if(e?selected[e[1]]&&selected[e[2]]:n&&selected[n[1]])out.push(line);});'
+      && 'if(out.length===1)out.push("empty[No steps in range]");'
+      && 'var version=++renderVersion;'
+      && 'Promise.resolve(mermaid.render("smdgraph"+version,out.join("\n"))).then(function(result){'
+      && 'if(version!==renderVersion)return;var old=document.querySelector("svg");if(!old)return;'
+      && 'var host=old.parentNode;host.innerHTML=typeof result==="string"?result:result.svg;'
+      && 'var svg=host.querySelector("svg");if(svg){svg.style.maxWidth="100%";svg.style.width="100%";'
+      && 'svg.style.height="auto";svg.setAttribute("preserveAspectRatio","xMidYMid meet");}'
+      && 'previous=null;update();}).catch(function(err){console.error(err);});}'
+      && 'function update(){if(!document.querySelector("svg")){setTimeout(update,100);return;}'
+      && 'color(previous,false);previous=null;counts={};var end=Number(slider.value)-1;'
+      && 'depthValue.textContent=depth.value;'
+      && 'for(var i=Number(from.value)-1;i<=end;i++)if(rawIds[i]&&rawLevels[i]<=Number(depth.value))'
+      && 'counts[rawIds[i]]=(counts[rawIds[i]]||0)+1;'
+      && 'document.querySelectorAll("svg g.node").forEach(function(n){'
+      && 'var m=/flowchart-(\d+)-/.exec(n.id);if(!m)return;'
+      && 'var count=counts[m[1]]||0;n.style.display=count?"":"none";'
+      && 'var l=label(n);if(l)l.textContent=l.textContent.replace(/\s*\(\d+\)$/, "")'
+      && '+(count?" ("+count+")":"");});'
+      && 'document.querySelectorAll("svg .edgePath,svg .edgeLabel,svg path.flowchart-link").forEach(function(e){'
+      && 'var id=e.id||(e.querySelector("[id]")||{}).id||"";'
+      && 'var m=/(?:L|LS)[-_](\d+)[-_](?:LE[-_])?(\d+)(?:[-_]|$)/.exec(id);'
+      && 'if(m)e.style.visibility=counts[m[1]]&&counts[m[2]]?"visible":"hidden";});'
+      && 'previous=rawLevels[end]<=Number(depth.value)?node(rawIds[end]):null;color(previous,true);showPosition();saveState();}'
+      && 'function paint(){if(!document.querySelector("svg")){timer=setTimeout(paint,100);return;}'
+      && 'var end=Number(slider.value);if(end>=Number(to.value)){timer=null;return;}'
+      && 'var group=rawToGroup[end];slider.value=Math.min(Number(to.value),groupEnd[group]+1);'
+      && 'update();timer=setTimeout(paint,120);}'
+      && 'slider.oninput=function(){if(timer)clearTimeout(timer);timer=null;update();};'
+      && 'depth.oninput=function(){depthValue.textContent=depth.value;saveState();};depth.onchange=redraw;'
+      && 'from.onchange=to.onchange=function(){bounds();depthBounds();redraw();};'
+      && 'document.getElementById("smd-run").onclick=function(){'
+      && 'if(timer)clearTimeout(timer);timer=null;paint();};'
+      && 'document.getElementById("smd-stop").onclick=function(){'
+      && 'if(timer)clearTimeout(timer);timer=null;};'
+      && 'if(saved){from.value=saved.from;to.value=saved.to;}bounds();depthBounds();'
+      && 'if(saved){depth.value=Math.max(Number(depth.min),Math.min(Number(depth.max),Number(saved.depth)));'
+      && 'slider.value=Math.max(Number(slider.min),Math.min(Number(slider.max),Number(saved.step)));'
+      && 'var restored=slider.value;redraw();slider.value=restored;}else{update();}'
+      && 'document.addEventListener("click",function(e){'
+      && 'var n=e.target.closest("g.node");if(!n)return;'
+      && 'var m=/flowchart-(\d+)-/.exec(n.id);if(!m)return;'
+      && 'var f=document.createElement("form");f.method="post";'
+      && 'f.action="sapevent:SMDNODE_"+m[1];document.body.appendChild(f);f.submit();});'
+      && '})();</script></body>'.
+    REPLACE FIRST OCCURRENCE OF '</body>' IN lv_html WITH lv_script.
+
+    DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
+    DATA lv_offset TYPE i VALUE 0.
+    WHILE lv_offset < strlen( lv_html ).
+      DATA(lv_length) = strlen( lv_html ) - lv_offset.
+      IF lv_length > 255.
+        lv_length = 255.
+      ENDIF.
+      APPEND lv_html+lv_offset(lv_length) TO lt_html.
+      ADD lv_length TO lv_offset.
+    ENDWHILE.
+    DATA lo_viewer TYPE REF TO cl_gui_html_viewer.
+    CALL METHOD mo_diagram->('GET_HTML_VIEWER') RECEIVING result = lo_viewer.
+    SET HANDLER me->hnd_node_click FOR lo_viewer.
+    DATA lv_url TYPE cnht_url.
+    lo_viewer->load_data( IMPORTING assigned_url = lv_url CHANGING data_table = lt_html ).
+    lo_viewer->show_data( url = lv_url ).
+
+  ENDMETHOD.
+
+  METHOD hnd_node_click.
+    IF mv_detail = abap_true AND action CP 'SMDDEPTH_*'.
+      DATA lv_depth_text TYPE string.
+      DATA lv_view_text TYPE string.
+      SPLIT action+9 AT '_' INTO lv_depth_text lv_view_text.
+      mv_detail_depth = CONV i( lv_depth_text ).
+      mv_detail_code = xsdbool( lv_view_text = 'CODE' ).
+      magic_search( ).
+      RETURN.
+    ENDIF.
+    IF mv_detail = abap_true AND action = 'SMDLOGIC'.
+      mv_detail_logic = xsdbool( mv_detail_logic IS INITIAL ).
+      magic_search( ).
+      RETURN.
+    ENDIF.
+    IF mv_type = 'LIVE' AND action = 'SMDBACK'.
+      CLEAR mv_detail.
+      open_mermaid( mv_live_source ).
+      replay_live( ).
+      RETURN.
+    ENDIF.
+    CHECK mv_type = 'LIVE' AND action CP 'SMDNODE_*'.
+    DATA(lv_id) = CONV i( action+8 ).
+    READ TABLE mt_live_names INDEX lv_id INTO DATA(lv_name).
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
+      DATA(lv_step_name) = ||.
+      IF ls_step-eventtype = 'METHOD'.
+        DATA: lv_class TYPE string,
+              lv_rest  TYPE string.
+        SPLIT ls_step-program AT '=' INTO lv_class lv_rest.
+        lv_step_name = |"{ lv_class }->{ ls_step-eventname }"|.
+      ELSEIF ls_step-eventtype = 'FUNCTION'.
+        lv_step_name = |"FUNCTION:{ ls_step-eventname }"|.
+      ELSE.
+        lv_step_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
+      ENDIF.
+      IF lv_step_name = lv_name.
+        READ TABLE mo_debugger->mo_window->mt_source
+          WITH KEY include = ls_step-include TRANSPORTING NO FIELDS.
+        IF sy-subrc <> 0.
+          zcl_smd_source_parser=>parse_tokens(
+            i_program = ls_step-include io_debugger = mo_debugger ).
+        ENDIF.
+        DATA(ls_current) = mo_debugger->mo_window->m_prg.
+        mo_debugger->mo_window->m_prg-include = ls_step-include.
+        mo_debugger->mo_window->set_program( ls_step-include ).
+        mo_debugger->mo_window->set_program_line( ls_step-line ).
+        mo_debugger->mo_window->m_prg = ls_current.
+        mv_detail_include = ls_step-include.
+        mv_detail_title = lv_step_name.
+        REPLACE ALL OCCURRENCES OF '"' IN mv_detail_title WITH ''.
+        mv_detail_line = ls_step-line.
+        mv_detail = abap_true.
+        magic_search( ).
+        EXIT.
+      ENDIF.
+    ENDLOOP.
   ENDMETHOD.
 
   METHOD magic_search.
 
+    IF i_direction IS NOT INITIAL.
+      mv_detail_direction = i_direction.
+    ENDIF.
+
     " Control-structure scheme of the include on display. The former
     " implementation paired IF/ENDIF and counted nesting by hand; the
     " scanner already carries that information, so it is read from there.
+    DATA(lv_include) = mo_debugger->mo_window->m_prg-include.
+    IF mv_detail = abap_true.
+      lv_include = mv_detail_include.
+    ENDIF.
     READ TABLE mo_debugger->mo_window->mt_source
-      WITH KEY include = mo_debugger->mo_window->m_prg-include INTO DATA(ls_src).
-    IF sy-subrc <> 0.
+      WITH KEY include = lv_include INTO DATA(ls_src).
+    IF sy-subrc <> 0 AND mv_detail IS INITIAL.
       READ TABLE mo_debugger->mo_window->mt_source INDEX 1 INTO ls_src.
     ENDIF.
     CHECK ls_src-source IS BOUND.
+
+    DATA(lv_max_depth) = zcl_smd_code_scheme=>max_depth(
+      it_source = ls_src-source->lines it_kw = ls_src-t_keytokens
+      io_scan = ls_src-scan i_line = mv_detail_line ).
+    IF mv_detail_depth > lv_max_depth.
+      mv_detail_depth = lv_max_depth.
+    ENDIF.
 
     DATA(lv_mm) = zcl_smd_code_scheme=>build(
       it_source = ls_src-source->lines
       it_kw     = ls_src-t_keytokens
       io_scan   = ls_src-scan
-      i_title   = CONV string( ls_src-include ) ).
+      i_title   = COND string( WHEN mv_detail = abap_true THEN mv_detail_title
+                              ELSE CONV string( ls_src-include ) )
+      i_line    = mv_detail_line
+      i_depth   = mv_detail_depth
+      i_logic   = mv_detail_logic ).
 
-    IF i_direction = 'TB'.
+    IF lv_mm IS INITIAL.
+      MESSAGE 'No method or form found at this position' TYPE 'I'.
+      mv_detail = abap_false.
+      replay_live( ).
+      RETURN.
+    ENDIF.
+
+    IF mv_detail_direction = 'TB' OR mv_detail_direction = 'TD'.
       REPLACE FIRST OCCURRENCE OF 'flowchart LR' IN lv_mm WITH 'flowchart TD'.
     ENDIF.
 
     open_mermaid( lv_mm ).
+    IF mv_type = 'LIVE' AND mv_detail = abap_true.
+      DATA lv_detail_html TYPE string.
+      CALL METHOD mo_diagram->('GET_CURRENT_HTML_STRING') RECEIVING result = lv_detail_html.
+      DATA(lv_code) = zcl_smd_code_scheme=>code_view(
+        it_source = ls_src-source->lines it_kw = ls_src-t_keytokens io_scan = ls_src-scan
+        i_line = mv_detail_line i_depth = mv_detail_depth ).
+      DATA(lv_code_json) = /ui2/cl_json=>serialize( data = lv_code ).
+      DATA lt_covered TYPE SORTED TABLE OF i WITH UNIQUE KEY table_line.
+      LOOP AT mo_debugger->mt_steps INTO DATA(ls_covered) WHERE include = lv_include.
+        INSERT ls_covered-line INTO TABLE lt_covered.
+      ENDLOOP.
+      IF ls_src-scan IS BOUND.
+        LOOP AT ls_src-scan->statements INTO DATA(ls_coverage_stmt).
+          READ TABLE ls_src-scan->tokens INTO DATA(ls_token_first) INDEX ls_coverage_stmt-from.
+          IF sy-subrc <> 0. CONTINUE. ENDIF.
+          READ TABLE ls_src-scan->tokens INTO DATA(ls_token_last) INDEX ls_coverage_stmt-to.
+          IF sy-subrc <> 0. CONTINUE. ENDIF.
+          LOOP AT mo_debugger->mt_steps TRANSPORTING NO FIELDS
+            WHERE include = lv_include AND line >= ls_token_first-row AND line <= ls_token_last-row.
+            DATA(lv_coverage_line) = ls_token_first-row.
+            WHILE lv_coverage_line <= ls_token_last-row.
+              INSERT lv_coverage_line INTO TABLE lt_covered.
+              ADD 1 TO lv_coverage_line.
+            ENDWHILE.
+            EXIT.
+          ENDLOOP.
+        ENDLOOP.
+      ENDIF.
+      DATA(lv_covered_json) = /ui2/cl_json=>serialize( data = lt_covered ).
+      DATA(lv_coverage_on) = COND string( WHEN mv_show_coverage = abap_true THEN 'true' ELSE 'false' ).
+      DATA(lv_back_html) = '<div style="position:fixed;top:8px;right:8px;z-index:9999;background:white">'
+        && |<span style="{ COND string( WHEN lv_max_depth <= 1 THEN 'display:none' ELSE '' ) }">|
+        && |Depth <input type="range" min="1" max="{ lv_max_depth }" value="{ mv_detail_depth }" |
+        && 'oninput="document.getElementById(''smd-detail-depth'').textContent=this.value" '
+        && 'onchange="location.href=''sapevent:SMDDEPTH_''+this.value+''_''+'
+        && '(document.getElementById(''smd-code'').style.display===''block''?''CODE'':''DIAGRAM'')">'
+        && |<span id="smd-detail-depth" style="display:inline-block;min-width:2em">{ mv_detail_depth }</span></span>|
+        && '<a href="sapevent:SMDLOGIC">Logic only</a>'
+        && '<button onclick="smdView(false)">Code</button><button onclick="smdView(true)">Diagram</button>'
+        && '<button onclick="smdFit()">Fit</button><input id="smd-zoom" type="range" min="20" max="200" value="100">'
+        && '<form action="sapevent:SMDBACK" method="post" style="display:inline">'
+        && '<button type="submit">Back</button></form></div>'
+        && '<style>#smd-code{font:14px Consolas,monospace;line-height:1.5;padding:12px;background:#f5f7fa;color:#172b4d;}'
+        && '.mermaid{padding-top:52px;box-sizing:border-box;}'
+        && '.smd-ln{color:#78909c;display:inline-block;min-width:5em;user-select:none;}'
+        && '#smd-code.coverage .smd-covered{background:#def3df;border-left:3px solid #36863b;}'
+        && '.smd-covered-node rect,.smd-covered-node polygon,.smd-covered-node path{fill:#def3df!important;stroke:#36863b!important;}'
+        && '.smd-kw{color:#0000c0;font-weight:600}.smd-str{color:#a31515}.smd-comment{color:#638363;font-style:italic}</style>'
+        && '<pre id="smd-code" style="display:none;margin-top:48px"></pre>'
+        && '<script>var smdCovered=' && lv_covered_json && ';var smdSource=' && lv_code_json && ';'
+        && 'var smdSavedView=null;try{smdSavedView=sessionStorage.getItem("smd-detail-view");}catch(e){}'
+        && 'var code=document.getElementById("smd-code");'
+        && 'if(' && lv_coverage_on && ')code.className="coverage";'
+        && 'function smdCoverage(){document.querySelectorAll(".mermaid svg g.node").forEach(function(n){'
+        && 'var m=/flowchart-(?:n|j)(\d+)-/.exec(n.id)||/flowchart-(?:o|x|y|lastops)\d*_(\d+)-/.exec(n.id);'
+        && 'if(m&&smdCovered.indexOf(Number(m[1]))>=0&&' && lv_coverage_on && ')n.classList.add("smd-covered-node");});}'
+        && 'var smdObserver=new MutationObserver(smdCoverage);'
+        && 'document.querySelectorAll(".mermaid").forEach(function(n){smdObserver.observe(n,{childList:true,subtree:true});});smdCoverage();'
+        && 'var keywords=("'
+        && 'METHOD ENDMETHOD FORM ENDFORM IF ELSE ELSEIF ENDIF CASE WHEN ENDCASE LOOP ENDLOOP DO ENDDO WHILE ENDWHILE TRY CATCH CLEANUP ENDTRY DATA TYPES CONSTANTS '
+        && 'FIELD-SYMBOLS CLASS-DATA STATICS TYPE LIKE VALUE REF TO NEW CALL FUNCTION METHOD EXPORTING IMPORTING CHANGING RECEIVING RETURNING RETURN CHECK EXIT CONTINUE '
+        && 'RAISE EXCEPTION READ TABLE INTO ASSIGNING ASSIGN UNASSIGN APPEND INSERT DELETE MODIFY CLEAR FREE SORT BY WHERE WITH KEY TRANSPORTING NO FIELDS SELECT FROM '
+        && 'UPDATE SET ENDSELECT AND OR NOT IS INITIAL BOUND SUPPLIED ABAP_TRUE ABAP_FALSE'
+        && '").split(" ");'
+        && 'function token(parent,text,kind){var n=document.createElement("span");if(kind)n.className=kind;n.textContent=text;parent.appendChild(n);}'
+        && 'smdSource.split("\n").forEach(function(line){var row=document.createElement("div"),m=/^(\d+)  (.*)$/.exec(line);'
+        && 'if(m){if(smdCovered.indexOf(Number(m[1]))>=0)row.className="smd-covered";token(row,m[1],"smd-ln");line=m[2];}'
+        && 'var re=/(''(?:(?:'''')|[^''])*''|".*$|\*.*$|\b[A-Za-z_][A-Za-z_0-9-]*\b)/g,last=0,x;'
+        && 'while((x=re.exec(line))){var t=x[0];if(t.charAt(0)==="*"&&x.index>0)continue;'
+        && 'token(row,line.slice(last,x.index),"");var kind=t.charCodeAt(0)===39?"smd-str":'
+        && '(t.charCodeAt(0)===34||t.charAt(0)==="*"?"smd-comment":keywords.indexOf(t.toUpperCase())>=0?"smd-kw":"");'
+        && 'token(row,t,kind);last=x.index+t.length;}token(row,line.slice(last),"");code.appendChild(row);});'
+        && 'function smdView(diagram){document.querySelectorAll(".mermaid").forEach(function(s){'
+        && 's.style.display="block";s.style.visibility=diagram?"visible":"hidden";'
+        && 's.style.position=diagram?"relative":"absolute";s.style.width="100%";'
+        && 's.style.pointerEvents=diagram?"auto":"none";});'
+        && 'document.getElementById("smd-code").style.display=diagram?"none":"block";'
+        && 'try{sessionStorage.setItem("smd-detail-view",diagram?"diagram":"code");}catch(e){}}'
+        && 'function smdScale(z){var s=document.querySelector("svg");if(!s)return;'
+        && 'var b=s.viewBox.baseVal;s.style.maxWidth="none";s.style.width=(b.width*z)+"px";s.style.height=(b.height*z)+"px";}'
+        && 'function smdFit(){var s=document.querySelector("svg");if(!s)return;var b=s.viewBox.baseVal;'
+        && 'var z=Math.min(1,(innerWidth-32)/b.width,(innerHeight-64)/b.height);smdScale(z);}'
+        && 'document.getElementById("smd-zoom").oninput=function(){smdScale(Number(this.value)/100);};'
+        && 'if(smdSavedView!==null){smdView(smdSavedView!=="code");}else{'
+        && COND string( WHEN mv_detail_code = abap_true THEN 'smdView(false);' ELSE 'smdView(true);' ) && '}'
+        && '</script></body>'.
+      REPLACE FIRST OCCURRENCE OF '</body>' IN lv_detail_html WITH lv_back_html.
+      DATA lt_detail_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
+      DATA lv_offset TYPE i.
+      WHILE lv_offset < strlen( lv_detail_html ).
+        DATA(lv_length) = strlen( lv_detail_html ) - lv_offset.
+        IF lv_length > 255.
+          lv_length = 255.
+        ENDIF.
+        APPEND lv_detail_html+lv_offset(lv_length) TO lt_detail_html.
+        ADD lv_length TO lv_offset.
+      ENDWHILE.
+      DATA lo_viewer TYPE REF TO cl_gui_html_viewer.
+      CALL METHOD mo_diagram->('GET_HTML_VIEWER') RECEIVING result = lo_viewer.
+      SET HANDLER me->hnd_node_click FOR lo_viewer.
+      DATA lv_url TYPE cnht_url.
+      lo_viewer->load_data( IMPORTING assigned_url = lv_url CHANGING data_table = lt_detail_html ).
+      lo_viewer->show_data( url = lv_url ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD parse_call.
@@ -5957,23 +12794,15 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   METHOD add_toolbar_buttons.
 
     DATA: button TYPE ttb_button,
-          steps  TYPE ttb_button,
           events TYPE cntl_simple_events,
           event  LIKE LINE OF events.
 
-    "Live-debug window drives the debugger itself with a single auto-run button:
-    "it single-steps (F5 into Z/custom code, F7 out of standard code), stops at
-    "breakpoints, and refreshes this graph on every stack change (see live_run)
-    IF mv_type = 'LIVE'.
-      steps = VALUE #(
-       ( function = 'LIVERUN' icon = CONV #( icon_execute_object ) quickinfo = 'Run and trace calls (stops at breakpoints)' text = 'Run' )
-       ( butn_type = 3  ) ).
-    ENDIF.
-
     button  = VALUE #(
-     ( LINES OF steps )
      ( function = 'TD' icon = CONV #( icon_view_expand_vertical ) quickinfo = 'Vertical' text = '' )
      ( function = 'LR' icon = CONV #( icon_view_expand_horizontal ) quickinfo = 'Horizontal' text = '' )
+     ( COND #( WHEN mv_type = 'LIVE' THEN VALUE #( function = 'STEPS' icon = icon_next_step text = 'Steps' ) ) )
+     ( COND #( WHEN mv_type = 'LIVE' THEN VALUE #( function = 'HISTORY' icon = icon_history text = 'History' ) ) )
+     ( COND #( WHEN mv_type = 'LIVE' THEN VALUE #( function = 'COVERAGE' icon = icon_wizard text = 'Coverage' ) ) )
      ( butn_type = 3  )
      ( function = 'TEXT' icon = CONV #( icon_wd_caption ) quickinfo = 'Mermaid Diagram text' text = '' )
                     ).
@@ -5992,10 +12821,43 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
   METHOD hnd_toolbar.
 
-    "auto-run button of the live-debug window: trace calls, refreshing the graph
-    "on every stack change, until a breakpoint or the end of the program
-    IF fcode = 'LIVERUN'.
-      mo_debugger->live_run( ).
+    IF fcode = 'COVERAGE'.
+      mv_show_coverage = xsdbool( mv_show_coverage IS INITIAL ).
+      IF mv_detail = abap_true.
+        magic_search( ).
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    IF fcode = 'STEPS'.
+      zcl_smd_appl=>open_int_table( i_name = 'Steps'
+                                    it_tab = mo_debugger->mt_steps
+                                    io_window = mo_debugger->mo_window ).
+      RETURN.
+    ENDIF.
+    IF fcode = 'HISTORY'.
+      DATA lt_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.
+      FIELD-SYMBOLS <any> TYPE any.
+      LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_vars).
+        APPEND INITIAL LINE TO lt_hist ASSIGNING FIELD-SYMBOL(<hist>).
+        MOVE-CORRESPONDING ls_vars TO <hist>.
+        READ TABLE mo_debugger->mt_steps INTO DATA(ls_step) WITH KEY step = ls_vars-step.
+        IF sy-subrc = 0.
+          <hist>-line = ls_step-line.
+        ENDIF.
+        IF ls_vars-ref IS BOUND.
+          DATA(lo_descr) = cl_abap_typedescr=>describe_by_data_ref( ls_vars-ref ).
+          CASE lo_descr->kind.
+            WHEN cl_abap_typedescr=>kind_table. <hist>-value = 'Table'.
+            WHEN cl_abap_typedescr=>kind_struct. <hist>-value = 'Structure'.
+            WHEN OTHERS.
+              ASSIGN ls_vars-ref->* TO <any>.
+              IF sy-subrc = 0. <hist>-value = <any>. ENDIF.
+          ENDCASE.
+        ENDIF.
+      ENDLOOP.
+      zcl_smd_appl=>open_int_table( i_name = |mt_vars_hist - History({ lines( lt_hist ) })|
+                                    it_tab = lt_hist io_window = mo_debugger->mo_window ).
       RETURN.
     ENDIF.
 
@@ -6014,6 +12876,16 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         steps_flow( fcode ).
       WHEN 'SMART'.
         magic_search( fcode ).
+      WHEN 'LIVE'.
+        IF fcode = 'TD' OR fcode = 'LR'.
+          IF mv_detail = abap_true.
+            magic_search( fcode ).
+          ELSE.
+            CLEAR mv_live_source.
+            steps_flow( fcode ).
+            replay_live( ).
+          ENDIF.
+        ENDIF.
 
     ENDCASE.
 
@@ -6299,11 +13171,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       ( fieldname = 'HIGH'     coltext = 'To value (BT/NB)' edit = abap_true
         lowercase = abap_true outputlen = 22 ) ).
 
-    "small title: the strip is only a few lines high, the default large
-    "font would eat the row the criteria are typed into
-    ms_layout-smalltitle = abap_true.
-    ms_layout-grid_title = 'Fill in the criteria and press Search'.
-
     SET HANDLER handle_toolbar
                 handle_user_command
                 handle_button_click FOR mo_alv.
@@ -6323,7 +13190,9 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     DATA(lt_hits_fcat) = VALUE lvc_t_fcat(
       ( fieldname = 'STEP'  coltext = 'Step'  outputlen = 6 )
       ( fieldname = 'WHAT'  coltext = 'Field' outputlen = 26 )
-      ( fieldname = 'VALUE' coltext = 'Value' outputlen = 20 ) ).
+      ( fieldname = 'VALUE' coltext = 'Value' outputlen = 20 )
+      ( fieldname = 'OBJECT' coltext = 'Object' outputlen = 35 )
+      ( fieldname = 'LINE' coltext = 'Line' outputlen = 6 ) ).
 
     "narrow column - the standard ALV toolbar would only be in the way,
     "the full hit table with all columns is one button away
@@ -6350,21 +13219,10 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
      ( function  = 'DO_SEARCH' butn_type = 0 icon = icon_search text = 'Search'
        quickinfo = 'Search the variables history' )
      ( butn_type = 3 )
-     ( function  = 'PREV_HIT' butn_type = 0 icon = icon_arrow_left
-       quickinfo = 'Previous hit' )
-     ( function  = 'NEXT_HIT' butn_type = 0 icon = icon_arrow_right
-       quickinfo = 'Next hit' )
-     ( butn_type = 3 )
-     ( function  = 'HIT_LIST' butn_type = 0 icon = icon_list
-       quickinfo = 'All hits as a table' )
-     ( butn_type = 3 )
-     ( function  = 'STEPS' butn_type = 0 icon = icon_next_step text = 'Steps'
-       quickinfo = 'Recorded steps as a table' )
-     ( function  = 'HISTORY' butn_type = 0 icon = icon_history text = 'History'
-       quickinfo = 'Recorded variable changes as a table' )
-     ( butn_type = 3 )
      ( function  = 'CLEARVAR' butn_type = 0 icon = icon_select_detail text = 'Clear vars'
-       quickinfo = 'Drop all criteria, the tree selection and the watchpoint' ) ).
+       quickinfo = 'Drop all criteria, the tree selection and the watchpoint' )
+     ( butn_type = 3 )
+     ).
 
   ENDMETHOD.
   METHOD handle_user_command.
@@ -6372,22 +13230,14 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     CASE e_ucomm.
       WHEN 'DO_SEARCH'.
         do_search( ).
-      WHEN 'PREV_HIT'.
-        show_hit( m_hit - 1 ).
-      WHEN 'NEXT_HIT'.
-        show_hit( m_hit + 1 ).
-      WHEN 'HIT_LIST'.
-        IF mt_hits IS NOT INITIAL.
-          zcl_smd_appl=>open_int_table( i_name    = m_hits_title
-                                        it_tab    = mt_hits
-                                        io_window = mo_debugger->mo_window ).
-        ENDIF.
       WHEN 'STEPS'.
         show_steps( ).
       WHEN 'HISTORY'.
         show_history( ).
       WHEN 'CLEARVAR'.
         clear_criteria( ).
+      WHEN 'LIVEDBG' OR 'SMART' OR 'COVERAGE'.
+        mo_debugger->mo_window->hnd_toolbar( fcode = e_ucomm ).
     ENDCASE.
 
   ENDMETHOD.
@@ -6470,7 +13320,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     IF lt_crit IS INITIAL.
       zcl_smd_common=>refresh( mo_hits_alv ).
-      set_status( 'Fill in at least a variable, a field or a value' ).
       RETURN.
     ENDIF.
 
@@ -6479,7 +13328,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     IF mo_debugger->mt_vars_hist IS INITIAL.
       zcl_smd_common=>refresh( mo_hits_alv ).
-      set_status( 'History is empty - the criteria are armed for the next run' ).
       RETURN.
     ENDIF.
 
@@ -6487,15 +13335,23 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     mt_hits = mo_debugger->search_hist( lt_crit ).
 
     LOOP AT mt_hits INTO DATA(ls_hit).
+      DATA(lv_object) = CONV string( ls_hit-program ).
+      IF lv_object CS '='.
+        SPLIT lv_object AT '=' INTO lv_object DATA(lv_suffix).
+      ENDIF.
+      IF ls_hit-event IS NOT INITIAL.
+        lv_object = |{ lv_object }->{ ls_hit-event }|.
+      ENDIF.
       APPEND VALUE #( step  = ls_hit-step
                       what  = hit_text( ls_hit )
-                      value = ls_hit-value ) TO mt_hits_disp.
+                      value = ls_hit-value
+                      object = lv_object
+                      line = ls_hit-line ) TO mt_hits_disp.
     ENDLOOP.
 
     zcl_smd_common=>refresh( mo_hits_alv ).
 
     IF mt_hits IS INITIAL.
-      set_status( 'Nothing found in the variables history' ).
       RETURN.
     ENDIF.
 
@@ -6504,15 +13360,50 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     show_hit( 1 ).
 
   ENDMETHOD.
+  METHOD criteria_names.
+
+    LOOP AT st_crit INTO DATA(ls_crit).
+      DATA(lv_name) = to_upper( condense( CONV string( ls_crit-variable ) ) ).
+      CHECK lv_name IS NOT INITIAL.
+      DATA(lv_field) = to_upper( condense( CONV string( ls_crit-field ) ) ).
+      IF lv_field IS NOT INITIAL.
+        lv_name = |{ lv_name }-{ lv_field }|.
+      ENDIF.
+      READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+      IF sy-subrc <> 0.
+        APPEND lv_name TO rt_name.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD show_hits.
+
+    CHECK mo_hits_alv IS BOUND.
+    IF i_visible = abap_true.
+      mo_hits_alv->set_visible( abap_true ).
+    ELSE.
+      mo_hits_alv->set_visible( abap_false ).
+    ENDIF.
+
+  ENDMETHOD.
   METHOD refresh_live_hits.
 
     DATA(lv_added) = 0.
 
     LOOP AT mo_debugger->mt_live_hits INTO DATA(ls_hit).
       APPEND ls_hit TO mt_hits.
+      DATA(lv_object) = CONV string( ls_hit-program ).
+      IF lv_object CS '='.
+        SPLIT lv_object AT '=' INTO lv_object DATA(lv_suffix).
+      ENDIF.
+      IF ls_hit-event IS NOT INITIAL.
+        lv_object = |{ lv_object }->{ ls_hit-event }|.
+      ENDIF.
       APPEND VALUE #( step  = ls_hit-step
                       what  = hit_text( ls_hit )
-                      value = ls_hit-value ) TO mt_hits_disp.
+                      value = ls_hit-value
+                      object = lv_object
+                      line = ls_hit-line ) TO mt_hits_disp.
       lv_added = lv_added + 1.
     ENDLOOP.
     CLEAR mo_debugger->mt_live_hits. "taken over
@@ -6528,10 +13419,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
     ENDIF.
 
-    READ TABLE mt_hits INTO DATA(ls_last) INDEX m_hit.
-    set_status( CONV lvc_title( |Stopped at step { ls_last-step }: | &&
-                                |{ hit_text( ls_last ) } = { ls_last-value }| ) ).
-
   ENDMETHOD.
   METHOD clear_criteria.
 
@@ -6544,7 +13431,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     zcl_smd_common=>refresh( mo_alv ).
     zcl_smd_common=>refresh( mo_hits_alv ).
-    set_status( 'Criteria cleared' ).
 
   ENDMETHOD.
   METHOD show_steps.
@@ -6602,19 +13488,12 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     m_hit = i_index.
     READ TABLE mt_hits INTO DATA(ls_hit) INDEX m_hit.
 
-    "the hit's step is the step whose statement WROTE the value, and the
-    "history shows a step before its own statement ran - so stop one step
-    "later, where the new value is actually visible in the trees
-    IF mo_debugger->goto_hist_step( ls_hit-step + 1 ) IS INITIAL.
-      mo_debugger->goto_hist_step( ls_hit-step ). "the hit is the last step
-    ENDIF.
+    "Navigate to the exact recorded location displayed in the hit list.
+    mo_debugger->goto_hist_step( ls_hit-step ).
 
     IF mo_hits_alv IS BOUND.
       mo_hits_alv->set_current_cell_via_id( is_row_id = VALUE #( index = m_hit ) ).
     ENDIF.
-
-    set_status( CONV lvc_title( |Hit { m_hit } of { lines( mt_hits ) } - step { ls_hit-step }, | &&
-                                |{ hit_text( ls_hit ) } = { ls_hit-value }| ) ).
 
   ENDMETHOD.
   METHOD hit_text.
@@ -6665,14 +13544,2451 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     st_crit = mt_crit.
     zcl_smd_common=>refresh( mo_alv ).
-    set_status( CONV lvc_title( |{ lines( mt_crit ) - 1 } variable(s) - press Search| ) ).
 
   ENDMETHOD.
-  METHOD set_status.
+ENDCLASS.
 
-    ms_layout-grid_title = i_text.
-    zcl_smd_common=>refresh( i_obj    = mo_alv
-                             i_layout = ms_layout ).
+CLASS zcl_smd_formula_fold IMPLEMENTATION.
+  METHOD constructor.
+    mo_src = io_src.
+  ENDMETHOD.
+  METHOD term_html.
+
+    IF is_term-factors IS INITIAL.
+      rv_html = `1`.
+      RETURN.
+    ENDIF.
+
+    LOOP AT is_term-factors INTO DATA(ls_factor).
+      IF sy-tabix = 1.
+        IF ls_factor-div = abap_true.
+          rv_html = |1 / { ls_factor-html }|.
+        ELSE.
+          rv_html = ls_factor-html.
+        ENDIF.
+      ELSEIF ls_factor-div = abap_true.
+        rv_html = |{ rv_html } / { ls_factor-html }|.
+      ELSE.
+        rv_html = |{ rv_html } &#215; { ls_factor-html }|.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD sum_html.
+
+    IF it_sum IS INITIAL.
+      rv_html = `0`.
+      RETURN.
+    ENDIF.
+
+    LOOP AT it_sum INTO DATA(ls_term).
+      DATA(lv_one) = term_html( ls_term ).
+      IF sy-tabix = 1.
+        rv_html = COND string( WHEN ls_term-neg = abap_true
+                               THEN |&#8722; { lv_one }| ELSE lv_one ).
+      ELSEIF ls_term-neg = abap_true.
+        rv_html = |{ rv_html } &#8722; { lv_one }|.
+      ELSE.
+        rv_html = |{ rv_html } + { lv_one }|.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD negated.
+    LOOP AT it_sum INTO DATA(ls_term).
+      ls_term-neg = xsdbool( ls_term-neg = abap_false ).
+      APPEND ls_term TO rt_sum.
+    ENDLOOP.
+  ENDMETHOD.
+  METHOD times.
+    LOOP AT it_x INTO DATA(ls_a).
+      LOOP AT it_y INTO DATA(ls_b).
+        DATA ls_new TYPE ts_term.
+        CLEAR ls_new.
+        ls_new-factors = ls_a-factors.
+        APPEND LINES OF ls_b-factors TO ls_new-factors.
+        ls_new-neg = xsdbool( ls_a-neg <> ls_b-neg ).
+        APPEND ls_new TO rt_sum.
+      ENDLOOP.
+    ENDLOOP.
+  ENDMETHOD.
+  METHOD over.
+
+    IF lines( it_y ) = 1.
+      READ TABLE it_y INTO DATA(ls_y) INDEX 1.
+      LOOP AT it_x INTO DATA(ls_a).
+        DATA ls_new TYPE ts_term.
+        CLEAR ls_new.
+        ls_new-factors = ls_a-factors.
+        LOOP AT ls_y-factors INTO DATA(ls_f).
+          ls_f-div = xsdbool( ls_f-div = abap_false ).
+          APPEND ls_f TO ls_new-factors.
+        ENDLOOP.
+        ls_new-neg = xsdbool( ls_a-neg <> ls_y-neg ).
+        APPEND ls_new TO rt_sum.
+      ENDLOOP.
+      RETURN.
+    ENDIF.
+
+    "a sum in the divisor stays bracketed
+    LOOP AT it_x INTO ls_a.
+      CLEAR ls_new.
+      ls_new-factors = ls_a-factors.
+      APPEND VALUE ts_factor( html = |( { sum_html( it_y ) } )|
+                              div  = abap_true ) TO ls_new-factors.
+      ls_new-neg = ls_a-neg.
+      APPEND ls_new TO rt_sum.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD lin_peek.
+    READ TABLE mt_ptok INTO DATA(ls_tok) INDEX mv_pi.
+    IF sy-subrc = 0.
+      rv_str = ls_tok-text.
+    ENDIF.
+  ENDMETHOD.
+  METHOD lin_factor.
+
+    READ TABLE mt_ptok INTO DATA(ls_tok) INDEX mv_pi.
+    IF sy-subrc <> 0.
+      mv_lin_err = `it ends early`.
+      RETURN.
+    ENDIF.
+    ADD 1 TO mv_pi.
+
+    IF ls_tok-chain IS NOT INITIAL.
+      rs_lin = lin_read( ls_tok-chain ).
+      RETURN.
+    ENDIF.
+
+    IF ls_tok-text = '-'.
+      DATA(ls_in) = lin_factor( ).
+      rs_lin-k = negated( ls_in-k ).
+      rs_lin-c = negated( ls_in-c ).
+      RETURN.
+    ENDIF.
+
+    IF ls_tok-text = '('.
+      rs_lin = lin_sum( ).
+      IF lin_peek( ) <> ')'.
+        mv_lin_err = `a bracket is not closed`.
+        RETURN.
+      ENDIF.
+      ADD 1 TO mv_pi.
+      RETURN.
+    ENDIF.
+
+    "CONV type( e ) is e: a conversion states the type the value is read in
+    "and leaves the arithmetic alone, so the folded rule reads through it.
+    "The type stands between CONV and the bracket, and the tokeniser may
+    "hand the bracket over on its own or stuck to the type.
+    IF to_upper( ls_tok-text ) = 'CONV'.
+      DATA(lv_open) = abap_false.
+      WHILE mv_pi <= lines( mt_ptok ).
+        READ TABLE mt_ptok INTO DATA(ls_next) INDEX mv_pi.
+        ADD 1 TO mv_pi.
+        IF ls_next-text = '(' OR substring( val = ls_next-text
+                                            off = strlen( ls_next-text ) - 1 ) = '('.
+          lv_open = abap_true.
+          EXIT.
+        ENDIF.
+      ENDWHILE.
+      IF lv_open = abap_false.
+        mv_lin_err = `a conversion opens no bracket`.
+        RETURN.
+      ENDIF.
+      rs_lin = lin_sum( ).
+      IF lin_peek( ) <> ')'.
+        mv_lin_err = `a conversion is not closed`.
+        RETURN.
+      ENDIF.
+      ADD 1 TO mv_pi.
+      RETURN.
+    ENDIF.
+
+    "a number, with or without the quotes a literal carries
+    DATA(lv_num) = ls_tok-text.
+    REPLACE ALL OCCURRENCES OF `'` IN lv_num WITH ``.
+    IF lv_num IS NOT INITIAL AND lv_num CO '0123456789.-' AND lv_num CA '0123456789'.
+      APPEND VALUE ts_term( factors = VALUE tt_factor( ( html = esc( lv_num ) ) ) )
+        TO rs_lin-c.
+      RETURN.
+    ENDIF.
+
+    mv_lin_err = |it reads { ls_tok-text }|.
+
+  ENDMETHOD.
+  METHOD lin_product.
+
+    rs_lin = lin_factor( ).
+
+    WHILE mv_lin_err IS INITIAL AND ( lin_peek( ) = '*' OR lin_peek( ) = '/' ).
+      DATA(lv_op) = lin_peek( ).
+      ADD 1 TO mv_pi.
+      DATA(ls_right) = lin_factor( ).
+      CHECK mv_lin_err IS INITIAL.
+
+      IF lv_op = '*'.
+        IF rs_lin-k IS NOT INITIAL AND ls_right-k IS NOT INITIAL.
+          mv_lin_err = `it multiplies the value by itself`.
+          RETURN.
+        ENDIF.
+        DATA ls_new TYPE ts_lin.
+        CLEAR ls_new.
+        IF ls_right-k IS NOT INITIAL.
+          ls_new-k = times( it_x = ls_right-k it_y = rs_lin-c ).
+        ELSE.
+          ls_new-k = times( it_x = rs_lin-k it_y = ls_right-c ).
+        ENDIF.
+        ls_new-c = times( it_x = rs_lin-c it_y = ls_right-c ).
+        rs_lin = ls_new.
+      ELSE.
+        IF ls_right-k IS NOT INITIAL.
+          mv_lin_err = `it divides by the value`.
+          RETURN.
+        ENDIF.
+        IF ls_right-c IS INITIAL.
+          mv_lin_err = `it divides by nothing`.
+          RETURN.
+        ENDIF.
+        CLEAR ls_new.
+        ls_new-k = over( it_x = rs_lin-k it_y = ls_right-c ).
+        ls_new-c = over( it_x = rs_lin-c it_y = ls_right-c ).
+        rs_lin = ls_new.
+      ENDIF.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD lin_sum.
+
+    rs_lin = lin_product( ).
+
+    WHILE mv_lin_err IS INITIAL AND ( lin_peek( ) = '+' OR lin_peek( ) = '-' ).
+      DATA(lv_op) = lin_peek( ).
+      ADD 1 TO mv_pi.
+      DATA(ls_right) = lin_product( ).
+      CHECK mv_lin_err IS INITIAL.
+      IF lv_op = '+'.
+        APPEND LINES OF ls_right-k TO rs_lin-k.
+        APPEND LINES OF ls_right-c TO rs_lin-c.
+      ELSE.
+        APPEND LINES OF negated( ls_right-k ) TO rs_lin-k.
+        APPEND LINES OF negated( ls_right-c ) TO rs_lin-c.
+      ENDIF.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD lin_read.
+
+    DATA(lv_child) = mo_src->read_in( i_id = mv_lin_at i_chain = i_chain ).
+
+    "the value the product is built in: the A of K * A + C
+    IF lv_child > 0 AND mo_src->key_of( lv_child ) = mv_lin_key.
+      APPEND VALUE ts_term( ) TO rs_lin-k.
+      RETURN.
+    ENDIF.
+
+    "a computed name that depends on A is read through its own step
+    IF lv_child > 0.
+      DATA(lv_key) = mo_src->key_of( lv_child ).
+      READ TABLE mt_lin_pth TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+      IF sy-subrc <> 0
+        AND depends( i_id = lv_child i_key = mv_lin_key it_seen = VALUE #( ) ) = abap_true.
+        "a nested read has its own tokens and its own place in them
+        DATA(lt_keep) = mt_ptok.
+        DATA(lv_keepi) = mv_pi.
+        DATA(lv_keepat) = mv_lin_at.
+        DATA(lt_keeppth) = mt_lin_pth.
+        APPEND lv_key TO mt_lin_pth.
+        rs_lin = linear_in( mo_src->made( lv_child ) ).
+        mt_ptok    = lt_keep.
+        mv_pi      = lv_keepi.
+        mv_lin_at  = lv_keepat.
+        mt_lin_pth = lt_keeppth.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    "anything else is a rate: it stands in the product under its own name
+    IF lv_child > 0 AND mo_src->is_compound( lv_child ) = abap_true.
+      DATA(ls_child) = mo_src->node( lv_child ).
+      mo_src->collect( i_name = i_chain i_id = lv_child ).
+    ENDIF.
+    ls_child = mo_src->node( lv_child ).
+    APPEND VALUE ts_term( factors = VALUE tt_factor(
+      ( html = mo_src->named( i_name  = i_chain
+                      i_value = ls_child-value
+                      i_id    = COND i( WHEN lv_child > 0
+                                        THEN mo_src->made( lv_child ) ELSE 0 )
+                      i_mark  = mo_src->mark( i_name   = i_chain
+                                      i_id     = lv_child
+                                      i_reader = mv_lin_at )
+                      i_known = xsdbool( lv_child > 0 ) ) ) ) ) TO rs_lin-c.
+
+  ENDMETHOD.
+  METHOD linear_in.
+
+    DATA(ls_int) = mo_src->node( i_id ).
+    mv_lin_at = i_id.
+
+    "the right-hand side as tokens: a chain stays whole, text is split
+    CLEAR mt_ptok.
+    LOOP AT ls_int-pieces INTO DATA(ls_piece).
+      IF ls_piece-chain IS NOT INITIAL.
+        APPEND VALUE ts_ptok( chain = ls_piece-chain ) TO mt_ptok.
+      ELSE.
+        SPLIT ls_piece-text AT ` ` INTO TABLE DATA(lt_word).
+        LOOP AT lt_word INTO DATA(lv_word) WHERE table_line IS NOT INITIAL.
+          APPEND VALUE ts_ptok( text = lv_word ) TO mt_ptok.
+        ENDLOOP.
+      ENDIF.
+    ENDLOOP.
+
+    mv_pi = 1.
+    rs_lin = lin_sum( ).
+
+    IF mv_lin_err IS INITIAL AND mv_pi <= lines( mt_ptok ).
+      READ TABLE mt_ptok INTO DATA(ls_left) INDEX mv_pi.
+      mv_lin_err = |it reads { COND string( WHEN ls_left-text IS NOT INITIAL
+                                            THEN ls_left-text
+                                            ELSE to_lower( ls_left-chain ) ) }|.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD depends.
+
+    DATA(lv_at) = mo_src->made( i_id ).
+    DATA(lv_own) = mo_src->key_of( i_id ).
+
+    IF lv_own = i_key.
+      rv_yes = abap_true.
+      RETURN.
+    ENDIF.
+
+    DATA(ls_at) = mo_src->node( lv_at ).
+    CHECK ls_at-outside = abap_false.
+    CHECK ls_at-pieces IS NOT INITIAL.
+
+    READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_own.
+    CHECK sy-subrc <> 0.
+
+    DATA(lt_seen) = it_seen.
+    APPEND lv_own TO lt_seen.
+
+    LOOP AT ls_at-pieces INTO DATA(ls_piece) WHERE chain IS NOT INITIAL.
+      DATA(lv_child) = mo_src->read_in( i_id = lv_at i_chain = ls_piece-chain ).
+      CHECK lv_child > 0.
+      IF depends( i_id = lv_child i_key = i_key it_seen = lt_seen ) = abap_true.
+        rv_yes = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD product_form.
+
+    "the steps the value was built up in, oldest first
+    TYPES: BEGIN OF ts_step_up,
+             at     TYPE i,
+             before TYPE i,
+             name   TYPE string,
+           END OF ts_step_up.
+    DATA lt_up TYPE STANDARD TABLE OF ts_step_up WITH EMPTY KEY.
+    DATA lt_seen TYPE string_table.
+
+    DATA(lv_at) = mo_src->made( mo_src->root( ) ).
+
+    DO 30 TIMES.
+      DATA(ls_at) = mo_src->node( lv_at ).
+      IF ls_at-pieces IS INITIAL.
+        EXIT.
+      ENDIF.
+      DATA(lv_key) = mo_src->key_of( lv_at ).
+      READ TABLE lt_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+      IF sy-subrc = 0.
+        EXIT.
+      ENDIF.
+      APPEND lv_key TO lt_seen.
+
+      "the name the statement both reads and writes
+      DATA(lv_same) = ``.
+      LOOP AT ls_at-pieces INTO DATA(ls_piece)
+        WHERE chain IS NOT INITIAL.
+        IF to_upper( ls_piece-chain ) = to_upper( ls_at-var ).
+          lv_same = ls_piece-chain.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      IF lv_same IS INITIAL.
+        EXIT.
+      ENDIF.
+
+      DATA(lv_before) = mo_src->read_in( i_id = lv_at i_chain = lv_same ).
+      IF lv_before = 0.
+        EXIT.
+      ENDIF.
+
+      INSERT VALUE ts_step_up( at = lv_at before = lv_before name = lv_same )
+        INTO lt_up INDEX 1.
+
+      DATA(ls_before) = mo_src->node( mo_src->made( lv_before ) ).
+      IF ls_before-outside = abap_true.
+        EXIT.
+      ENDIF.
+      lv_at = mo_src->made( lv_before ).
+    ENDDO.
+
+    "one step is no build-up
+    CHECK lines( lt_up ) >= 2.
+
+    READ TABLE lt_up INTO DATA(ls_first) INDEX 1.
+    DATA(ls_fb) = mo_src->node( ls_first-before ).
+    IF mo_src->is_compound( ls_first-before ) = abap_true.
+      mo_src->collect( i_name = ls_first-name i_id = ls_first-before ).
+    ENDIF.
+
+    DATA(lv_text) = mo_src->named( i_name  = ls_first-name
+                           i_value = ls_fb-value
+                           i_id    = mo_src->made( ls_first-before )
+                           i_mark  = mo_src->mark( i_name   = ls_first-name
+                                           i_id     = ls_first-before
+                                           i_reader = ls_first-at ) ).
+
+    LOOP AT lt_up INTO DATA(ls_up).
+
+      CLEAR mv_lin_err.
+      mv_lin_key = mo_src->key_of( ls_up-before ).
+      CLEAR mt_lin_pth.
+      APPEND mo_src->key_of( ls_up-at ) TO mt_lin_pth.
+      DATA(ls_form) = linear_in( ls_up-at ).
+
+      DATA(ls_upat) = mo_src->node( ls_up-at ).
+      IF mv_lin_err IS NOT INITIAL.
+        rv_html = |<p class="edge">No product: { esc( ls_upat-text ) } is not |
+               && |a sum or product of { esc( to_lower( ls_up-name ) ) } - |
+               && |{ esc( mv_lin_err ) }.</p>|.
+        RETURN.
+      ENDIF.
+      IF ls_form-k IS INITIAL.
+        rv_html = |<p class="edge">No product: { esc( ls_upat-text ) } does not |
+               && |keep { esc( to_lower( ls_up-name ) ) }.</p>|.
+        RETURN.
+      ENDIF.
+
+      "the rate the step multiplies the value before it by
+      DATA(lv_by) = ``.
+      READ TABLE ls_form-k INTO DATA(ls_k) INDEX 1.
+      IF lines( ls_form-k ) = 1 AND ls_k-neg = abap_false
+        AND ls_k-factors IS INITIAL.
+        lv_by = ``.
+      ELSEIF lines( ls_form-k ) = 1 AND ls_k-neg = abap_false.
+        lv_by = | &#215; { term_html( ls_k ) }|.
+      ELSE.
+        lv_by = | &#215; ( { sum_html( ls_form-k ) } )|.
+      ENDIF.
+
+      IF ls_form-c IS NOT INITIAL.
+        DATA(lv_tail) = ``.
+        LOOP AT ls_form-c INTO DATA(ls_c).
+          lv_tail = |{ lv_tail }{ COND string( WHEN ls_c-neg = abap_true
+                                               THEN ` &#8722; ` ELSE ` + ` ) }|
+                 && |{ term_html( ls_c ) }|.
+        ENDLOOP.
+        lv_text = |( { lv_text }{ lv_by }{ lv_tail } )|.
+      ELSE.
+        lv_text = |{ lv_text }{ lv_by }|.
+      ENDIF.
+
+    ENDLOOP.
+
+    DATA(ls_root) = mo_src->node( mo_src->root( ) ).
+    rv_html = |<p class="edge">the same as one rule: the first value and the |
+           && |rates, the sums in between folded in</p><p><code>|
+           && |{ mo_src->named( i_name  = ls_root-var
+                        i_value = ls_root-value
+                        i_id    = mo_src->root( )
+                        i_mark  = mo_src->mark( i_name = ls_root-var
+                                        i_id   = mo_src->root( ) ) ) } |
+           && |{ mo_src->equals( mo_src->root( ) ) } { lv_text }</code></p>|.
+
+  ENDMETHOD.
+  METHOD inline_text.
+
+    DATA(lv_at) = mo_src->made( i_id ).
+    DATA(ls_at) = mo_src->node( lv_at ).
+    DATA(ls_own) = mo_src->node( i_id ).
+
+    DATA(lv_key) = mo_src->key_of( i_id ).
+    READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+    DATA(lv_again) = xsdbool( sy-subrc = 0 ).
+
+    "a value written out once is named by its value the next time it is read
+    IF ls_own-outside = abap_true OR lv_again = abap_true
+      OR ls_at-pieces IS INITIAL.
+      IF ls_at-outside = abap_false AND mo_src->is_compound( i_id ) = abap_true.
+        mo_src->collect( i_name = ls_own-var i_id = i_id ).
+      ENDIF.
+      rv_html = mo_src->named( i_name  = ls_own-var
+                       i_value = ls_own-value
+                       i_id    = lv_at
+                       i_mark  = mo_src->mark( i_name = ls_own-var i_id = i_id ) ).
+      RETURN.
+    ENDIF.
+
+    DATA(lt_path) = it_seen.
+    APPEND lv_key TO lt_path.
+
+    LOOP AT ls_at-pieces INTO DATA(ls_piece).
+
+      DATA(lv_piece) = ``.
+
+      IF ls_piece-chain IS INITIAL.
+        lv_piece = mo_src->source_text( ls_piece-text ).
+      ELSE.
+        DATA(lv_child) = mo_src->read_in( i_id = lv_at i_chain = ls_piece-chain ).
+        DATA(ls_child) = mo_src->node( mo_src->made( lv_child ) ).
+
+        IF lv_child = 0 OR ls_child-outside = abap_true
+          OR ls_child-pieces IS INITIAL.
+          IF lv_child > 0 AND ls_child-outside = abap_false
+            AND mo_src->is_compound( lv_child ) = abap_true.
+            mo_src->collect( i_name = ls_piece-chain i_id = lv_child ).
+          ENDIF.
+          DATA(ls_cn) = mo_src->node( lv_child ).
+          lv_piece = mo_src->named( i_name  = ls_piece-chain
+                            i_value = ls_cn-value
+                            i_id    = COND i( WHEN lv_child > 0
+                                              THEN mo_src->made( lv_child ) ELSE 0 )
+                            i_mark  = mo_src->mark( i_name = ls_piece-chain i_id = lv_child )
+                            i_known = xsdbool( lv_child > 0 ) ).
+        ELSE.
+          DATA(lv_inner) = inline_text( i_id = lv_child it_seen = lt_path ).
+          IF plain_text( lv_inner ) CS ` `.
+            lv_piece = |( { lv_inner } )|.
+          ELSE.
+            lv_piece = lv_inner.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+
+      IF rv_html IS INITIAL.
+        rv_html = lv_piece.
+      ELSE.
+        rv_html = |{ rv_html } { lv_piece }|.
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD esc.
+    rv_text = escape( val = i_text format = cl_abap_format=>e_html_text ).
+  ENDMETHOD.
+  METHOD plain_text.
+    rv_text = i_html.
+    REPLACE ALL OCCURRENCES OF PCRE '<span class="rf-value"[^>]*>[^<]*</span>'
+      IN rv_text WITH ``.
+    REPLACE ALL OCCURRENCES OF PCRE '<[^>]*>' IN rv_text WITH ``.
+    rv_text = condense( rv_text ).
+  ENDMETHOD.
+ENDCLASS.
+
+CLASS zcl_smd_flow_view IMPLEMENTATION.
+  METHOD constructor.
+
+    mo_debugger = io_debugger.
+    mv_mode   = zcl_smd_flow_model=>c_mode_methods.
+    mv_view   = c_view_flow.
+    mv_source = zcl_smd_flow_model=>c_src_static.
+    mv_depth  = 4.
+
+    CREATE OBJECT mo_html
+      EXPORTING
+        parent = io_container
+      EXCEPTIONS
+        OTHERS = 1.
+    IF sy-subrc <> 0.
+      CLEAR mo_html.
+      RETURN.
+    ENDIF.
+
+    mo_html->set_registered_events(
+      VALUE #( ( eventid = mo_html->m_id_sapevent ) ) ).
+    SET HANDLER me->hnd_sapevent FOR mo_html.
+
+  ENDMETHOD.
+  METHOD set_visible.
+
+    CHECK mo_html IS BOUND.
+    IF i_visible = abap_true.
+      mo_html->set_visible( abap_true ).
+    ELSE.
+      mo_html->set_visible( abap_false ).
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD escape.
+
+    rv_text = i_text.
+    REPLACE ALL OCCURRENCES OF '&' IN rv_text WITH '&amp;'.
+    REPLACE ALL OCCURRENCES OF '<' IN rv_text WITH '&lt;'.
+    REPLACE ALL OCCURRENCES OF '>' IN rv_text WITH '&gt;'.
+    REPLACE ALL OCCURRENCES OF '"' IN rv_text WITH '&quot;'.
+
+  ENDMETHOD.
+  METHOD tab.
+
+    DATA(lv_class) = COND string( WHEN i_active = abap_true THEN 'tab on' ELSE 'tab' ).
+    rv_html = |<a class="{ lv_class }" href="sapevent:{ i_action }">{ escape( i_text ) }</a>|.
+
+  ENDMETHOD.
+  METHOD refresh.
+
+    CHECK mo_html IS BOUND.
+
+    IF mo_model IS NOT BOUND.
+      mo_model = NEW zcl_smd_flow_model( mo_debugger ).
+    ENDIF.
+
+    "a recording is the better source once there is one, but only the user
+    "decides to switch - the static tree is what the panel opens with
+    IF mv_source = zcl_smd_flow_model=>c_src_history
+      AND mo_model->has_history( ) = abap_false.
+      mv_source = zcl_smd_flow_model=>c_src_static.
+    ENDIF.
+
+    mt_nodes = mo_model->build( i_mode   = mv_mode
+                                i_depth  = mv_depth
+                                i_source = mv_source ).
+
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      CLEAR mt_vars.
+      LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
+        DATA(lv_hist_name) = to_upper( condense( CONV string( ls_hist-name ) ) ).
+        CHECK lv_hist_name IS NOT INITIAL.
+        READ TABLE mt_vars TRANSPORTING NO FIELDS WITH KEY table_line = lv_hist_name.
+        IF sy-subrc <> 0.
+          APPEND lv_hist_name TO mt_vars.
+        ENDIF.
+      ENDLOOP.
+      SORT mt_vars.
+    ELSE.
+      mt_vars = mo_model->variables( mv_depth ).
+    ENDIF.
+
+    "once the search criteria name variables, those are the only ones the
+    "panel offers: they are what the session is after. With no criteria
+    "there is nothing to narrow to, so the whole list stays.
+    DATA(lt_crit) = zcl_smd_hist_search=>criteria_names( ).
+    IF lt_crit IS NOT INITIAL.
+      mt_vars = lt_crit.
+    ENDIF.
+
+    IF mv_var IS NOT INITIAL.
+      READ TABLE mt_vars TRANSPORTING NO FIELDS WITH KEY table_line = mv_var.
+      IF sy-subrc <> 0.
+        CLEAR mv_var. "the criteria changed under the old choice
+      ENDIF.
+    ENDIF.
+
+    IF mv_var IS INITIAL AND mt_vars IS NOT INITIAL.
+      mv_var = mt_vars[ 1 ].
+    ENDIF.
+
+    IF mv_var IS NOT INITIAL
+      AND ( mv_bse = abap_true OR mv_view <> c_view_flow ).
+      IF mv_source = zcl_smd_flow_model=>c_src_history.
+        "the recorded run makes the value; the source only says how
+        IF mo_rec IS NOT BOUND.
+          mo_rec = NEW zcl_smd_rec_formula( io_model    = mo_model
+                                            io_debugger = mo_debugger ).
+        ENDIF.
+        CLEAR mv_recerr.
+        mo_rec->build( EXPORTING i_var    = mv_var
+                       IMPORTING ev_error = mv_recerr ).
+      ELSE.
+        IF mo_origin IS NOT BOUND.
+          mo_origin = NEW zcl_smd_value_origin( io_model    = mo_model
+                                                io_debugger = mo_debugger ).
+        ENDIF.
+        mo_origin->analyse( i_var    = mv_var
+                            i_source = zcl_smd_value_origin=>c_src_static ).
+      ENDIF.
+      mark_bse( ).
+    ENDIF.
+
+    render( ).
+
+  ENDMETHOD.
+  METHOD mark_bse.
+
+    FIELD-SYMBOLS <ls_node> TYPE zcl_smd_flow_model=>ts_node.
+
+    DATA(lv_hist) = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history ).
+    IF lv_hist = abap_true.
+      CHECK mo_rec IS BOUND.
+      DATA(lt_rec) = mo_rec->nodes( ).
+    ELSE.
+      CHECK mo_origin IS BOUND.
+    ENDIF.
+
+    LOOP AT mt_nodes ASSIGNING <ls_node>.
+      CLEAR <ls_node>-bse.
+      CHECK <ls_node>-include IS NOT INITIAL AND <ls_node>-line > 0.
+      IF lv_hist = abap_true.
+        READ TABLE lt_rec TRANSPORTING NO FIELDS
+          WITH KEY include = <ls_node>-include line = <ls_node>-line.
+        <ls_node>-bse = xsdbool( sy-subrc = 0 ).
+      ELSE.
+        <ls_node>-bse = mo_origin->in_slice( i_include = <ls_node>-include
+                                             i_line    = <ls_node>-line ).
+      ENDIF.
+    ENDLOOP.
+
+    "a node that leads to a contributing statement belongs to the slice too.
+    "The table is in pre-order, so a parent always comes before its children.
+    DATA(lv_index) = lines( mt_nodes ).
+    WHILE lv_index > 0.
+      READ TABLE mt_nodes ASSIGNING <ls_node> INDEX lv_index.
+      IF sy-subrc = 0 AND <ls_node>-bse = abap_true AND <ls_node>-parent > 0.
+        DATA(lv_parent) = <ls_node>-parent.
+        READ TABLE mt_nodes ASSIGNING <ls_node> WITH KEY id = lv_parent.
+        IF sy-subrc = 0.
+          <ls_node>-bse = abap_true.
+        ENDIF.
+      ENDIF.
+      SUBTRACT 1 FROM lv_index.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD controls_html.
+
+    DATA(lv_modes) =
+         tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_classes )
+              i_action = 'SMDFMODE_CLASSES'    i_text = 'Classes' )
+      && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods )
+              i_action = 'SMDFMODE_METHODS'    i_text = 'Methods' )
+      && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic )
+              i_action = 'SMDFMODE_LOGIC'      i_text = 'Logic' )
+      && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements )
+              i_action = 'SMDFMODE_STATEMENTS' i_text = 'Statements' ).
+
+    DATA(lv_views) =
+         tab( i_active = xsdbool( mv_view = c_view_flow )
+              i_action = 'SMDFVIEW_FLOW'    i_text = 'FLOW' )
+      && tab( i_active = xsdbool( mv_view = c_view_deriv )
+              i_action = 'SMDFVIEW_DERIV'   i_text = 'Derivation' )
+      && tab( i_active = xsdbool( mv_view = c_view_formula )
+              i_action = 'SMDFVIEW_FORMULA' i_text = 'Formula' )
+      && COND string( WHEN mv_source = zcl_smd_flow_model=>c_src_history
+                      THEN tab( i_active = xsdbool( mv_view = c_view_log )
+                                i_action = 'SMDFVIEW_LOG' i_text = 'Log' ) ).
+
+    DATA(lv_scope) =
+         tab( i_active = xsdbool( mv_bse = abap_false )
+              i_action = 'SMDFSCOPE_FULL' i_text = 'Full' )
+      && tab( i_active = xsdbool( mv_bse = abap_true )
+              i_action = 'SMDFSCOPE_BSE'  i_text = 'BSE' ).
+
+    DATA(lv_src) = tab( i_active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_static )
+                        i_action = 'SMDFSRC_STATIC' i_text = 'Static' ).
+    IF mo_model IS BOUND AND mo_model->has_history( ) = abap_true.
+      lv_src = lv_src
+        && tab( i_active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history )
+                i_action = 'SMDFSRC_HISTORY' i_text = 'History' ).
+    ENDIF.
+
+    DATA(lv_vars) = |<select onchange="location.href='sapevent:SMDFVAR_'+this.value">|.
+    LOOP AT mt_vars INTO DATA(lv_name).
+      DATA(lv_index) = sy-tabix.
+      DATA(lv_sel) = COND string( WHEN lv_name = mv_var THEN ' selected' ELSE '' ).
+      lv_vars = lv_vars && |<option value="{ lv_index }"{ lv_sel }>{ escape( lv_name ) }</option>|.
+    ENDLOOP.
+    lv_vars = lv_vars && |</select>|.
+
+    DATA(lv_depth) = |<select onchange="location.href='sapevent:SMDFDEPTH_'+this.value">|.
+    DO 9 TIMES.
+      DATA(lv_d) = sy-index.
+      DATA(lv_dsel) = COND string( WHEN lv_d = mv_depth THEN ' selected' ELSE '' ).
+      lv_depth = lv_depth && |<option value="{ lv_d }"{ lv_dsel }>{ lv_d }</option>|.
+    ENDDO.
+    lv_depth = lv_depth && |</select>|.
+
+    rv_html = |<div class="bar">{ lv_modes }<span class="sep"></span>{ lv_src }</div>|
+           && |<div class="bar">{ lv_views }<span class="sep"></span>{ lv_scope }</div>|
+           && |<div class="bar">{ lv_vars }<span class="sep"></span>|
+           && |Depth: calls { lv_depth }</div>|.
+
+  ENDMETHOD.
+  METHOD tree_html.
+
+    IF mt_nodes IS INITIAL.
+      IF mv_source = zcl_smd_flow_model=>c_src_history.
+        rv_html = |<p class="note">Nothing recorded yet - run the program first, |
+               && |or switch back to Static.</p>|.
+      ELSE.
+        rv_html = |<p class="note">Nothing to show: the source of |
+               && |{ escape( CONV string( mo_model->mv_root ) ) } could not be parsed.</p>|.
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    LOOP AT mt_nodes INTO DATA(ls_node).
+
+      IF mv_bse = abap_true AND ls_node-bse = abap_false.
+        CONTINUE.
+      ENDIF.
+
+      DATA(lv_indent) = ls_node-level * 14.
+      DATA(lv_class) = SWITCH string( ls_node-kind
+                         WHEN 'P' THEN 'prog'
+                         WHEN 'C' THEN 'clas'
+                         WHEN 'U' THEN 'unit'
+                         WHEN 'B' THEN 'blk'
+                         ELSE 'stmt' ).
+
+      DATA(lv_label) = escape( ls_node-text ).
+      IF ls_node-line > 0.
+        lv_label = |{ lv_label } <span class="ln">{ ls_node-line }</span>|.
+      ENDIF.
+      DATA(lv_pick) = ``.
+      IF ls_node-kind = 'U' AND ls_node-include IS INITIAL.
+        "an interface call several Z classes answer: the tree cannot know
+        "which one runs, so the choice is offered right here
+        DATA(lt_impl) = COND string_table(
+          WHEN ls_node-owner IS NOT INITIAL
+          THEN mo_model->implementors( ls_node-owner ) ).
+        IF lines( lt_impl ) > 1.
+          lv_pick = | <select class="pick" onchange="location.href=|
+                 && |'sapevent:SMDFIMPL_{ ls_node-id }_'+this.value">|
+                 && |<option value="0">which class?</option>|.
+          LOOP AT lt_impl INTO DATA(lv_impl).
+            DATA(lv_ix) = sy-tabix.
+            lv_pick = |{ lv_pick }<option value="{ lv_ix }">|
+                   && |{ escape( lv_impl ) }</option>|.
+          ENDLOOP.
+          lv_pick = |{ lv_pick }</select>|.
+        ELSE.
+          lv_label = |{ lv_label } <span class="ext">not in this program</span>|.
+        ENDIF.
+      ENDIF.
+
+      rv_html = rv_html
+        && |<div class="row" style="margin-left:{ lv_indent }px">|
+        && |<a class="{ lv_class }" href="sapevent:SMDFNODE_{ ls_node-id }">{ lv_label }</a>|
+        && lv_pick
+        && |</div>|.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD reach_text.
+    rv_text = COND string(
+      WHEN mv_source = zcl_smd_flow_model=>c_src_history
+      THEN `the recording`
+      ELSE `the static analysis` ).
+  ENDMETHOD.
+  METHOD points_html.
+
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      IF mv_var IS INITIAL.
+        rv_html = |<p class="note">Choose a variable.</p>|.
+      ELSEIF mv_recerr IS NOT INITIAL.
+        rv_html = |<p class="note">{ escape( mv_recerr ) }</p>|.
+      ELSEIF mo_rec IS BOUND.
+        rv_html = mo_rec->formula_pane( ).
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    IF mo_origin IS NOT BOUND OR mv_var IS INITIAL.
+      rv_html = |<p class="note">Choose a variable.</p>|.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_point) = mo_origin->points( ).
+    IF lt_point IS INITIAL.
+      rv_html = |<p class="note">{ escape( mv_var ) } is not assigned anywhere |
+             && |{ reach_text( ) } can reach.</p>|.
+      RETURN.
+    ENDIF.
+
+    LOOP AT lt_point INTO DATA(ls_point).
+      DATA(lv_indent) = ls_point-level * 14.
+
+      DATA(lv_kcls) = SWITCH string( ls_point-kind
+        WHEN zcl_smd_value_origin=>c_kind_value  THEN 'k-val'
+        WHEN zcl_smd_value_origin=>c_kind_select THEN 'k-sql'
+        WHEN zcl_smd_value_origin=>c_kind_data   THEN 'k-db'
+        WHEN zcl_smd_value_origin=>c_kind_call   THEN 'k-call'
+        WHEN zcl_smd_value_origin=>c_kind_cond   THEN 'k-cond'
+        WHEN zcl_smd_value_origin=>c_kind_loop   THEN 'k-cond'
+        WHEN zcl_smd_value_origin=>c_kind_param  THEN 'k-par'
+        WHEN zcl_smd_value_origin=>c_kind_input  THEN 'k-in'
+        WHEN zcl_smd_value_origin=>c_kind_open   THEN 'k-open'
+        ELSE 'k-calc' ).
+
+      DATA(lv_label) = ``.
+      IF ls_point-kind = zcl_smd_value_origin=>c_kind_cond
+        OR ls_point-kind = zcl_smd_value_origin=>c_kind_loop.
+        lv_label = |<i>{ escape( ls_point-text ) }</i>|.
+      ELSEIF ls_point-var IS NOT INITIAL.
+        lv_label = |<b>{ escape( ls_point-var ) }</b>|.
+        IF ls_point-part IS NOT INITIAL.
+          lv_label = |{ lv_label }<span class="ln">{ escape( ls_point-part ) }</span>|.
+        ENDIF.
+        IF ls_point-value IS NOT INITIAL.
+          lv_label = |{ lv_label } <span class="k-sql">({ escape( ls_point-value ) })</span>|.
+        ENDIF.
+      ELSE.
+        lv_label = escape( ls_point-text ).
+      ENDIF.
+
+      IF ls_point-line > 0.
+        IF ls_point-kind <> zcl_smd_value_origin=>c_kind_cond
+          AND ls_point-kind <> zcl_smd_value_origin=>c_kind_loop
+          AND ls_point-var IS NOT INITIAL.
+          lv_label = |{ lv_label } = { escape( ls_point-text ) }|.
+        ENDIF.
+        lv_label = |{ lv_label } <span class="ln">{ ls_point-uname }:{ ls_point-line }</span>|.
+        IF ls_point-step > 0.
+          lv_label = |{ lv_label } <span class="ln">step { ls_point-step }</span>|.
+        ENDIF.
+      ENDIF.
+      IF ls_point-note IS NOT INITIAL.
+        lv_label = |{ lv_label } <span class="ext">{ escape( ls_point-note ) }</span>|.
+      ENDIF.
+      rv_html = rv_html
+        && |<div class="row" style="margin-left:{ lv_indent }px">|
+        && |<a class="{ lv_kcls }" href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|
+        && |</div>|.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD formula_html.
+
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      IF mv_var IS INITIAL.
+        rv_html = |<p class="note">Choose a variable.</p>|.
+      ELSEIF mv_recerr IS NOT INITIAL.
+        rv_html = |<p class="note">{ escape( mv_recerr ) }</p>|.
+      ELSEIF mo_rec IS BOUND.
+        rv_html = mo_rec->expression_pane( ).
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    IF mo_origin IS NOT BOUND OR mv_var IS INITIAL.
+      rv_html = |<p class="note">Choose a variable.</p>|.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_formula) = mo_origin->formula( ).
+    IF lv_formula IS INITIAL.
+      rv_html = |<p class="note">No formula: { escape( mv_var ) } is not assigned |
+             && |anywhere { reach_text( ) } can reach.</p>|.
+      RETURN.
+    ENDIF.
+
+    rv_html = |<p class="note">Expression - the derivation written out, |
+           && |nothing simplified</p>|
+           && |<div class="formula">{ mo_origin->formula_html( ) }</div>|.
+
+    "and the same derivation folded - the rule it builds up by, and the
+    "whole of it on one line. Both come out of ZCL_SMD_FORMULA_FOLD, the
+    "same arithmetic the recorded formula is folded with.
+    DATA(lv_rule) = mo_origin->folded_rule( ).
+    IF lv_rule IS NOT INITIAL.
+      rv_html = rv_html && lv_rule.
+    ENDIF.
+
+    DATA(lv_line) = mo_origin->folded_line( ).
+    IF lv_line IS NOT INITIAL.
+      rv_html = rv_html
+             && |<p class="note">Optimized - the whole derivation as one line</p>|
+             && |<div class="formula">{ lv_line }</div>|.
+    ENDIF.
+
+    DATA(lt_source) = mo_origin->sources( ).
+    IF lt_source IS NOT INITIAL.
+      rv_html = rv_html && |<p class="note">Where the values come from</p>|.
+      LOOP AT lt_source INTO DATA(ls_source).
+        DATA(lv_name) = |<b>{ escape( ls_source-var ) }</b>|.
+        IF ls_source-id > 0.
+          lv_name = |<a href="sapevent:SMDFPOINT_{ ls_source-id }">{ lv_name }</a>|.
+        ENDIF.
+        rv_html = rv_html
+          && |<div class="row">{ lv_name } |
+          && |<span class="k-sql">&#8592; { escape( ls_source-text ) }</span> |
+          && |<span class="ln">{ escape( ls_source-owner ) }</span></div>|.
+      ENDLOOP.
+    ENDIF.
+
+    "the tree itself is the Derivation view; the formula pane ends with
+    "the reads it rests on
+  ENDMETHOD.
+  METHOD render.
+
+    DATA(lv_body) = ``.
+    CASE mv_view.
+      WHEN c_view_deriv.
+        lv_body = points_html( ).
+      WHEN c_view_formula.
+        lv_body = formula_html( ).
+      WHEN c_view_log.
+        lv_body = log_html( ).
+      WHEN OTHERS.
+        lv_body = tree_html( ).
+    ENDCASE.
+
+    DATA(lv_html) =
+         |<html><head><meta charset="utf-8"><style>|
+      && |body\{font:12px Arial,sans-serif;margin:4px;color:#222\}|
+      && |.bar\{margin:2px 0;white-space:nowrap\}|
+      && |.tab\{display:inline-block;padding:1px 6px;margin-right:2px;border:1px solid #bbb;|
+      && |border-radius:3px;text-decoration:none;color:#333;background:#f4f4f4\}|
+      && |.tab.on\{background:#2f6fb5;border-color:#2f6fb5;color:#fff\}|
+      && |.sep\{display:inline-block;width:10px\}|
+      && |.row\{white-space:nowrap;line-height:16px\}|
+      && |.row a\{text-decoration:none\}|
+      && |.prog\{color:#000;font-weight:bold\}|
+      && |.clas\{color:#1a7f37;font-weight:bold\}|
+      && |.unit\{color:#2f6fb5\}|
+      && |.blk\{color:#8a5a00\}|
+      && |.stmt\{color:#444\}|
+      && |.ln\{color:#999\}|
+      && |.ext\{color:#b00\}|
+      && |.k-val\{color:#000;font-weight:bold\}|
+      && |.k-calc\{color:#444\}|
+      && |.k-sql\{color:#1a7f37\}|
+      && |.k-db\{color:#8a5a00\}|
+      && |.k-call\{color:#2f6fb5\}|
+      && |.k-cond\{color:#7a4fb5\}|
+      && |.k-par\{color:#2f6fb5\}|
+      && |.k-in\{color:#666\}|
+      && |.k-open\{color:#b00\}|
+      && |.pick\{margin-left:4px;font:11px Arial;color:#1a7f37\}|
+      && |.note\{color:#666\}|
+      && |.formula\{border:1px solid #bbb;background:#fbfbf0;padding:4px;margin:4px 0;|
+      && |white-space:normal\}|
+      && |select\{font:12px Arial\}|
+      && |.pt\{color:#0b57d0;text-decoration:none\}|
+      && |.pt:hover\{text-decoration:underline\}|
+      && |.edge\{color:#888;font-size:11px\}|
+      && |.rf-value\{color:#1a7f37\}|
+      && |.rf-empty\{background:#fde8e8;border-radius:2px\}|
+      && |.rf-assigned\{color:#1a7f37;font-weight:bold\}|
+      && |.rf-pending\{color:#b00;font-weight:bold\}|
+      && |.rf-keyword\{color:#7a3e9d\}|
+      && |.rf-string\{color:#b35c00\}|
+      && |.rf-number\{color:#0b57d0\}|
+      && |.rf-step\{border:1px solid #bbb;background:#fbfbf0;padding:4px;margin:4px 0\}|
+      && |.formula-node>summary\{cursor:pointer\}|
+      && |.formula-children\{margin-left:14px;border-left:1px dotted #ccc;|
+      && |padding-left:6px\}|
+      && |.formula-leaf\{margin-left:2px\}|
+      && |.formula-expression\{font-weight:normal\}|
+      && |ul.expression-decode\{margin:2px 0 2px 14px;padding:0;|
+      && |list-style:none\}|
+      && |ul.expression-decode li\{margin:1px 0\}|
+      && |ul.expression-where,ol.expression-steps\{margin:2px 0 2px 18px;padding:0\}|
+      && |table.log\{border-collapse:collapse;font:11px Consolas,monospace\}|
+      && |table.log th\{text-align:left;color:#666;border-bottom:1px solid #ccc;|
+      && |padding:1px 6px\}|
+      && |table.log td\{padding:1px 6px;vertical-align:top;|
+      && |border-bottom:1px solid #eee\}|
+      && |table.log tr:hover td\{background:#f4f7ff\}|
+      && |</style></head><body>|
+      && controls_html( )
+      && |<hr style="border:0;border-top:1px solid #ddd">|
+      && lv_body
+      && |</body></html>|.
+
+    show( lv_html ).
+
+  ENDMETHOD.
+  METHOD show.
+
+    DATA: lt_html   TYPE STANDARD TABLE OF w3html WITH EMPTY KEY,
+          lv_url    TYPE cnht_url,
+          lv_offset TYPE i.
+
+    CHECK mo_html IS BOUND.
+
+    WHILE lv_offset < strlen( i_html ).
+      DATA(lv_len) = strlen( i_html ) - lv_offset.
+      IF lv_len > 255.
+        lv_len = 255.
+      ENDIF.
+      APPEND i_html+lv_offset(lv_len) TO lt_html.
+      ADD lv_len TO lv_offset.
+    ENDWHILE.
+
+    mo_html->load_data( IMPORTING assigned_url = lv_url
+                        CHANGING  data_table   = lt_html ).
+    mo_html->show_data( url = lv_url ).
+
+  ENDMETHOD.
+  METHOD jump.
+
+    CHECK i_include IS NOT INITIAL AND i_line > 0.
+
+    "the recorded step for that line, when the run has been there
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step)
+      WHERE include = i_include AND line = i_line.
+      mo_debugger->goto_hist_step( ls_step-step ).
+      RETURN.
+    ENDLOOP.
+
+    "no step there - position the source view on the line
+    mo_debugger->mo_window->set_program( i_include ).
+    mo_debugger->mo_window->set_program_line( i_line ).
+
+  ENDMETHOD.
+  METHOD goto_node.
+
+    READ TABLE mt_nodes INTO DATA(ls_node) WITH KEY id = i_id.
+    CHECK sy-subrc = 0.
+    IF ls_node-step > 0.
+      mo_debugger->goto_hist_step( ls_node-step ).
+      RETURN.
+    ENDIF.
+    jump( i_include = ls_node-include i_line = ls_node-line ).
+
+  ENDMETHOD.
+  METHOD hnd_sapevent.
+
+    DATA(lv_action) = CONV string( action ).
+
+    IF lv_action CP 'SMDFMODE_*'.
+      mv_mode = lv_action+9.
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFVIEW_*'.
+      mv_view = lv_action+9.
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action = 'SMDFSRC_STATIC'.
+      mv_source = zcl_smd_flow_model=>c_src_static.
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action = 'SMDFSRC_HISTORY'.
+      mv_source = zcl_smd_flow_model=>c_src_history.
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action = 'SMDFSCOPE_FULL'.
+      CLEAR mv_bse.
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action = 'SMDFSCOPE_BSE'.
+      mv_bse = abap_true.
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFVAR_*'.
+      DATA(lv_index) = CONV i( lv_action+8 ).
+      READ TABLE mt_vars INTO DATA(lv_name) INDEX lv_index.
+      IF sy-subrc = 0.
+        mv_var = lv_name.
+      ENDIF.
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFDEPTH_*'.
+      mv_depth = CONV i( lv_action+10 ).
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFIMPL_*'.
+      SPLIT lv_action+9 AT '_' INTO DATA(lv_node) DATA(lv_pos).
+      READ TABLE mt_nodes INTO DATA(ls_pick) WITH KEY id = CONV i( lv_node ).
+      IF sy-subrc = 0.
+        DATA(lt_cand) = mo_model->implementors( ls_pick-owner ).
+        READ TABLE lt_cand INTO DATA(lv_cls) INDEX CONV i( lv_pos ).
+        IF sy-subrc = 0.
+          mo_model->set_impl( i_intf = ls_pick-owner i_class = lv_cls ).
+          refresh( ).
+        ENDIF.
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFGO_*'.
+      "the link is INCLUDE_LINE_STOP, and an include name holds underscores
+      "of its own - so the two numbers are taken off the end, and whatever
+      "is left in front is the name
+      SPLIT lv_action+7 AT '_' INTO TABLE DATA(lt_part).
+      DATA(lv_last) = lines( lt_part ).
+      IF lv_last >= 3.
+        DATA(lv_ln) = lt_part[ lv_last - 1 ].
+        DATA(lv_inc) = concat_lines_of( table = VALUE string_table(
+                         FOR i = 1 UNTIL i > lv_last - 2 ( lt_part[ i ] ) )
+                       sep = `_` ).
+        jump( i_include = CONV program( lv_inc ) i_line = CONV i( lv_ln ) ).
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFNODE_*'.
+      goto_node( CONV i( lv_action+9 ) ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFPOINT_*'.
+      CHECK mo_origin IS BOUND.
+      DATA(lv_id) = CONV i( lv_action+10 ).
+      DATA(lt_point) = mo_origin->points( ).
+      READ TABLE lt_point INTO DATA(ls_point) WITH KEY id = lv_id.
+      IF sy-subrc = 0.
+        IF ls_point-step > 0.
+          mo_debugger->goto_hist_step( ls_point-step ).
+        ELSE.
+          jump( i_include = ls_point-include i_line = ls_point-line ).
+        ENDIF.
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD log_html.
+
+    IF mv_source <> zcl_smd_flow_model=>c_src_history.
+      rv_html = |<p class="note">The log is kept for the recorded run only.</p>|.
+      RETURN.
+    ENDIF.
+    IF mo_rec IS NOT BOUND OR mv_var IS INITIAL.
+      rv_html = |<p class="note">Choose a variable.</p>|.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_log) = mo_rec->log( ).
+    IF lt_log IS INITIAL.
+      rv_html = |<p class="note">Nothing was walked.</p>|.
+      RETURN.
+    ENDIF.
+
+    rv_html = |<p class="note">{ lines( lt_log ) } decisions, in the order the |
+           && |walk made them</p>|
+           && |<table class="log"><tr><th>#</th><th>lvl</th><th>depth</th>|
+           && |<th>from</th><th>to</th><th>step</th><th>why</th></tr>|.
+
+    LOOP AT lt_log INTO DATA(ls_log).
+      rv_html = rv_html
+        && |<tr><td>{ ls_log-idx }</td><td>{ ls_log-level }</td>|
+        && |<td>{ COND string( WHEN ls_log-depth > 0
+                               THEN |{ ls_log-depth }| ELSE `` ) }</td>|
+        && |<td>{ escape( ls_log-from ) }</td>|
+        && |<td>{ escape( ls_log-to ) }</td>|
+        && |<td>{ escape( ls_log-step ) }</td>|
+        && |<td>{ escape( ls_log-why ) }</td></tr>|.
+    ENDLOOP.
+
+    rv_html = rv_html && |</table>|.
+
+  ENDMETHOD.
+ENDCLASS.
+
+CLASS zcl_smd_flow_model IMPLEMENTATION.
+  METHOD constructor.
+
+    mo_debugger = io_debugger.
+    CHECK mo_debugger IS BOUND AND mo_debugger->mo_window IS BOUND.
+    mv_root = mo_debugger->mo_window->m_prg-program.
+    IF mv_root IS INITIAL.
+      mv_root = mo_debugger->mo_window->m_prg-include.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD method_include.
+
+    DATA ls_mtdkey TYPE seocpdkey.
+
+    ls_mtdkey-clsname = to_upper( i_class ).
+    ls_mtdkey-cpdname = to_upper( i_method ).
+
+    CALL METHOD cl_oo_classname_service=>get_method_include
+      EXPORTING
+        mtdkey               = ls_mtdkey
+      RECEIVING
+        result               = rv_include
+      EXCEPTIONS
+        class_not_existing   = 1
+        method_not_existing  = 2
+        OTHERS               = 3.
+    IF sy-subrc <> 0.
+      CLEAR rv_include.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD source.
+
+    READ TABLE mo_debugger->mo_window->mt_source
+      WITH KEY include = i_include INTO rs_src.
+    IF sy-subrc = 0.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        zcl_smd_source_parser=>parse_tokens( i_program = i_include
+                                             io_debugger = mo_debugger ).
+      CATCH cx_root.
+        "an include that cannot be read stays unknown - its node is a leaf
+        CLEAR rs_src.
+        RETURN.
+    ENDTRY.
+
+    READ TABLE mo_debugger->mo_window->mt_source
+      WITH KEY include = i_include INTO rs_src.
+    IF sy-subrc <> 0.
+      CLEAR rs_src.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD line_text.
+
+    FIELD-SYMBOLS <lv_line> TYPE any.
+
+    CHECK is_src-source IS BOUND.
+    READ TABLE is_src-source->lines ASSIGNING <lv_line> INDEX i_line.
+    CHECK sy-subrc = 0.
+    rv_text = <lv_line>.
+    CONDENSE rv_text.
+
+  ENDMETHOD.
+  METHOD unit_key.
+
+    rv_key = |{ is_unit-include }|
+          && |/{ is_unit-utype }|
+          && |/{ is_unit-uname }|.
+
+  ENDMETHOD.
+  METHOD units.
+
+    FIELD-SYMBOLS <ls_cache> TYPE ts_cache.
+
+    READ TABLE mt_cache ASSIGNING <ls_cache> WITH KEY include = i_include.
+    IF sy-subrc = 0 AND <ls_cache>-filled = abap_true.
+      rt_unit = <ls_cache>-units.
+      RETURN.
+    ENDIF.
+
+    DATA(ls_src) = source( i_include ).
+    IF ls_src-source IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
+                                                     it_kw     = ls_src-t_keytokens
+                                                     io_scan   = ls_src-scan ).
+
+    DATA(lv_class) = ``.
+    LOOP AT lt_outline INTO DATA(ls_line).
+      IF ls_line-word = 'CLASS'.
+        "CLASS zcl_x IMPLEMENTATION / DEFINITION - remember the owner
+        DATA lt_words TYPE string_table.
+        SPLIT condense( ls_line-text ) AT space INTO TABLE lt_words.
+        IF lines( lt_words ) >= 2.
+          lv_class = to_upper( lt_words[ 2 ] ).
+        ENDIF.
+      ENDIF.
+      CHECK ls_line-kind = 'O'.
+      CHECK ls_line-word = 'METHOD' OR ls_line-word = 'FORM'
+         OR ls_line-word = 'FUNCTION' OR ls_line-word = 'MODULE'.
+      CLEAR lt_words.
+      SPLIT condense( ls_line-text ) AT space INTO TABLE lt_words.
+      CHECK lines( lt_words ) >= 2.
+      DATA(ls_unit) = VALUE ts_unit( include = i_include
+                                     utype   = ls_line-word
+                                     uname   = to_upper( lt_words[ 2 ] ) ).
+      REPLACE ALL OCCURRENCES OF '.' IN ls_unit-uname WITH ''.
+      ls_unit-line = ls_line-line.
+      ls_unit-last = ls_line-all.
+      IF ls_line-word = 'METHOD'.
+        ls_unit-owner = lv_class.
+        "a method written as "METHOD if_x~do." keeps its interface prefix
+        IF ls_unit-owner IS INITIAL.
+          ls_unit-owner = i_include.
+        ENDIF.
+      ELSE.
+        ls_unit-owner = i_include.
+      ENDIF.
+      APPEND ls_unit TO rt_unit.
+    ENDLOOP.
+
+    "the report body: everything that is not inside one of those routines
+    DATA(ls_body) = VALUE ts_unit( include = i_include
+                                   utype   = 'PROGRAM'
+                                   uname   = CONV string( i_include )
+                                   owner   = CONV string( i_include )
+                                   line    = 1
+                                   last    = lines( ls_src-source->lines ) ).
+    INSERT ls_body INTO rt_unit INDEX 1.
+
+    READ TABLE mt_cache ASSIGNING <ls_cache> WITH KEY include = i_include.
+    IF sy-subrc <> 0.
+      APPEND INITIAL LINE TO mt_cache ASSIGNING <ls_cache>.
+      <ls_cache>-include = i_include.
+    ENDIF.
+    <ls_cache>-units = rt_unit.
+    <ls_cache>-filled = abap_true.
+
+  ENDMETHOD.
+  METHOD unit_at.
+
+    DATA(lt_unit) = units( i_include ).
+    LOOP AT lt_unit INTO DATA(ls_unit) WHERE utype <> 'PROGRAM'.
+      IF ls_unit-line <= i_line AND ls_unit-last >= i_line.
+        rs_unit = ls_unit.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+    READ TABLE lt_unit INTO rs_unit WITH KEY utype = 'PROGRAM'.
+    IF sy-subrc <> 0.
+      CLEAR rs_unit.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD class_of_ref.
+
+    DATA lt_part TYPE string_table.
+
+    DATA(lv_ref) = to_upper( condense( i_ref ) ).
+    CHECK lv_ref IS NOT INITIAL.
+
+    IF lv_ref = 'ME'.
+      rv_class = is_unit-owner.
+      RETURN.
+    ENDIF.
+
+    LOOP AT is_src-tt_tabs INTO DATA(ls_tab) WHERE name = lv_ref.
+      DATA(lv_type) = to_upper( ls_tab-type ).
+      CHECK lv_type CS 'REF TO'.
+      SPLIT lv_type AT 'REF TO' INTO TABLE lt_part.
+      CHECK lines( lt_part ) >= 2.
+      rv_class = condense( lt_part[ 2 ] ).
+      RETURN.
+    ENDLOOP.
+
+    rv_class = assigned_class( is_src  = is_src
+                               is_unit = is_unit
+                               i_ref   = lv_ref ).
+
+  ENDMETHOD.
+  METHOD assigned_class.
+
+    DATA: lt_tok  TYPE string_table,
+          lt_part TYPE string_table,
+          lv_one  TYPE string,
+          lv_from TYPE i,
+          lv_to   TYPE i.
+
+    LOOP AT is_src-t_keytokens INTO DATA(ls_kw)
+      WHERE line >= is_unit-line AND line <= is_unit-last.
+
+      CLEAR lt_tok.
+      LOOP AT is_src-scan->tokens INTO DATA(ls_token)
+        FROM ls_kw-from TO ls_kw-to.
+        DATA(lv_tok) = to_upper( ls_token-str ).
+        REPLACE ALL OCCURRENCES OF '(' IN lv_tok WITH ''.
+        REPLACE ALL OCCURRENCES OF ')' IN lv_tok WITH ''.
+        APPEND lv_tok TO lt_tok.
+      ENDLOOP.
+      IF lines( lt_tok ) < 3.
+        CONTINUE.
+      ENDIF.
+
+      "----------------------------------- CREATE OBJECT lo_x TYPE zcl_y
+      IF lt_tok[ 1 ] = 'CREATE' AND lt_tok[ 2 ] = 'OBJECT' AND lt_tok[ 3 ] = i_ref.
+        LOOP AT lt_tok INTO lv_one FROM 4.
+          IF lv_one = 'TYPE' AND sy-tabix < lines( lt_tok ).
+            rv_class = lt_tok[ sy-tabix + 1 ].
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+        IF rv_class IS NOT INITIAL.
+          RETURN.
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+
+      "--------------------------- lo_x = ... / DATA(lo_x) = ... The left
+      "side is one token or three, depending on how the scanner split the
+      "inline declaration, so it is compared as one joined word.
+      DATA(lv_eq) = 0.
+      LOOP AT lt_tok INTO lv_one.
+        IF lv_one = '='.
+          lv_eq = sy-tabix.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      IF lv_eq < 2 OR lv_eq > 3.
+        CONTINUE.
+      ENDIF.
+      lv_to = lv_eq - 1.
+      lv_from = lv_eq + 1.
+      DATA(lv_lhs) = ``.
+      LOOP AT lt_tok INTO lv_one TO lv_to.
+        lv_lhs = lv_lhs && lv_one.
+      ENDLOOP.
+      IF lv_lhs <> i_ref
+        AND lv_lhs <> |DATA{ i_ref }|
+        AND lv_lhs <> |FINAL{ i_ref }|.
+        CONTINUE.
+      ENDIF.
+
+      "NEW zcl_y( )
+      LOOP AT lt_tok INTO lv_one FROM lv_from.
+        IF lv_one = 'NEW' AND sy-tabix < lines( lt_tok ).
+          rv_class = lt_tok[ sy-tabix + 1 ].
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      IF rv_class IS NOT INITIAL.
+        RETURN.
+      ENDIF.
+
+      "The reference carries what the right-hand side returns. Only a call
+      "that names its class on the spot is followed - zcl_x=>m( ) or a
+      "method of the routine's own class. Going after lo_y->m( ) would mean
+      "resolving one reference through another, which can run in a circle.
+      LOOP AT lt_tok INTO lv_one FROM lv_from.
+        IF lv_one CS '->'.
+          RETURN.
+        ENDIF.
+        IF lv_one CS '=>'.
+          SPLIT lv_one AT '=>' INTO TABLE lt_part.
+          IF lines( lt_part ) >= 2.
+            rv_class = returning_class( i_class  = lt_part[ 1 ]
+                                        i_method = lt_part[ 2 ] ).
+          ENDIF.
+          RETURN.
+        ENDIF.
+        IF lv_one CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_'
+          AND lv_one IS NOT INITIAL
+          AND is_unit-owner IS NOT INITIAL.
+          rv_class = returning_class( i_class  = is_unit-owner
+                                      i_method = lv_one ).
+          RETURN.
+        ENDIF.
+      ENDLOOP.
+      RETURN.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD returning_class.
+
+    DATA: lo_type TYPE REF TO cl_abap_typedescr,
+          lo_obj  TYPE REF TO cl_abap_objectdescr,
+          lo_par  TYPE REF TO cl_abap_typedescr,
+          lo_ref  TYPE REF TO cl_abap_refdescr.
+
+    DATA(lv_class) = to_upper( condense( i_class ) ).
+    DATA(lv_method) = to_upper( condense( i_method ) ).
+    CHECK lv_class IS NOT INITIAL AND lv_method IS NOT INITIAL.
+
+    cl_abap_typedescr=>describe_by_name(
+      EXPORTING  p_name         = lv_class
+      RECEIVING  p_descr_ref    = lo_type
+      EXCEPTIONS type_not_found = 1
+                 OTHERS         = 2 ).
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        lo_obj ?= lo_type.
+      CATCH cx_sy_move_cast_error.
+        RETURN.
+    ENDTRY.
+
+    READ TABLE lo_obj->methods INTO DATA(ls_mtd) WITH KEY name = lv_method.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    LOOP AT ls_mtd-parameters INTO DATA(ls_par)
+      WHERE parm_kind = cl_abap_objectdescr=>returning.
+      lo_obj->get_method_parameter_type(
+        EXPORTING  p_method_name    = lv_method
+                   p_parameter_name = ls_par-name
+        RECEIVING  p_descr_ref      = lo_par
+        EXCEPTIONS OTHERS           = 1 ).
+      IF sy-subrc <> 0.
+        EXIT.
+      ENDIF.
+      IF lo_par->kind = cl_abap_typedescr=>kind_ref.
+        TRY.
+            lo_ref ?= lo_par.
+            rv_class = lo_ref->get_referenced_type( )->get_relative_name( ).
+          CATCH cx_sy_move_cast_error.
+            CLEAR rv_class.
+        ENDTRY.
+      ENDIF.
+      EXIT.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD scan_calls.
+
+    DATA: lt_part TYPE string_table,
+          ls_hit  TYPE ts_call.
+
+    CHECK is_src-scan IS BOUND.
+
+    DATA(lv_prev) = ``.
+    "the class the chain is currently standing on: NEW zcl_x( )->run( )
+    "names the class on one token and the method on the next
+    DATA(lv_chain) = ``.
+    DATA(lv_pos) = 0.
+
+    LOOP AT is_src-scan->tokens INTO DATA(ls_token)
+      FROM is_kw-from TO is_kw-to.
+
+      lv_pos = lv_pos + 1.
+      DATA(lv_raw) = to_upper( ls_token-str ).
+      DATA(lv_bare) = lv_raw.
+      REPLACE ALL OCCURRENCES OF '(' IN lv_bare WITH ''.
+      REPLACE ALL OCCURRENCES OF ')' IN lv_bare WITH ''.
+
+      CLEAR ls_hit.
+      ls_hit-line = is_kw-line.
+
+      "--------------------------------------------------- PERFORM subroutine
+      IF is_kw-name = 'PERFORM' AND lv_pos = 2.
+        ls_hit-utype = 'FORM'.
+        ls_hit-uname = lv_bare.
+        APPEND ls_hit TO rt_hit.
+        lv_prev = lv_raw.
+        CONTINUE.
+      ENDIF.
+
+      "------------------------------------------------ CALL FUNCTION 'NAME'
+      IF is_kw-name = 'CALL' AND lv_prev = 'FUNCTION'.
+        ls_hit-utype = 'FUNCTION'.
+        ls_hit-uname = lv_bare.
+        REPLACE ALL OCCURRENCES OF c_quote IN ls_hit-uname WITH ''.
+        REPLACE ALL OCCURRENCES OF c_btick IN ls_hit-uname WITH ''.
+        APPEND ls_hit TO rt_hit.
+        lv_prev = lv_raw.
+        CONTINUE.
+      ENDIF.
+
+      "--------------------------------------------- NEW zcl_x( ) / TYPE zcl_x
+      IF lv_prev = 'NEW' OR lv_prev = 'TYPE'.
+        IF lv_bare IS NOT INITIAL
+          AND lv_bare CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/'.
+          lv_chain = lv_bare.
+          "NEW zcl_x( ) and CREATE OBJECT reach the constructor - reported
+          "only when the class really has one, see CALLS_OF
+          IF is_kw-name = 'CREATE' OR lv_prev = 'NEW'.
+            ls_hit-utype = 'METHOD'.
+            ls_hit-uname = 'CONSTRUCTOR'.
+            ls_hit-owner = lv_chain.
+            APPEND ls_hit TO rt_hit.
+          ENDIF.
+        ENDIF.
+        lv_prev = lv_raw.
+        CONTINUE.
+      ENDIF.
+
+      "----------------------------------------------- class=>m( ) / ref->m( )
+      DATA(lv_sep) = ``.
+      IF lv_raw CS '=>'.
+        lv_sep = '=>'.
+      ELSEIF lv_raw CS '->'.
+        lv_sep = '->'.
+      ENDIF.
+
+      IF lv_sep IS NOT INITIAL.
+        SPLIT lv_raw AT lv_sep INTO TABLE lt_part.
+        IF lines( lt_part ) >= 2.
+          DATA(lv_left) = lt_part[ 1 ].
+          DATA(lv_right) = lt_part[ 2 ].
+          REPLACE ALL OCCURRENCES OF '(' IN lv_left WITH ''.
+          REPLACE ALL OCCURRENCES OF ')' IN lv_left WITH ''.
+          "a name followed by '(' is a call; lo_x->attribute and
+          "zcl_x=>c_const are not
+          DATA(lv_is_call) = xsdbool( lv_right CS '(' ).
+          REPLACE ALL OCCURRENCES OF '(' IN lv_right WITH ''.
+          REPLACE ALL OCCURRENCES OF ')' IN lv_right WITH ''.
+
+          "CALL METHOD lo_x->run - no parenthesis, still a call
+          IF is_kw-name = 'CALL' AND lv_prev = 'METHOD'.
+            lv_is_call = abap_true.
+          ENDIF.
+
+          IF lv_is_call = abap_true AND lv_right IS NOT INITIAL.
+            DATA(lv_class) = ``.
+            IF lv_sep = '=>'.
+              lv_class = lv_left.
+            ELSEIF lv_left IS NOT INITIAL
+              AND lv_left CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/<>'.
+              lv_class = class_of_ref( is_src  = is_src
+                                       is_unit = is_unit
+                                       i_ref   = lv_left ).
+            ENDIF.
+            IF lv_class IS INITIAL.
+              "a chained call: the class was named earlier in the statement
+              lv_class = lv_chain.
+            ENDIF.
+            ls_hit-utype = 'METHOD'.
+            ls_hit-uname = lv_right.
+            ls_hit-owner = lv_class.
+            APPEND ls_hit TO rt_hit.
+            IF lv_class IS NOT INITIAL.
+              lv_chain = lv_class.
+            ENDIF.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+
+      lv_prev = lv_raw.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD function_include.
+
+    DATA: lv_pname    TYPE tfdir-pname,
+          lv_number   TYPE tfdir-include,
+          lv_function TYPE tfdir-funcname.
+
+    lv_function = to_upper( i_function ).
+    SELECT SINGLE pname include FROM tfdir
+      INTO (lv_pname, lv_number)
+      WHERE funcname = lv_function.
+    CHECK sy-subrc = 0 AND lv_pname IS NOT INITIAL.
+
+    "SAPLZFG -> LZFGU01
+    DATA(lv_area) = CONV string( lv_pname+4 ).
+    CONCATENATE 'L' lv_area 'U' lv_number INTO rv_include.
+    CONDENSE rv_include NO-GAPS.
+
+  ENDMETHOD.
+  METHOD parameters_of.
+
+    IF is_unit-utype = 'METHOD' AND is_unit-owner IS NOT INITIAL.
+      DATA lo_type TYPE REF TO cl_abap_typedescr.
+      cl_abap_typedescr=>describe_by_name(
+        EXPORTING p_name = is_unit-owner
+        RECEIVING p_descr_ref = lo_type
+        EXCEPTIONS type_not_found = 1 OTHERS = 2 ).
+      IF sy-subrc = 0.
+        TRY.
+            DATA(lo_object) = CAST cl_abap_objectdescr( lo_type ).
+            READ TABLE lo_object->methods INTO DATA(ls_method)
+              WITH KEY name = is_unit-uname.
+            IF sy-subrc = 0.
+              LOOP AT ls_method-parameters INTO DATA(ls_parameter).
+                APPEND VALUE #( name = ls_parameter-name
+                                kind = ls_parameter-parm_kind ) TO rt_parameter.
+              ENDLOOP.
+              RETURN.
+            ENDIF.
+          CATCH cx_sy_move_cast_error.
+        ENDTRY.
+      ENDIF.
+    ENDIF.
+
+    "Local routines retain their declared parameter direction as well.
+    DATA(ls_source) = source( is_unit-include ).
+    LOOP AT ls_source-t_params INTO DATA(ls_param)
+      WHERE name = is_unit-uname AND param IS NOT INITIAL.
+      DATA(lv_parameter) = ls_param-param.
+      REPLACE FIRST OCCURRENCE OF PCRE `^(VALUE|REFERENCE)\(([^)]+)\)$`
+        IN lv_parameter WITH `$2`.
+      APPEND VALUE #( name = lv_parameter
+                      kind = COND #( WHEN ls_param-direction IS NOT INITIAL
+                                      THEN ls_param-direction ELSE ls_param-type ) ) TO rt_parameter.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD calls_of.
+
+    FIELD-SYMBOLS <ls_cache> TYPE ts_cache.
+
+    READ TABLE mt_cache ASSIGNING <ls_cache> WITH KEY include = is_unit-include.
+    IF sy-subrc = 0.
+      LOOP AT <ls_cache>-calls INTO DATA(ls_cached)
+        WHERE line >= is_unit-line AND line <= is_unit-last.
+        APPEND ls_cached TO rt_call.
+      ENDLOOP.
+      IF rt_call IS NOT INITIAL.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    DATA(ls_src) = source( is_unit-include ).
+    CHECK ls_src-source IS BOUND.
+
+    LOOP AT ls_src-t_keytokens INTO DATA(ls_kw)
+      WHERE line >= is_unit-line AND line <= is_unit-last.
+
+      DATA(lt_hit) = scan_calls( is_src  = ls_src
+                                 is_kw   = ls_kw
+                                 is_unit = is_unit ).
+      CHECK lt_hit IS NOT INITIAL.
+
+      LOOP AT lt_hit INTO DATA(ls_call).
+
+        ls_call-text = line_text( is_src = ls_src i_line = ls_call-line ).
+        CLEAR ls_call-target.
+
+        CASE ls_call-utype.
+
+          WHEN 'FORM'.
+            ls_call-owner = is_unit-include.
+            DATA(lt_unit) = units( is_unit-include ).
+            READ TABLE lt_unit INTO DATA(ls_target)
+              WITH KEY utype = 'FORM' uname = ls_call-uname.
+            IF sy-subrc = 0.
+              ls_call-target = ls_target.
+            ENDIF.
+
+          WHEN 'METHOD'.
+            DATA(lv_class) = ls_call-owner.
+            IF lv_class IS NOT INITIAL
+              AND mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
+              DATA(lv_mname) = ls_call-uname.
+              "an interface has no body - follow the call into the class
+              "that implements it, and ask for the method under its
+              "interface name
+              DATA(lv_impl) = impl_of( lv_class ).
+              IF lv_impl IS NOT INITIAL.
+                lv_mname = |{ lv_class }~{ ls_call-uname }|.
+                lv_class = lv_impl.
+              ENDIF.
+              DATA(lv_minc) = method_include( i_class  = lv_class
+                                              i_method = lv_mname ).
+              IF lv_minc IS INITIAL AND lv_impl IS NOT INITIAL.
+                "an alias, or the interface method named plainly
+                lv_minc = method_include( i_class  = lv_class
+                                          i_method = ls_call-uname ).
+              ENDIF.
+              IF lv_minc IS NOT INITIAL.
+                lt_unit = units( lv_minc ).
+                "one method per include - the first routine in it is the one
+                READ TABLE lt_unit INTO ls_target WITH KEY utype = 'METHOD'.
+                IF sy-subrc <> 0.
+                  READ TABLE lt_unit INTO ls_target WITH KEY utype = 'PROGRAM'.
+                ENDIF.
+                IF sy-subrc = 0.
+                  "the include carries no CLASS statement, so the owner has
+                  "to come from the call site
+                  ls_target-owner = lv_class.
+                  ls_call-target = ls_target.
+                  IF lv_impl IS NOT INITIAL.
+                    "the tree names the class that runs, not the interface
+                    ls_call-owner = lv_class.
+                  ENDIF.
+                ENDIF.
+              ENDIF.
+              "a class without an own constructor is not a call at all -
+              "reporting it would put a node there that does not exist
+              IF ls_call-uname = 'CONSTRUCTOR' AND ls_call-target-include IS INITIAL.
+                CONTINUE.
+              ENDIF.
+            ENDIF.
+
+          WHEN 'FUNCTION'.
+            ls_call-owner = ls_call-uname.
+            IF mo_debugger->is_z_or_custom_code( ls_call-uname ) = abap_true.
+              DATA(lv_finc) = function_include( ls_call-uname ).
+              IF lv_finc IS NOT INITIAL.
+                lt_unit = units( lv_finc ).
+                READ TABLE lt_unit INTO ls_target
+                  WITH KEY utype = 'FUNCTION' uname = ls_call-uname.
+                IF sy-subrc = 0.
+                  ls_call-target = ls_target.
+                ELSE.
+                  READ TABLE lt_unit INTO ls_target WITH KEY utype = 'PROGRAM'.
+                  IF sy-subrc = 0.
+                    ls_call-target = ls_target.
+                  ENDIF.
+                ENDIF.
+              ENDIF.
+            ENDIF.
+
+        ENDCASE.
+
+        IF ls_call-owner IS INITIAL.
+          ls_call-owner = is_unit-owner.
+        ENDIF.
+
+        "the same routine reached twice from one statement is one node
+        READ TABLE rt_call TRANSPORTING NO FIELDS
+          WITH KEY line = ls_call-line utype = ls_call-utype
+                   uname = ls_call-uname owner = ls_call-owner.
+        IF sy-subrc = 0.
+          CONTINUE.
+        ENDIF.
+        APPEND ls_call TO rt_call.
+
+      ENDLOOP.
+    ENDLOOP.
+
+    READ TABLE mt_cache ASSIGNING <ls_cache> WITH KEY include = is_unit-include.
+    IF sy-subrc <> 0.
+      APPEND INITIAL LINE TO mt_cache ASSIGNING <ls_cache>.
+      <ls_cache>-include = is_unit-include.
+    ENDIF.
+    LOOP AT rt_call INTO ls_call.
+      READ TABLE <ls_cache>-calls TRANSPORTING NO FIELDS
+        WITH KEY line = ls_call-line uname = ls_call-uname.
+      IF sy-subrc <> 0.
+        APPEND ls_call TO <ls_cache>-calls.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD implementors.
+
+    DATA lt_impl TYPE STANDARD TABLE OF seoclsname WITH EMPTY KEY.
+    DATA lv_intf TYPE seoclsname.
+
+    READ TABLE mt_impl TRANSPORTING NO FIELDS WITH KEY intf = i_intf.
+    IF sy-subrc = 0.
+      "already asked - an interface with no Z implementation is held as
+      "one row with an empty class, so the select runs once per name
+      LOOP AT mt_impl INTO DATA(ls_known)
+        WHERE intf = i_intf AND class IS NOT INITIAL.
+        APPEND ls_known-class TO rt_class.
+      ENDLOOP.
+      RETURN.
+    ENDIF.
+
+    lv_intf = to_upper( i_intf ).
+    SELECT clsname FROM seometarel
+      INTO TABLE @lt_impl
+      WHERE refclsname = @lv_intf
+        AND version    = 1
+        AND reltype    = 1
+      ORDER BY clsname.
+
+    LOOP AT lt_impl INTO DATA(lv_class).
+      IF mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
+        APPEND CONV string( lv_class ) TO rt_class.
+      ENDIF.
+    ENDLOOP.
+
+    IF rt_class IS INITIAL.
+      APPEND VALUE ts_impl( intf = i_intf ) TO mt_impl.
+      RETURN.
+    ENDIF.
+    LOOP AT rt_class INTO DATA(lv_name).
+      APPEND VALUE ts_impl( intf = i_intf class = lv_name ) TO mt_impl.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD set_impl.
+
+    LOOP AT mt_impl ASSIGNING FIELD-SYMBOL(<ls_impl>) WHERE intf = i_intf.
+      <ls_impl>-chosen = xsdbool( <ls_impl>-class = i_class ).
+    ENDLOOP.
+    "the calls of every routine were resolved with the old choice
+    CLEAR mt_cache.
+
+  ENDMETHOD.
+  METHOD impl_of.
+
+    READ TABLE mt_impl INTO DATA(ls_impl)
+      WITH KEY intf = i_intf chosen = abap_true.
+    IF sy-subrc = 0.
+      rv_class = ls_impl-class.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_class) = implementors( i_intf ).
+    IF lines( lt_class ) = 1.
+      rv_class = lt_class[ 1 ].
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD add_node.
+
+    ADD 1 TO mv_id.
+    APPEND VALUE ts_node( id      = mv_id
+                          parent  = i_parent
+                          level   = i_level
+                          kind    = i_kind
+                          text    = i_text
+                          include = i_include
+                          line    = i_line
+                          utype   = i_utype
+                          uname   = i_uname
+                          owner   = i_owner
+                          step    = i_step ) TO mt_nodes.
+    rv_id = mv_id.
+
+  ENDMETHOD.
+  METHOD build.
+
+    CLEAR: mt_nodes, mv_id.
+    mv_mode = i_mode.
+    mv_source = i_source.
+
+    IF i_source = c_src_history.
+      IF has_history( ) = abap_false.
+        RETURN.
+      ENDIF.
+      build_history( ).
+      IF i_mode = c_mode_classes.
+        DELETE mt_nodes WHERE kind <> 'P' AND kind <> 'C'.
+      ENDIF.
+      rt_nodes = mt_nodes.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_unit) = units( mv_root ).
+    IF lt_unit IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    READ TABLE lt_unit INTO DATA(ls_body) WITH KEY utype = 'PROGRAM'.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_root) = add_node( i_parent  = 0
+                              i_level   = 0
+                              i_kind    = 'P'
+                              i_text    = CONV string( mv_root )
+                              i_include = mv_root
+                              i_line    = 1
+                              i_utype   = 'PROGRAM'
+                              i_uname   = CONV string( mv_root )
+                              i_owner   = CONV string( mv_root ) ).
+
+    DATA lt_path TYPE string_table.
+    APPEND unit_key( ls_body ) TO lt_path.
+
+    expand( is_unit  = ls_body
+            i_parent = lv_root
+            i_level  = 1
+            i_left   = i_depth
+            it_path  = lt_path ).
+
+    "in CLASSES mode only the program and the classes are kept; the routine
+    "nodes under them were needed to find the classes, not to be shown
+    IF i_mode = c_mode_classes.
+      DELETE mt_nodes WHERE kind <> 'P' AND kind <> 'C'.
+    ENDIF.
+
+    rt_nodes = mt_nodes.
+
+  ENDMETHOD.
+  METHOD expand.
+
+    DATA(lt_call) = calls_of( is_unit ).
+
+    IF mv_mode = c_mode_classes OR mv_mode = c_mode_methods.
+      LOOP AT lt_call INTO DATA(ls_call).
+        expand_call( is_call  = ls_call
+                     i_parent = i_parent
+                     i_level  = i_level
+                     i_left   = i_left
+                     it_path  = it_path ).
+      ENDLOOP.
+      RETURN.
+    ENDIF.
+
+    "LOGIC / STATEMENTS: the control structure of this routine, with the
+    "calls sitting inside the branch they are written in
+    DATA(ls_src) = source( is_unit-include ).
+    CHECK ls_src-source IS BOUND.
+
+    DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
+                                                     it_kw     = ls_src-t_keytokens
+                                                     io_scan   = ls_src-scan ).
+
+    TYPES: BEGIN OF lty_open,
+             depth TYPE i,
+             node  TYPE i,
+           END OF lty_open.
+    DATA lt_open TYPE STANDARD TABLE OF lty_open WITH EMPTY KEY.
+
+    LOOP AT lt_outline INTO DATA(ls_line)
+      WHERE line >= is_unit-line AND line <= is_unit-last.
+
+      "the routine header itself is already the parent node
+      IF ls_line-line = is_unit-line.
+        CONTINUE.
+      ENDIF.
+
+      DATA(lv_word) = ls_line-word.
+      IF lv_word IS INITIAL.
+        CONTINUE.
+      ENDIF.
+      IF zcl_smd_code_scheme=>c_decls CS | { lv_word } |.
+        CONTINUE.
+      ENDIF.
+
+      "parent = innermost block still open above this line
+      DELETE lt_open WHERE depth >= ls_line-depth.
+      DATA(lv_parent) = i_parent.
+      DATA(lv_level) = i_level.
+      READ TABLE lt_open INTO DATA(ls_open) INDEX lines( lt_open ).
+      IF sy-subrc = 0.
+        lv_parent = ls_open-node.
+        lv_level = i_level + lines( lt_open ).
+      ENDIF.
+
+      IF ls_line-kind = 'C'.
+        CONTINUE.
+      ENDIF.
+
+      DATA(lv_is_call) = abap_false.
+      READ TABLE lt_call INTO DATA(ls_at_line) WITH KEY line = ls_line-line.
+      IF sy-subrc = 0.
+        lv_is_call = abap_true.
+      ENDIF.
+
+      IF ls_line-kind = 'O' OR ls_line-kind = 'B'.
+        DATA(lv_node) = add_node( i_parent  = lv_parent
+                                  i_level   = lv_level
+                                  i_kind    = 'B'
+                                  i_text    = line_text( is_src = ls_src i_line = ls_line-line )
+                                  i_include = is_unit-include
+                                  i_line    = ls_line-line
+                                  i_utype   = is_unit-utype
+                                  i_uname   = is_unit-uname
+                                  i_owner   = is_unit-owner ).
+        IF ls_line-kind = 'O'.
+          APPEND VALUE lty_open( depth = ls_line-depth + 1 node = lv_node ) TO lt_open.
+        ELSE.
+          APPEND VALUE lty_open( depth = ls_line-depth + 1 node = lv_node ) TO lt_open.
+        ENDIF.
+        IF lv_is_call = abap_true.
+          expand_call( is_call  = ls_at_line
+                       i_parent = lv_node
+                       i_level  = lv_level + 1
+                       i_left   = i_left
+                       it_path  = it_path ).
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_is_call = abap_true.
+        expand_call( is_call  = ls_at_line
+                     i_parent = lv_parent
+                     i_level  = lv_level
+                     i_left   = i_left
+                     it_path  = it_path ).
+        CONTINUE.
+      ENDIF.
+
+      CHECK mv_mode = c_mode_statements.
+      add_node( i_parent  = lv_parent
+                i_level   = lv_level
+                i_kind    = 'S'
+                i_text    = line_text( is_src = ls_src i_line = ls_line-line )
+                i_include = is_unit-include
+                i_line    = ls_line-line
+                i_utype   = is_unit-utype
+                i_uname   = is_unit-uname
+                i_owner   = is_unit-owner ).
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD expand_call.
+
+    DATA(lv_label) = ``.
+    CASE is_call-utype.
+      WHEN 'METHOD'.
+        IF is_call-owner IS NOT INITIAL.
+          lv_label = |{ is_call-owner }=>{ is_call-uname }|.
+        ELSE.
+          lv_label = |{ is_call-uname }|.
+        ENDIF.
+      WHEN 'FORM'.
+        lv_label = |FORM { is_call-uname }|.
+      WHEN 'FUNCTION'.
+        lv_label = |FUNCTION { is_call-uname }|.
+      WHEN OTHERS.
+        lv_label = is_call-uname.
+    ENDCASE.
+
+    DATA(lv_parent) = i_parent.
+    DATA(lv_level) = i_level.
+
+    IF mv_mode = c_mode_classes.
+      "one node per class, and only when the class changes
+      READ TABLE mt_nodes INTO DATA(ls_parent) WITH KEY id = i_parent.
+      IF sy-subrc = 0 AND ls_parent-owner <> is_call-owner
+        AND is_call-owner IS NOT INITIAL.
+        "reuse the class node if this parent already has one
+        READ TABLE mt_nodes INTO DATA(ls_known)
+          WITH KEY parent = i_parent kind = 'C' owner = is_call-owner.
+        IF sy-subrc = 0.
+          lv_parent = ls_known-id.
+        ELSE.
+          lv_parent = add_node( i_parent  = i_parent
+                                i_level   = i_level
+                                i_kind    = 'C'
+                                i_text    = is_call-owner
+                                i_include = is_call-target-include
+                                i_line    = is_call-target-line
+                                i_utype   = is_call-utype
+                                i_uname   = is_call-uname
+                                i_owner   = is_call-owner ).
+        ENDIF.
+        lv_level = i_level + 1.
+      ENDIF.
+    ENDIF.
+
+    DATA lv_target TYPE program.
+    lv_target = is_call-target-include.
+
+    DATA(lv_node) = add_node( i_parent  = lv_parent
+                              i_level   = lv_level
+                              i_kind    = 'U'
+                              i_text    = lv_label
+                              i_include = lv_target
+                              i_line    = is_call-target-line
+                              i_utype   = is_call-utype
+                              i_uname   = is_call-uname
+                              i_owner   = is_call-owner ).
+
+    "unresolved callee: a leaf, labelled with what the source says
+    IF is_call-target-include IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    IF i_left <= 1.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_key) = unit_key( is_call-target ).
+    READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+    IF sy-subrc = 0.
+      "recursion - stop here rather than loop
+      RETURN.
+    ENDIF.
+
+    DATA(lt_path) = it_path.
+    APPEND lv_key TO lt_path.
+
+    expand( is_unit  = is_call-target
+            i_parent = lv_node
+            i_level  = lv_level + 1
+            i_left   = i_left - 1
+            it_path  = lt_path ).
+
+  ENDMETHOD.
+
+  METHOD has_history.
+    rv_yes = xsdbool( mo_debugger->mt_steps IS NOT INITIAL ).
+  ENDMETHOD.
+  METHOD frame_label.
+
+    DATA lt_part TYPE string_table.
+
+    CLEAR: ev_label, ev_owner, ev_key.
+
+    CASE is_step-eventtype.
+      WHEN 'METHOD'.
+        SPLIT is_step-program AT '=' INTO TABLE lt_part.
+        IF lines( lt_part ) >= 1 AND lt_part[ 1 ] IS NOT INITIAL.
+          ev_owner = lt_part[ 1 ].
+        ELSE.
+          ev_owner = is_step-program.
+        ENDIF.
+        ev_label = |{ ev_owner }=>{ is_step-eventname }|.
+      WHEN 'FUNCTION'.
+        ev_owner = is_step-program.
+        ev_label = |FUNCTION { is_step-eventname }|.
+      WHEN OTHERS.
+        ev_owner = is_step-program.
+        ev_label = |{ is_step-program }:{ is_step-eventname }|.
+    ENDCASE.
+
+    ev_key = |{ is_step-program }/{ is_step-eventtype }/{ is_step-eventname }|.
+
+  ENDMETHOD.
+  METHOD build_history.
+
+    TYPES: BEGIN OF lty_frame,
+             level TYPE i,
+             key   TYPE string,
+             owner TYPE string,
+             node  TYPE i,
+           END OF lty_frame.
+
+    DATA: lt_frame TYPE STANDARD TABLE OF lty_frame WITH EMPTY KEY,
+          ls_frame TYPE lty_frame.
+
+    DATA(lv_root) = add_node( i_parent  = 0
+                              i_level   = 0
+                              i_kind    = 'P'
+                              i_text    = CONV string( mv_root )
+                              i_include = mv_root
+                              i_line    = 1
+                              i_utype   = 'PROGRAM'
+                              i_uname   = CONV string( mv_root )
+                              i_owner   = CONV string( mv_root ) ).
+
+    DATA(lv_last_line) = 0.
+    DATA(lv_last_include) = ``.
+
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
+
+      "standard code is stepped straight out of - it would only add frames
+      "that are gone again on the next step
+      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_false.
+        CONTINUE.
+      ENDIF.
+
+      frame_label( EXPORTING is_step  = ls_step
+                   IMPORTING ev_label = DATA(lv_label)
+                             ev_owner = DATA(lv_owner)
+                             ev_key   = DATA(lv_key) ).
+
+      DATA(lv_level) = ls_step-stacklevel.
+      DELETE lt_frame WHERE level > lv_level.
+
+      READ TABLE lt_frame INTO DATA(ls_top) INDEX lines( lt_frame ).
+      DATA(lv_same) = abap_false.
+      IF sy-subrc = 0 AND ls_top-level = lv_level AND ls_top-key = lv_key.
+        lv_same = abap_true.
+      ELSEIF sy-subrc = 0 AND ls_top-level = lv_level.
+        "another routine now occupies this level - the old one has returned
+        DELETE lt_frame INDEX lines( lt_frame ).
+      ENDIF.
+
+      IF lv_same = abap_false.
+        READ TABLE lt_frame INTO DATA(ls_caller) INDEX lines( lt_frame ).
+        DATA(lv_parent) = COND i( WHEN sy-subrc = 0 THEN ls_caller-node ELSE lv_root ).
+        DATA(lv_depth) = lines( lt_frame ) + 1.
+
+        IF mv_mode = c_mode_classes AND lv_owner IS NOT INITIAL.
+          DATA(lv_parent_owner) = COND string( WHEN sy-subrc = 0 THEN ls_caller-owner
+                                               ELSE CONV string( mv_root ) ).
+          IF lv_parent_owner <> lv_owner.
+            READ TABLE mt_nodes INTO DATA(ls_known)
+              WITH KEY parent = lv_parent kind = 'C' owner = lv_owner.
+            IF sy-subrc = 0.
+              lv_parent = ls_known-id.
+            ELSE.
+              lv_parent = add_node( i_parent  = lv_parent
+                                    i_level   = lv_depth
+                                    i_kind    = 'C'
+                                    i_text    = lv_owner
+                                    i_include = ls_step-include
+                                    i_line    = ls_step-line
+                                    i_utype   = ls_step-eventtype
+                                    i_uname   = ls_step-eventname
+                                    i_owner   = lv_owner
+                                    i_step    = ls_step-step ).
+            ENDIF.
+            lv_depth = lv_depth + 1.
+          ENDIF.
+        ENDIF.
+
+        ls_frame-level = lv_level.
+        ls_frame-key   = lv_key.
+        ls_frame-owner = lv_owner.
+        ls_frame-node  = add_node( i_parent  = lv_parent
+                                   i_level   = lv_depth
+                                   i_kind    = 'U'
+                                   i_text    = lv_label
+                                   i_include = ls_step-include
+                                   i_line    = ls_step-line
+                                   i_utype   = ls_step-eventtype
+                                   i_uname   = ls_step-eventname
+                                   i_owner   = lv_owner
+                                   i_step    = ls_step-step ).
+        APPEND ls_frame TO lt_frame.
+        CLEAR: lv_last_line, lv_last_include.
+      ENDIF.
+
+      CHECK mv_mode = c_mode_logic OR mv_mode = c_mode_statements.
+
+      "the executed line itself, once per visit
+      IF lv_last_include = ls_step-include AND lv_last_line = ls_step-line.
+        CONTINUE.
+      ENDIF.
+      lv_last_include = ls_step-include.
+      lv_last_line = ls_step-line.
+
+      READ TABLE lt_frame INTO ls_top INDEX lines( lt_frame ).
+      CHECK sy-subrc = 0.
+
+      DATA(ls_src) = source( ls_step-include ).
+      CHECK ls_src-source IS BOUND.
+
+      DATA(lv_text) = line_text( is_src = ls_src i_line = ls_step-line ).
+      CHECK lv_text IS NOT INITIAL.
+
+      IF mv_mode = c_mode_logic.
+        "only the shape of the run: the branches it went through
+        DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
+                                                         it_kw     = ls_src-t_keytokens
+                                                         io_scan   = ls_src-scan ).
+        READ TABLE lt_outline INTO DATA(ls_out) WITH KEY line = ls_step-line.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+        IF ls_out-kind <> 'O' AND ls_out-kind <> 'B' AND ls_out-kind <> 'S'.
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+
+      READ TABLE mt_nodes INTO DATA(ls_owner_node) WITH KEY id = ls_top-node.
+      CHECK sy-subrc = 0.
+
+      add_node( i_parent  = ls_top-node
+                i_level   = ls_owner_node-level + 1
+                i_kind    = COND char1( WHEN mv_mode = c_mode_logic THEN 'B' ELSE 'S' )
+                i_text    = lv_text
+                i_include = ls_step-include
+                i_line    = ls_step-line
+                i_utype   = ls_step-eventtype
+                i_uname   = ls_step-eventname
+                i_owner   = ls_top-owner
+                i_step    = ls_step-step ).
+
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD variables.
+
+    DATA(lt_nodes) = build( i_mode = c_mode_methods i_depth = i_depth ).
+    DATA lt_done TYPE string_table.
+
+    LOOP AT lt_nodes INTO DATA(ls_node) WHERE include IS NOT INITIAL.
+      READ TABLE lt_done TRANSPORTING NO FIELDS
+        WITH KEY table_line = ls_node-include.
+      IF sy-subrc = 0.
+        CONTINUE.
+      ENDIF.
+      APPEND CONV string( ls_node-include ) TO lt_done.
+
+      DATA(ls_src) = source( ls_node-include ).
+      LOOP AT ls_src-t_calculated INTO DATA(ls_calc).
+        DATA(lv_name) = to_upper( ls_calc-name ).
+        CHECK lv_name IS NOT INITIAL.
+        CHECK lv_name CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-<>'.
+        READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+        IF sy-subrc <> 0.
+          APPEND lv_name TO rt_name.
+        ENDIF.
+      ENDLOOP.
+    ENDLOOP.
+
+    SORT rt_name.
 
   ENDMETHOD.
 ENDCLASS.
@@ -7254,6 +16570,27 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ASSIGN i_quick-quickdata->* TO <symobjref>.
     IF <symobjref>-instancename <> '{O:initial}'.
 
+      "Object graphs may contain cycles (for example, a GUI control points
+      "back to its parent). Keep the reference, but do not expand it twice
+      "on the current recursion path.
+      READ TABLE mt_active_objects WITH KEY table_line = <symobjref>-instancename
+        TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+        RETURN.
+      ENDIF.
+      IF lines( mt_active_objects ) >= 16.
+        RETURN.
+      ENDIF.
+      "The same instance can be reached through several local variables.
+      "Read its attributes once per debugger step, while retaining each link.
+      READ TABLE mt_expanded_objects WITH TABLE KEY table_line = <symobjref>-instancename
+        TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0.
+        RETURN.
+      ENDIF.
+      INSERT <symobjref>-instancename INTO TABLE mt_expanded_objects.
+      APPEND <symobjref>-instancename TO mt_active_objects.
+
       obj-name = i_name.
       obj-obj = <symobjref>-instancename.
       COLLECT obj INTO mt_obj.
@@ -7262,11 +16599,24 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           o_descr = cl_tpda_script_data_descr=>factory( <symobjref>-instancename ).
           o_object ?= o_descr.
 
+          DATA(name) = o_object->classname( ).
+          IF mo_window->m_include_std_objects IS INITIAL.
+            DATA(lv_class_program) = CONV string( name ).
+            IF lv_class_program+0(1) = '\'.
+              lv_class_program = ms_stack-program.
+            ELSEIF lv_class_program+0(1) = '/'.
+              lv_class_program = lv_class_program && '='.
+            ENDIF.
+            IF is_z_or_custom_code( lv_class_program ) = abap_false.
+              DELETE mt_active_objects WHERE table_line = <symobjref>-instancename.
+              RETURN.
+            ENDIF.
+          ENDIF.
+
           attributes = o_object->attributes( ).
           DELETE attributes WHERE instantiation = 1.
           SORT attributes BY acckind name.
 
-          DATA(name) = o_object->classname( ).
           DATA(obj_ind) =  get_obj_index( <symobjref>-instancename ).
 
           READ TABLE mt_classes_types WITH KEY full = obj_ind TRANSPORTING NO FIELDS.
@@ -7304,6 +16654,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDLOOP.
         CATCH cx_tpda_varname.
       ENDTRY.
+      DELETE mt_active_objects WHERE table_line = <symobjref>-instancename.
     ENDIF.
 
   ENDMETHOD.
@@ -7498,11 +16849,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                 CLEAR <hist>-done.
               ENDIF.
             ENDIF.
-          ELSE.
-            IF m_debug IS NOT INITIAL. BREAK-POINT. ENDIF.
-            mo_tree_local->clear( ).
-            mo_tree_exp->clear( ).
-            mo_tree_imp->clear( ).
           ENDIF.
         ENDLOOP.
       ENDLOOP.
@@ -7525,12 +16871,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         mo_tree_exp->clear( ).
         mo_tree_imp->clear( ).
       ENDIF.
-      IF vars_history IS NOT INITIAL.
-        show_variables( CHANGING it_var = vars_history ).
-
-        set_selected_vars( ).
-        CLEAR m_refresh.
-      ENDIF.
+      show_variables( CHANGING it_var = vars_history ).
+      set_selected_vars( ).
+      CLEAR m_refresh.
 
     ENDIF.
 
@@ -7539,6 +16882,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   METHOD run_script.
 
     DATA: type TYPE string.
+    CLEAR mt_expanded_objects.
     ADD 1 TO m_counter.
     TRY.
         cl_tpda_script_abapdescr=>get_abap_src_info( IMPORTING p_prg_info = mo_window->m_prg ).
@@ -7549,6 +16893,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         READ TABLE mo_window->mt_stack INDEX 1 ASSIGNING FIELD-SYMBOL(<stack>).
         <stack>-step = m_step.
         ms_stack = <stack>.
+        note_activation( ).
 
         CALL METHOD cl_tpda_script_bp_services=>get_all_bps RECEIVING p_bps_it = mo_window->mt_breaks.
 
@@ -7572,7 +16917,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
                   APPEND INITIAL LINE TO mt_steps ASSIGNING FIELD-SYMBOL(<step>).
                   MOVE-CORRESPONDING ms_stack TO <step>.
+                  <step>-activation = m_act_now.
                   <step>-line = key-line.
+                  <step>-time = sy-uzeit.
                   <step>-step = m_step.
                   ADD 1 TO m_step.
                 ENDIF.
@@ -7582,6 +16929,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
           APPEND INITIAL LINE TO mt_steps ASSIGNING <step>.
           MOVE-CORRESPONDING ms_stack TO <step>.
+          <step>-activation = m_act_now.
           <step>-time = sy-uzeit.
           <step>-step = m_step.
           CLEAR is_step.
@@ -7593,16 +16941,23 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
+        "Show the exact step before variable collection, which may itself
+        "take a long time for a large object or table.
+        IF mo_window->m_history IS NOT INITIAL AND is_step IS INITIAL.
+          mo_window->update_history_slider( ).
+          cl_gui_cfw=>flush( ).
+        ENDIF.
+
         IF mo_window->m_prg-program NE mo_tree_local->m_prg_info-program OR
           mo_window->m_prg-event-eventname NE mo_tree_local->m_prg_info-event-eventname OR
           mo_window->m_prg-event-eventtype NE mo_tree_local->m_prg_info-event-eventtype.
 
-          CLEAR: m_step_delta,
-                 mt_ret_exp,
+          CLEAR: mt_ret_exp,
                  mt_obj,
                  mt_ret_exp.
 
           mv_stack_changed = abap_true.
+          CLEAR mv_class_read. "another block - its class attributes again
 
           DATA: step TYPE i.
           step = m_step - 1.
@@ -7618,7 +16973,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
         ELSE.
           CLEAR mv_stack_changed.
-          m_step_delta = 1.
         ENDIF.
       CATCH cx_tpda_src_info.
     ENDTRY.
@@ -7670,8 +17024,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             OTHERS       = 2.
       ENDIF.
 
-      IF mv_stack_changed = abap_true.
-        IF mo_tree_local->m_locals IS NOT INITIAL.
+      "The variable lists of a block used to be determined on a stack change
+      "only. Switching Locals/Globals on later, or just stepping without them
+      "ever having been collected, then left the tree empty for good - there
+      "is no second stack change in the same block. So they are also
+      "determined whenever they are still missing; mt_locals_set /
+      "mt_globals_set make the repeated entry cheap.
+      IF mv_stack_changed = abap_true OR mt_locals IS INITIAL OR mt_globals IS INITIAL.
+        IF mo_tree_local->m_locals IS NOT INITIAL
+       AND ( mv_stack_changed = abap_true OR mt_locals IS INITIAL ).
           READ TABLE mo_window->mt_locals_set WITH KEY program = ms_stack-program
                                                        eventname = ms_stack-eventname
                                                        eventtype = ms_stack-eventtype
@@ -7759,7 +17120,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
-        IF ( mo_tree_local->m_globals IS NOT INITIAL OR  mo_tree_local->m_ldb IS NOT INITIAL ) AND ms_stack_prev-program <> ms_stack-program.
+        IF ( mo_tree_local->m_globals IS NOT INITIAL OR  mo_tree_local->m_ldb IS NOT INITIAL )
+       AND ( ms_stack_prev-program <> ms_stack-program OR mt_globals IS INITIAL ).
 
           READ TABLE mo_window->mt_globals_set WITH KEY program = ms_stack-program INTO DATA(global_set).
 
@@ -7784,14 +17146,23 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
-        IF mo_tree_local->m_class_data IS NOT INITIAL.
+        "re-reading the class attributes is expensive, so it happens on a
+        "stack change and once after CLASS-DATA was switched on - the toggle
+        "clears mv_class_read
+        IF mo_tree_local->m_class_data IS NOT INITIAL
+       AND ( mv_stack_changed = abap_true OR mv_class_read IS INITIAL ).
           read_class_globals( ).
+          mv_class_read = abap_true.
         ENDIF.
 
       ENDIF.
 
       DATA: lr_names TYPE RANGE OF string,
-            temp     TYPE char30.
+            "a string, not CHAR30: the range it feeds holds strings, and a
+            "name longer than thirty characters used to be truncated here,
+            "so the range carried a stump that matched nothing and the
+            "variable was dropped from the snapshot
+            temp     TYPE string.
 
       DATA(globals) = mt_globals.
       DATA(locals) = mt_locals.
@@ -7799,8 +17170,20 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF optimize = abap_true AND m_update IS INITIAL.
 
         LOOP AT source-t_calculated INTO DATA(param) WHERE line = ms_stack_prev-line.
-          temp = param-name.
+          temp = condense( CONV string( param-name ) ).
           lr_names = VALUE #( BASE lr_names ( sign = 'I' option = 'EQ' low = temp ) ).
+
+          "the parser names the component it saw written, CS_CONTEXT-AMOUNT,
+          "while LOCALS and GLOBALS hold the structure, CS_CONTEXT. Matching
+          "the two as they stand threw the structure out of the snapshot, so
+          "a stop whose statement wrote a component recorded nothing of it at
+          "all and its history had a hole where the write belongs. The head of
+          "the name is kept as well, and the component rows are built from the
+          "structure as everywhere else.
+          IF temp CS '-'.
+            SPLIT temp AT '-' INTO DATA(lv_head) DATA(lv_rest).
+            lr_names = VALUE #( BASE lr_names ( sign = 'I' option = 'EQ' low = lv_head ) ).
+          ENDIF.
         ENDLOOP.
 
         DELETE lr_names WHERE low = 'CORRESPONDING'. "to refactor
@@ -7874,10 +17257,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
-    LOOP AT mt_state ASSIGNING FIELD-SYMBOL(<state>).
-      CLEAR <state>-done.
-    ENDLOOP.
-
     "check dependents variables.
     IF mt_selected_var IS NOT INITIAL.
       READ TABLE source-t_keytokens WITH KEY line = ms_stack_prev-line INTO DATA(keyword).
@@ -7904,29 +17283,29 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           o_tree  TYPE REF TO  zcl_smd_rtti_tree,
           var     TYPE zcl_smd_appl=>var_table,
           is_skip TYPE xfeld.
+    IF mv_recurse = 0.
+      "A history jump can remove variables that were visible at the previous stop.
+      DATA lt_visible TYPE HASHED TABLE OF zcl_smd_appl=>var_table
+                      WITH UNIQUE KEY leaf name.
+      LOOP AT it_var ASSIGNING FIELD-SYMBOL(<reset>).
+        CLEAR <reset>-done.
+        INSERT <reset> INTO TABLE lt_visible.
+      ENDLOOP.
+
+      DATA lt_trees TYPE STANDARD TABLE OF REF TO zcl_smd_rtti_tree WITH EMPTY KEY.
+      lt_trees = VALUE #( ( mo_tree_local ) ( mo_tree_exp ) ( mo_tree_imp ) ).
+      LOOP AT lt_trees INTO DATA(lo_tree).
+        DATA(lt_nodes) = lo_tree->mt_vars.
+        LOOP AT lt_nodes INTO DATA(ls_node).
+          READ TABLE lt_visible WITH TABLE KEY leaf = ls_node-leaf name = ls_node-name
+            TRANSPORTING NO FIELDS.
+          IF sy-subrc <> 0.
+            lo_tree->delete_node( ls_node-key ).
+          ENDIF.
+        ENDLOOP.
+      ENDLOOP.
+    ENDIF.
     ADD 1 TO mv_recurse.
-
-    " Always rebuild the variable trees from scratch instead of diffing
-    " against previously added nodes. The old incremental path looked up
-    " an existing node by name and re-inserted the changed value as its
-    " NEXT_SIBLING using the OLD node's key as related_node. If that key
-    " had already gone stale (tree rebuilt again before the ALV control
-    " fully settled - routine during fast automated AI-agent stepping),
-    " CL_ALV_TREE_BASE=>TREE_ADD_NODE raises a classic (non-class-based)
-    " exception via RAISE that TRY/CATCH cannot intercept, dumping the
-    " whole debug session. A full clear+rebuild never references an old
-    " node key, so that race is structurally impossible.
-    mo_tree_local->clear( ).
-    mo_tree_exp->clear( ).
-    mo_tree_imp->clear( ).
-    CLEAR mo_tree_local->m_clear.
-
-    " Since the trees are now empty, every variable must be retraversed -
-    " reset the incremental "already added" marker on all of them so the
-    " loop below picks everything up again.
-    LOOP AT it_var ASSIGNING FIELD-SYMBOL(<reset>).
-      CLEAR <reset>-done.
-    ENDLOOP.
 
     mo_tree_imp->m_leaf =  'IMP'.
     mo_tree_exp->m_leaf =  'EXP'.
@@ -7978,6 +17357,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             mo_tree_local->m_leaf =  'SYST'.
             IF mo_tree_local->m_syst_key IS INITIAL.
               mo_tree_local->add_node( i_name = 'System variables' i_icon = CONV #( icon_life_events ) ).
+             ELSE.
+               mo_tree_local->main_node_key = mo_tree_local->m_syst_key.
             ENDIF.
           ELSE.
             CONTINUE.
@@ -7987,6 +17368,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             mo_tree_local->m_leaf =  'CLASS'.
             IF mo_tree_local->m_class_key IS INITIAL.
               mo_tree_local->add_node( i_name = 'Class-data global variables' i_icon = CONV #( icon_life_events ) ).
+             ELSE.
+               mo_tree_local->main_node_key = mo_tree_local->m_class_key.
             ENDIF.
           ELSE.
             CONTINUE.
@@ -8066,25 +17449,21 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       set_selected_vars( ).
     ENDIF.
+    SUBTRACT 1 FROM mv_recurse.
   ENDMETHOD.
 
   METHOD set_selected_vars.
 
-    DATA(nodes) = mo_tree_local->m_tree->get_nodes( )->get_all_nodes( ).
-    LOOP AT nodes INTO DATA(node).
-      DATA(name) = node-node->get_text( ).
+    "the tree paints by variable name now - no walk over the control's nodes
+    LOOP AT mt_selected_var INTO DATA(sel).
+      mo_tree_local->paint_var( i_name  = sel-name
+                                i_style = cl_gui_column_tree=>style_emphasized_b ).
+    ENDLOOP.
 
-      "the variable that stopped the run wins over a plain selection
-      READ TABLE mt_stop_cause TRANSPORTING NO FIELDS WITH KEY table_line = name.
-      IF sy-subrc = 0.
-        node-node->set_row_style( if_salv_c_tree_style=>emphasized_negative ).
-        CONTINUE.
-      ENDIF.
-
-      READ TABLE mt_selected_var WITH KEY name = name TRANSPORTING NO FIELDS.
-      IF sy-subrc = 0.
-        node-node->set_row_style( if_salv_c_tree_style=>emphasized_b ).
-      ENDIF.
+    "the variable that stopped the run wins over a plain selection
+    LOOP AT mt_stop_cause INTO DATA(cause).
+      mo_tree_local->paint_var( i_name  = cause
+                                i_style = cl_gui_column_tree=>style_emphasized_negative ).
     ENDLOOP.
 
   ENDMETHOD.
@@ -8143,15 +17522,46 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD is_z_or_custom_code.
 
-    "Z/Y local development, customer/partner namespaces (/NAMESPACE/...) and
-    "their function pools (SAPLZ.../SAPLY...) all count as "own" code that
-    "the "Z & Standard" filter should not skip over - only genuine SAP
-    "standard (unnamespaced, non-Z/Y) programs are filtered out.
+    DATA lv_program TYPE progname.
+    DATA lv_object TYPE tadir-obj_name.
+    DATA lv_type TYPE tadir-object.
+    DATA lv_component TYPE tdevc-dlvunit.
+
     rv_custom = boolc(    i_program+0(1) = 'Z'
                         OR i_program+0(1) = 'Y'
-                        OR i_program+0(1) = '/'
                         OR i_program+0(5) = 'SAPLZ'
                         OR i_program+0(5) = 'SAPLY' ).
+
+    lv_program = i_program.
+    IF lv_program+0(1) <> '/' AND lv_program+0(5) <> 'SAPL/'.
+      RETURN.
+    ENDIF.
+
+    READ TABLE mt_origins WITH TABLE KEY program = lv_program INTO DATA(ls_origin).
+    IF sy-subrc = 0.
+      rv_custom = ls_origin-custom.
+      RETURN.
+    ENDIF.
+
+    "Function pools start with SAPL; class pools have '=' padding.
+    IF lv_program+0(5) = 'SAPL/'.
+      lv_object = lv_program+4.
+      lv_type = 'FUGR'.
+    ELSEIF lv_program CS '='.
+      SPLIT lv_program AT '=' INTO lv_object DATA(lv_suffix).
+      lv_type = 'CLAS'.
+    ELSE.
+      lv_object = lv_program.
+      lv_type = 'PROG'.
+    ENDIF.
+    SELECT SINGLE p~dlvunit FROM tadir AS o
+      INNER JOIN tdevc AS p ON p~devclass = o~devclass
+      INTO lv_component
+      WHERE o~pgmid = 'R3TR' AND o~object = lv_type AND o~obj_name = lv_object.
+    IF sy-subrc = 0 AND lv_component = 'HOME'.
+      rv_custom = abap_true.
+    ENDIF.
+    INSERT VALUE #( program = lv_program custom = rv_custom ) INTO TABLE mt_origins.
 
   ENDMETHOD.
 
@@ -8206,7 +17616,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       stop = abap_true.
       m_is_find = abap_true.
     ENDIF.
-    IF m_counter >= 50000."very deep history - to stop
+    IF m_counter >= 50000 AND ( mo_window->m_varhist IS NOT INITIAL OR mo_window->m_visualization IS NOT INITIAL ).
       CLEAR m_counter.
       stop = abap_true.
     ENDIF.
@@ -8221,13 +17631,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       cl_tpda_script_abapdescr=>get_abap_src_info( IMPORTING p_prg_info = mo_window->m_prg ).
       "reload the whole source into the editor (SET_TEXT) ONLY when the include
       "changed - doing it every step was the ST12 hot spot; within the same
-      "include just move the current line. No explicit cl_gui_cfw=>flush: the
-      "per-step frontend roundtrip it forced was 94% of the runtime.
+      "include just move the current line.
       IF mo_window->m_prg-include <> mv_vis_include.
         mo_window->set_program( mo_window->m_prg-include ).
         mv_vis_include = mo_window->m_prg-include.
       ENDIF.
       mo_window->set_program_line( mo_window->m_prg-line ).
+      cl_gui_cfw=>flush( ).
     ELSEIF m_counter MOD 10000 = 0 AND mv_live_running IS INITIAL.
       "periodic full refresh - but NOT during a live_run: there the graph is the
       "visualization and the main window (variables, trees, stack ALV) must stay
@@ -8283,7 +17693,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   METHOD make_step.
 
     DATA: stop    TYPE xfeld,
-          lv_ops  TYPE i.
+          lv_ops  TYPE i,
+          lv_checkpoint TYPE i VALUE 1000.
+
+    IF mo_window->m_varhist IS INITIAL.
+      lv_checkpoint = 10000.
+    ENDIF.
 
     CLEAR mt_stop_cause. "a new run - the previous stop reason is history
 
@@ -8292,12 +17707,18 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       m_f6_level = stack-stacklevel.
     ENDIF.
 
-    "suppress the bottom stack ALV refresh while stepping through the run;
-    "it is refreshed once at the final stop below (avoids per-step ALV redraw
-    "slowness, especially on F8 which single-steps to record history)
-    mv_suppress_stack = abap_true.
+    "allow the stack ALV to refresh when the call stack changes during the run;
+    "show_stack compares the current and displayed stack and skips same-stack steps.
+    CLEAR mv_suppress_stack.
+    DATA lv_displayed_stack TYPE i.
+    IF mo_window->mt_stack IS NOT INITIAL.
+      lv_displayed_stack = mo_window->mt_stack[ 1 ]-stacklevel.
+    ENDIF.
 
     WHILE stop IS INITIAL.
+
+      "Step methods set this flag only after debug_step succeeds.
+      CLEAR is_step.
 
       CASE mo_window->m_debug_button.
 
@@ -8329,19 +17750,33 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
 
       ENDCASE.
+      IF is_step IS INITIAL.
+        CLEAR mv_suppress_stack.
+        MESSAGE 'Debugger step did not advance; automatic stepping stopped' TYPE 'I' DISPLAY LIKE 'E'.
+        RETURN.
+      ENDIF.
       run_script( ).
       stop = hndl_script_buttons( mv_stack_changed ).
       READ TABLE mo_window->mt_stack INDEX 1 INTO stack.
+      IF mo_window->m_visualization IS NOT INITIAL AND stack-stacklevel <> lv_displayed_stack.
+        mo_window->show_stack( ).
+        lv_displayed_stack = stack-stacklevel.
+      ENDIF.
 
       "long uninterrupted runs (F6/F8) can spin through huge numbers of
-      "statements; every 1000 operations pause and ask whether to keep going
+      "statements; pause less often when variable history is disabled
       ADD 1 TO lv_ops.
-      IF stop IS INITIAL AND lv_ops MOD 1000 = 0.
+      IF mo_window->m_varhist IS INITIAL AND mo_window->m_visualization IS INITIAL.
+        IF lv_ops >= 100000.
+          stop = abap_true.
+          CLEAR m_counter.
+        ENDIF.
+      ELSEIF stop IS INITIAL AND lv_ops MOD lv_checkpoint = 0.
         stop = checkpoint_1000( lv_ops ).
       ENDIF.
 
     ENDWHILE.
-    CLEAR mv_suppress_stack. "final stop: allow the stack ALV to refresh once
+    CLEAR mv_suppress_stack. "final stop: allow the stack ALV to refresh
     show_step( ).
     me->break( ).
 
@@ -8384,27 +17819,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD maybe_show_live_graph.
-    " F6 (step over) / F8 (continue) can run through thousands of statements in
-    " one click, so the source view alone hides what actually executed. When such
-    " a run covered many steps and the call stack changed, surface (or refresh)
-    " the live calls-flow graph so the user can see the dynamics as a graph.
-    CHECK zcl_smd_appl=>is_mermaid_active = abap_true.
-
-    "window already open (opened via the Live Debug button): keep it live on
-    "every stop, regardless of how far this step went
-    IF mo_live_graph IS NOT INITIAL.
-      mo_live_graph->refresh( ).
-      RETURN.
-    ENDIF.
-
-    "not open: auto-surface it after a long F6/F8 run that changed the frame
-    CHECK mo_window->m_debug_button = 'F6' OR mo_window->m_debug_button = 'F8'.
-    CHECK mo_window->m_direction IS INITIAL. "forward execution only, not history replay
-    CHECK m_step - m_action_start_step > 10.
-    CHECK ms_stack-stacklevel <> m_action_start_stack.
-
-    "constructor renders the first graph; on box close the handler nulls the ref
-    mo_live_graph = NEW zcl_smd_mermaid( io_debugger = me i_type = 'LIVE' ).
+    "Live Debug is a replay window opened explicitly by its toolbar button.
+    "A normal debugger stop must not open or reset the playback diagram.
   ENDMETHOD.
 
   METHOD live_run.
@@ -8632,10 +18048,18 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF sy-subrc <> 0.
       APPEND INITIAL LINE TO mt_state ASSIGNING <state>.
       <state>-stack = ms_stack-stacklevel.
-      <state>-step  = m_step - m_step_delta.
-      <state>-program   = mo_window->m_prg-program.
-      <state>-eventtype = mo_window->m_prg-eventtype.
-      <state>-eventname = mo_window->m_prg-eventname.
+      <state>-step  = m_step.
+      "the frame the variable belongs to, from the stack - the same source the
+      "READ TABLE above looks it up by, and the same one MT_STEPS is filled
+      "from. Taken from M_PRG, the window's current program, it did not match
+      "either: inside a method the row was never found again, so a new one was
+      "appended at every step, and MT_STEPS and MT_VARS_HIST disagreed about
+      "the routine a recorded value came from.
+      <state>-program   = ms_stack-program.
+      <state>-eventtype = ms_stack-eventtype.
+      <state>-eventname = ms_stack-eventname.
+      "the run of that routine - see NOTE_ACTIVATION
+      <state>-activation = m_act_now.
       <state>-name = full_name.
 
       IF i_name IS NOT INITIAL.
@@ -8677,11 +18101,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
-    IF m_hist_step > 1.
-      <state>-step = m_hist_step - 1."m_step - m_step_delta.
-    ELSE.
-      <state>-step = m_hist_step.
-    ENDIF.
+    "the stop the value was read at, not the one before it. The record and
+    "MT_STEPS must agree on what a step number means: the frame is taken from
+    "MS_STACK of this stop, so the step must be this stop too. "The statement
+    "before made it" is the reader's rule (CHANGE_OF), and applying it here as
+    "well shifted every value by one into the previous stop - on a frame
+    "boundary into another routine altogether.
+    <state>-step = m_hist_step.
     <state>-instance = i_instance.
 
     IF ir_up IS SUPPLIED.
@@ -8700,6 +18126,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
            WITH KEY stack = <state>-stack
                     name = i_fullname
                     program = <state>-program
+                    activation = <state>-activation
                     eventtype = <state>-eventtype
                     eventname = <state>-eventname
                     INTO DATA(hist).
@@ -8747,11 +18174,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         "the view table only needs the latest full value per variable (it is used
         "for change detection above) - drop superseded entries to save memory
         IF <state>-leaf NE 'GLOBAL' AND <state>-leaf NE 'CLASS'.
-          DELETE mt_vars_hist_view WHERE name      = <state>-name
-                                     AND stack     = <state>-stack
-                                     AND program   = <state>-program
-                                     AND eventtype = <state>-eventtype
-                                     AND eventname = <state>-eventname.
+          DELETE mt_vars_hist_view WHERE name       = <state>-name
+                                     AND stack      = <state>-stack
+                                     AND program    = <state>-program
+                                     AND activation = <state>-activation
+                                     AND eventtype  = <state>-eventtype
+                                     AND eventname  = <state>-eventname.
         ELSE.
           DELETE mt_vars_hist_view WHERE name    = <state>-name
                                      AND program = <state>-program.
@@ -8827,10 +18255,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF is_a-leaf = 'GLOBAL' OR is_a-leaf = 'CLASS'.
       RETURN.
     ENDIF.
-    IF is_a-stack     <> is_b-stack
-    OR is_a-eventtype <> is_b-eventtype
-    OR is_a-eventname <> is_b-eventname.
-      CLEAR r_same.
+    IF is_a-stack      <> is_b-stack
+    OR is_a-activation <> is_b-activation
+    OR is_a-eventtype  <> is_b-eventtype
+    OR is_a-eventname  <> is_b-eventname.
+      CLEAR r_same. "another run of the routine = another local
     ENDIF.
 
   ENDMETHOD.
@@ -9073,14 +18502,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         r_match = abap_true. "the caller only asks for changed values
 
       WHEN `BT` OR `NB`.
-        DATA(lv_in) = boolc( hist_leaf_matches( is_leaf    = is_leaf
-                                                i_operator = `GE`
-                                                i_value    = is_crit-value ) = abap_true
-                         AND hist_leaf_matches( is_leaf    = is_leaf
-                                                i_operator = `LE`
-                                                i_value    = is_crit-high ) = abap_true ).
+        "xsdbool, not boolc: boolc returns a STRING, and a blank string is
+        "not INITIAL - the NB branch below would never have matched
+        DATA(lv_in) = xsdbool( hist_leaf_matches( is_leaf    = is_leaf
+                                                  i_operator = `GE`
+                                                  i_value    = is_crit-value ) = abap_true
+                           AND hist_leaf_matches( is_leaf    = is_leaf
+                                                  i_operator = `LE`
+                                                  i_value    = is_crit-high ) = abap_true ).
         r_match = COND #( WHEN is_crit-op = `BT` THEN lv_in
-                          ELSE boolc( lv_in IS INITIAL ) ).
+                          ELSE xsdbool( lv_in IS INITIAL ) ).
 
       WHEN OTHERS.
         r_match = hist_leaf_matches( is_leaf    = is_leaf
@@ -9144,6 +18575,21 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       APPEND ls_crit TO lt_var_crit.
     ENDLOOP.
     IF lt_var_crit IS INITIAL.
+      RETURN. "not watched - this is all a step pays for an unrelated variable
+    ENDIF.
+
+    "A plain "stop on every change" needs no look inside the value at all:
+    "save_hist only calls us when the value has already changed. Flattening
+    "the variable into leaves is only needed to evaluate a real condition -
+    "doing it unconditionally made every step pay for the search.
+    LOOP AT lt_var_crit TRANSPORTING NO FIELDS
+         WHERE op <> `CHG` OR field IS NOT INITIAL.
+      EXIT.
+    ENDLOOP.
+    IF sy-subrc <> 0.
+      r_match = abap_true.
+      record_live_hit( is_state = is_state
+                       i_value  = short_value( is_state-ref ) ).
       RETURN.
     ENDIF.
 
@@ -9176,27 +18622,55 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         "line needs no further check
         IF leaf_matches_crit( is_leaf = ls_leaf it_crit = lt_appl ) = abap_true.
           r_match = abap_true.
-
-          "remember what stopped the run: the strip adds it to the hit list,
-          "the tree paints the variable
-          READ TABLE mt_steps INTO DATA(ls_step) WITH KEY step = is_state-step.
-          APPEND VALUE #( step     = is_state-step
-                          line     = ls_step-line
-                          program  = COND #( WHEN ls_step-program IS NOT INITIAL THEN ls_step-program
-                                             ELSE CONV tpda_program( is_state-program ) )
-                          include  = ls_step-include
-                          event    = condense( |{ is_state-eventtype } { is_state-eventname }| )
-                          variable = condense( CONV string( is_state-name ) )
-                          field    = ls_leaf-path
-                          value    = ls_leaf-value ) TO mt_live_hits.
-
-          APPEND condense( CONV string( is_state-name ) ) TO mt_stop_cause.
-          IF is_state-short IS NOT INITIAL.
-            APPEND condense( is_state-short ) TO mt_stop_cause. "tree shows the short name
-          ENDIF.
+          record_live_hit( is_state = is_state
+                           i_field  = ls_leaf-path
+                           i_value  = ls_leaf-value ).
           RETURN.
         ENDIF.
     ENDLOOP.
+
+  ENDMETHOD.
+  METHOD record_live_hit.
+
+    "the strip adds this to the hit list, the tree paints the variable
+    READ TABLE mt_steps INTO DATA(ls_step) WITH KEY step = is_state-step.
+
+    APPEND VALUE #( step     = is_state-step
+                    line     = ls_step-line
+                    program  = COND #( WHEN ls_step-program IS NOT INITIAL THEN ls_step-program
+                                       ELSE CONV tpda_program( is_state-program ) )
+                    include  = ls_step-include
+                    event    = condense( |{ is_state-eventtype } { is_state-eventname }| )
+                    variable = condense( CONV string( is_state-name ) )
+                    field    = i_field
+                    value    = i_value ) TO mt_live_hits.
+
+    APPEND condense( CONV string( is_state-name ) ) TO mt_stop_cause.
+    IF is_state-short IS NOT INITIAL.
+      APPEND condense( is_state-short ) TO mt_stop_cause. "tree shows the short name
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD short_value.
+
+    IF ir_data IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        CASE cl_abap_typedescr=>describe_by_data_ref( ir_data )->kind.
+          WHEN cl_abap_typedescr=>kind_table.
+            r_value = 'Table'.
+          WHEN cl_abap_typedescr=>kind_struct.
+            r_value = 'Structure'.
+          WHEN OTHERS.
+            ASSIGN ir_data->* TO FIELD-SYMBOL(<any>).
+            IF sy-subrc = 0.
+              r_value = |{ <any> }|.
+            ENDIF.
+        ENDCASE.
+      CATCH cx_root.
+    ENDTRY.
 
   ENDMETHOD.
   METHOD goto_hist_step.
@@ -9224,6 +18698,22 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     mo_tree_imp->display( ).
     mo_tree_local->display( ).
     mo_tree_exp->display( ).
+
+    "Reconstruct the recorded call stack for history navigation. The live
+    "debugger stack still describes the actual stopped execution point.
+    DATA lt_frames LIKE mo_window->mt_stack.
+    LOOP AT mt_steps INTO DATA(ls_frame_step) WHERE step <= i_step.
+      DELETE lt_frames WHERE stacklevel >= ls_frame_step-stacklevel.
+      APPEND INITIAL LINE TO lt_frames ASSIGNING FIELD-SYMBOL(<frame>).
+      MOVE-CORRESPONDING ls_frame_step TO <frame>.
+    ENDLOOP.
+    CLEAR mo_window->mt_stack.
+    DO lines( lt_frames ) TIMES.
+      DATA(lv_frame_index) = lines( lt_frames ) - sy-index + 1.
+      READ TABLE lt_frames INDEX lv_frame_index INTO DATA(ls_frame).
+      APPEND ls_frame TO mo_window->mt_stack.
+    ENDDO.
+    mo_window->show_stack( ).
     mo_window->raise_navigated( ). "open table popups follow the jump
 
     r_done = abap_true.
@@ -9301,7 +18791,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF ls_hist-leaf = 'GLOBAL' OR ls_hist-leaf = 'CLASS' OR ls_hist-name(3) = '{O:'.
         lv_varkey = |{ ls_hist-name }/{ ls_hist-program }|.
       ELSE.
-        lv_varkey = |{ ls_hist-name }/{ ls_hist-program }/{ ls_hist-stack }/{ ls_hist-eventtype }/{ ls_hist-eventname }|.
+        lv_varkey = |{ ls_hist-name }/{ ls_hist-program }/{ ls_hist-stack }/{ ls_hist-activation }/{ ls_hist-eventtype }/{ ls_hist-eventname }|.
       ENDIF.
 
       LOOP AT lt_leaves INTO DATA(ls_leaf).
@@ -9601,6 +19091,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         lr_new_struc = ir_up.
       ELSE.
         ASSIGN COMPONENT comp_descronent-name OF STRUCTURE <up> TO FIELD-SYMBOL(<new>).
+        IF sy-subrc <> 0.
+          CONTINUE. "component not reachable - skip it instead of dumping
+        ENDIF.
         GET REFERENCE OF <new> INTO lr_new_struc.
       ENDIF.
 
@@ -9660,6 +19153,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                   i_instance     = i_instance
                   i_suffix       = suffix ).
       ENDIF.
+      CLEAR quick.
     ENDLOOP.
 
   ENDMETHOD.
@@ -9674,6 +19168,47 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                          i_cl_leaf     = i_cl_leaf
                          i_instance     = i_instance ).
 
+  ENDMETHOD.
+
+  METHOD note_activation.
+    "A local belongs to one run of its routine. The stack level alone does not
+    "say which run: the same routine called twice in a row at the same level
+    "has the same program, eventtype, eventname and stacklevel, and the locals
+    "of the two calls would become one variable with one shared history.
+    "So every entry into a routine gets a number of its own, and the level it
+    "runs at remembers it.
+    "Going deeper is a call, and so is another routine appearing at the same
+    "level. Coming back is not: the caller's activation goes on, and the number
+    "kept for its level is the one it was entered with.
+    READ TABLE mt_activation ASSIGNING FIELD-SYMBOL(<act>)
+         WITH TABLE KEY level = ms_stack-stacklevel.
+    IF sy-subrc <> 0.
+      INSERT VALUE #( level = ms_stack-stacklevel ) INTO TABLE mt_activation
+             ASSIGNING <act>.
+    ENDIF.
+
+    DATA(lv_new) = abap_false.
+    IF <act>-act = 0.
+      lv_new = abap_true.
+    ELSEIF ms_stack-stacklevel > ms_stack_prev-stacklevel.
+      lv_new = abap_true.
+    ELSEIF ms_stack-stacklevel = ms_stack_prev-stacklevel
+       AND ( ms_stack-program   <> ms_stack_prev-program
+          OR ms_stack-eventtype <> ms_stack_prev-eventtype
+          OR ms_stack-eventname <> ms_stack_prev-eventname ).
+      lv_new = abap_true.
+    ENDIF.
+
+    IF lv_new = abap_true.
+      ADD 1 TO m_activation.
+      <act>-act = m_activation.
+    ENDIF.
+
+    m_act_now = <act>-act.
+
+    "levels below the current one belong to calls that have returned - their
+    "numbers must not be reused when a new call reaches the same depth
+    DELETE mt_activation WHERE level > ms_stack-stacklevel.
   ENDMETHOD.
 
 ENDCLASS.
@@ -9746,6 +19281,63 @@ CLASS ZCL_SMD_COMMON IMPLEMENTATION.
 ENDCLASS.
 
 CLASS zcl_smd_code_scheme IMPLEMENTATION.
+
+  METHOD outline.
+    rt_lines = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
+  ENDMETHOD.
+  METHOD max_depth.
+    DATA(lt_lines) = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
+    DATA lv_start TYPE i VALUE 1.
+    DATA(lv_end) = lines( lt_lines ).
+    DATA lv_base TYPE i.
+    LOOP AT lt_lines INTO DATA(ls_proc) WHERE kind = 'O'
+      AND ( word = 'METHOD' OR word = 'FORM' OR word = 'MODULE' ).
+      IF ls_proc-line <= i_line AND ls_proc-all + 1 >= i_line.
+        lv_start = ls_proc-line.
+        lv_end = ls_proc-all + 1.
+        lv_base = ls_proc-depth.
+        EXIT.
+      ENDIF.
+    ENDLOOP.
+    rv_depth = 1.
+    LOOP AT lt_lines INTO DATA(ls_line) WHERE line >= lv_start AND line <= lv_end AND kind = 'O'.
+      IF ls_line-depth - lv_base + 1 > rv_depth.
+        rv_depth = ls_line-depth - lv_base + 1.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD code_view.
+    DATA(lt_lines) = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
+    DATA lv_start TYPE i VALUE 1.
+    DATA(lv_end) = lines( lt_lines ).
+    DATA lv_base TYPE i.
+    LOOP AT lt_lines INTO DATA(ls_proc) WHERE kind = 'O'
+      AND ( word = 'METHOD' OR word = 'FORM' OR word = 'MODULE' ).
+      IF ls_proc-line <= i_line AND ls_proc-all + 1 >= i_line.
+        lv_start = ls_proc-line.
+        lv_end = ls_proc-all + 1.
+        lv_base = ls_proc-depth.
+        EXIT.
+      ENDIF.
+    ENDLOOP.
+    DATA lv_skip TYPE i.
+    LOOP AT lt_lines INTO DATA(ls_line) WHERE line >= lv_start AND line <= lv_end.
+      CHECK ls_line-line > lv_skip.
+      rv_code = rv_code && |{ ls_line-line }  { ls_line-text }| && cl_abap_char_utilities=>newline.
+      IF i_depth > 0 AND ls_line-kind = 'O' AND ls_line-all > ls_line-line
+        AND ls_line-depth - lv_base >= i_depth.
+        DATA(lv_count) = 0.
+        LOOP AT lt_lines INTO DATA(ls_inner) WHERE line > ls_line-line AND line <= ls_line-all.
+          IF ls_inner-word IS NOT INITIAL AND c_decls NS | { ls_inner-word } |.
+            lv_count = lv_count + 1.
+          ENDIF.
+        ENDLOOP.
+        rv_code = rv_code && |      ... ({ lv_count } operations hidden)| && cl_abap_char_utilities=>newline.
+        lv_skip = ls_line-all.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
   METHOD build.
 
     DATA lv_edges TYPE string.
@@ -9768,11 +19360,76 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
              word      TYPE string,
              header    TYPE string,
              seen      TYPE abap_bool,   " first branch already passed
+             has_else  TYPE abap_bool,
              tails     TYPE string_table,
            END OF ts_cond.
     DATA lt_cond TYPE STANDARD TABLE OF ts_cond WITH EMPTY KEY.
 
     DATA(lt_lines) = analyze( it_source = it_source it_kw = it_kw io_scan = io_scan ).
+
+    IF i_line > 0.
+      DATA lv_first TYPE i.
+      DATA lv_last TYPE i.
+      DATA lv_has_procedure TYPE abap_bool.
+      LOOP AT lt_lines INTO DATA(ls_method)
+        WHERE kind = 'O' AND ( word = 'METHOD' OR word = 'FORM' OR word = 'MODULE' ).
+        lv_has_procedure = abap_true.
+        IF ls_method-line <= i_line AND ls_method-all + 1 >= i_line.
+          lv_first = ls_method-line.
+          lv_last = ls_method-all + 1.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      IF lv_first = 0 AND lv_has_procedure = abap_true.
+        RETURN.
+      ENDIF.
+      IF lv_first > 0.
+        LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<outside>) WHERE line < lv_first OR line > lv_last.
+          CLEAR: <outside>-word, <outside>-kind.
+        ENDLOOP.
+      ENDIF.
+    ENDIF.
+
+    IF i_depth > 0.
+      DATA lv_base_depth TYPE i.
+      IF lv_first > 0.
+        READ TABLE lt_lines INTO DATA(ls_base) INDEX lv_first.
+        lv_base_depth = ls_base-depth.
+      ENDIF.
+      LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<fold>) WHERE kind = 'O'.
+        IF <fold>-depth - lv_base_depth >= i_depth AND <fold>-all > <fold>-line.
+          DATA(lv_fold_start) = <fold>-line.
+          DATA(lv_fold_end) = <fold>-all.
+          LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<inner>) WHERE line > lv_fold_start AND line <= lv_fold_end.
+            CLEAR: <inner>-kind, <inner>-word.
+          ENDLOOP.
+          <fold>-kind = 'S'.
+          <fold>-text = |{ <fold>-text } (folded)|.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+    IF i_logic = abap_true.
+      DATA lv_run_start TYPE i.
+      DATA lv_run_count TYPE i.
+      LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<plain>).
+        IF <plain>-kind = 'P' AND <plain>-word IS NOT INITIAL
+           AND c_decls NS | { <plain>-word } |
+           AND <plain>-word <> 'CALL' AND <plain>-word <> 'RETURN' AND <plain>-word <> 'EXIT'
+           AND <plain>-word <> 'CONTINUE' AND <plain>-word <> 'RAISE' AND <plain>-word <> 'LEAVE'
+           AND <plain>-text NS '->' AND <plain>-text NS '=>'.
+          IF lv_run_start = 0.
+            lv_run_start = sy-tabix.
+          ENDIF.
+          ADD 1 TO lv_run_count.
+          CLEAR <plain>-word.
+          READ TABLE lt_lines ASSIGNING FIELD-SYMBOL(<run_start>) INDEX lv_run_start.
+          <run_start>-word = 'SMDOPS'.
+          <run_start>-text = |{ lv_run_count } operations|.
+        ELSEIF <plain>-word IS NOT INITIAL OR <plain>-kind <> 'P'.
+          CLEAR: lv_run_start, lv_run_count.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
 
     " Running count of plain statements, so the number of operations between
     " two lines is one subtraction rather than a scan.
@@ -9802,6 +19459,7 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
     IF lv_root = 0.
       rv_mm = rv_mm && |  start(["{ scheme_label( i_title ) }"])\n|.
       lv_prev_node = |start|.
+      lv_prev_line = 0.
     ENDIF.
 
     LOOP AT lt_lines INTO DATA(ls_line).
@@ -9831,6 +19489,9 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
           CHECK lv_tail IS NOT INITIAL.
           lv_edges = lv_edges && |  { lv_tail } --> { lv_join }\n|.
         ENDLOOP.
+        IF ls_cond-word = 'IF' AND ls_cond-has_else IS INITIAL.
+          lv_edges = lv_edges && |  { ls_cond-header } -->| && ' |"false"| ' && |{ lv_join }\n|.
+        ENDIF.
         lv_prev_node  = lv_join.
         lv_prev_line  = ls_line-line.
         lv_prev_depth = ls_cond-depth.
@@ -9841,6 +19502,15 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
       WHILE lines( lt_sub ) > 0.
         READ TABLE lt_sub INTO DATA(ls_sub) INDEX 1.
         IF ls_sub-endline >= ls_line-line. EXIT. ENDIF.
+        lv_prev_node = ops_node( EXPORTING i_from = lv_prev_line
+                                           i_to = ls_sub-endline + 1
+                                           i_id = |loop{ ls_sub-endline }|
+                                           i_prev = lv_prev_node
+                                           i_label = lv_lbl
+                                           it_ops = lt_ops it_lines = lt_lines
+                                CHANGING cv_mm = rv_mm cv_edges = lv_edges ).
+        CLEAR lv_lbl.
+        lv_prev_line = ls_sub-endline + 1.
         rv_mm = rv_mm && |  end\n|.
         DELETE lt_sub INDEX 1.
       ENDWHILE.
@@ -9865,19 +19535,23 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
            OR ls_line-word = 'TRY' ) ).
 
       IF lv_is_loop = abap_true.
-        DATA(lv_inner) = 0.
-        LOOP AT lt_lines TRANSPORTING NO FIELDS
-          WHERE line > ls_line-line AND line <= ls_line-all
-            AND ( kind = 'O' OR kind = 'B' OR kind = 'S' ).
-          lv_inner = 1.
-          EXIT.
-        ENDLOOP.
-        IF lv_inner = 0. lv_is_loop = abap_false. ENDIF.
-      ENDIF.
-
-      IF lv_is_loop = abap_true.
+        DATA(lv_loop_previous) = ops_node( EXPORTING i_from = lv_prev_line
+                                                    i_to = ls_line-line
+                                                    i_id = |preloop{ ls_line-line }|
+                                                    i_prev = lv_prev_node
+                                                    i_label = lv_lbl
+                                                    it_ops = lt_ops it_lines = lt_lines
+                                         CHANGING cv_mm = rv_mm cv_edges = lv_edges ).
+        CLEAR lv_lbl.
         rv_mm = rv_mm && |  subgraph g{ ls_line-line }["{ lv_label }"]\n|.
         rv_mm = rv_mm && |  direction LR\n|.
+        DATA(lv_loop_entry) = |loopentry{ ls_line-line }|.
+        rv_mm = rv_mm && |  { lv_loop_entry }("{ lv_label }")\n|.
+        IF lv_loop_previous IS NOT INITIAL.
+          lv_edges = lv_edges && |  { lv_loop_previous } --> { lv_loop_entry }\n|.
+        ENDIF.
+        lv_prev_node = lv_loop_entry.
+        lv_prev_line = ls_line-line.
         " A protected block is coloured apart from a loop
         IF ls_line-word = 'TRY'.
           lv_styles = lv_styles && |class g{ ls_line-line } tryblk\n|.
@@ -9899,6 +19573,9 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
           UNASSIGN <ls_br>.
         ENDIF.
         IF <ls_br> IS ASSIGNED.
+          IF ls_line-word = 'ELSE'.
+            <ls_br>-has_else = abap_true.
+          ENDIF.
           " The branch just walked ends here: its trailing statements first,
           " then its tail is kept for the join at the closing statement.
           DATA(lv_tail_node) = ops_node( EXPORTING i_from  = lv_prev_line
@@ -9924,6 +19601,9 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
           ENDIF.
           <ls_br>-seen = abap_true.
           lv_lbl        = lv_label.
+          IF ls_line-word = 'ELSE'.
+            lv_lbl = 'false'.
+          ENDIF.
           lv_prev_node  = <ls_br>-header.
           lv_prev_line  = ls_line-line.
           lv_prev_depth = ls_line-depth.
@@ -9971,11 +19651,25 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
                         header    = lv_node ) INTO lt_cond INDEX 1.
       ENDIF.
 
+      IF ls_line-word = 'IF' AND ls_line-kind = 'O'.
+        lv_lbl = 'true'.
+      ENDIF.
+
       lv_prev_node  = lv_node.
       lv_prev_depth = ls_line-depth.
       lv_prev_line  = ls_line-line.
     ENDLOOP.
 
+    IF lv_prev_node IS NOT INITIAL.
+      DATA(lv_final_node) = ops_node( EXPORTING i_from = lv_prev_line
+                                                i_to = lines( lt_lines ) + 1
+                                                i_id = 'lastops'
+                                                i_prev = lv_prev_node
+                                                i_label = lv_lbl
+                                                it_ops = lt_ops
+                                                it_lines = lt_lines
+                                     CHANGING cv_mm = rv_mm cv_edges = lv_edges ).
+    ENDIF.
     WHILE lines( lt_sub ) > 0.
       rv_mm = rv_mm && |  end\n|.
       DELETE lt_sub INDEX 1.
@@ -10006,18 +19700,33 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
 
     " One entry per statement, in program order — several statements can
     " share a line ("IF x. y. ENDIF." written on one line).
-    LOOP AT it_kw INTO DATA(ls_kw).
-      CHECK ls_kw-line > 0 AND ls_kw-line <= lines( rt_lines ).
-      APPEND VALUE #( index = ls_kw-index
-                      line  = ls_kw-line
-                      word  = to_upper( ls_kw-name ) ) TO lt_stmt.
-    ENDLOOP.
+    IF io_scan IS BOUND.
+      LOOP AT io_scan->statements INTO DATA(ls_statement).
+        DATA(lv_statement_index) = sy-tabix.
+        READ TABLE io_scan->tokens INTO DATA(ls_token) INDEX ls_statement-from.
+        IF sy-subrc = 0 AND ls_token-row > 0 AND ls_token-row <= lines( rt_lines ).
+          APPEND VALUE #( index = lv_statement_index line = ls_token-row
+                          word = to_upper( ls_token-str ) ) TO lt_stmt.
+        ENDIF.
+      ENDLOOP.
+    ELSE.
+      LOOP AT it_kw INTO DATA(ls_kw).
+        CHECK ls_kw-line > 0 AND ls_kw-line <= lines( rt_lines ).
+        APPEND VALUE #( index = ls_kw-index
+                        line = ls_kw-line word = to_upper( ls_kw-name ) ) TO lt_stmt.
+      ENDLOOP.
+    ENDIF.
     SORT lt_stmt BY index.
 
     " The line's own word is the first statement starting on it
     LOOP AT lt_stmt INTO DATA(ls_first).
       READ TABLE rt_lines ASSIGNING <ls_line> INDEX ls_first-line.
       CHECK sy-subrc = 0.
+      DATA(lv_text) = <ls_line>-text.
+      SHIFT lv_text LEFT DELETING LEADING space.
+      IF lv_text IS INITIAL OR lv_text+0(1) = '*' OR lv_text+0(1) = '"'.
+        CONTINUE.
+      ENDIF.
       IF <ls_line>-word IS INITIAL. <ls_line>-word = ls_first-word. ENDIF.
     ENDLOOP.
 
@@ -10067,21 +19776,20 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
     ENDLOOP.
 
     " Branches, attached to the block that encloses them
-    DATA lt_owner TYPE STANDARD TABLE OF string WITH EMPTY KEY.
     LOOP AT rt_lines ASSIGNING <ls_line>.
       DATA(lv_line_no) = sy-tabix.
-      LOOP AT lt_block INTO ls_block WHERE open = lv_line_no.
-        INSERT ls_block-word INTO lt_owner INDEX 1.
-      ENDLOOP.
-      LOOP AT lt_block INTO ls_block WHERE close = lv_line_no.
-        DELETE lt_owner INDEX 1.
-      ENDLOOP.
-
       CHECK <ls_line>-kind = 'P'.
       CHECK <ls_line>-word IS NOT INITIAL.
       CHECK c_branches CS | { <ls_line>-word } |.
-      READ TABLE lt_owner INDEX 1 INTO DATA(lv_owner).
-      CHECK sy-subrc = 0.
+      DATA lv_owner TYPE string.
+      DATA lv_owner_start TYPE i.
+      CLEAR: lv_owner, lv_owner_start.
+      LOOP AT lt_block INTO ls_block WHERE open < lv_line_no AND close > lv_line_no.
+        IF ls_block-open > lv_owner_start.
+          lv_owner_start = ls_block-open.
+          lv_owner = ls_block-word.
+        ENDIF.
+      ENDLOOP.
       " ELSEIF/ELSE belong to IF, WHEN to CASE, CATCH/CLEANUP to TRY
       DATA(lv_ok) = xsdbool(
         (    ( <ls_line>-word = 'ELSEIF' OR <ls_line>-word = 'ELSE' ) AND lv_owner = 'IF' )
@@ -10152,34 +19860,30 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
 
     r_node = i_prev.
     CHECK i_prev IS NOT INITIAL.
-    CHECK i_from > 0 AND i_to > i_from + 1.
+    CHECK i_from >= 0 AND i_to > i_from + 1.
 
     READ TABLE it_ops INTO DATA(lv_to_cnt) INDEX i_to - 1.
     CHECK sy-subrc = 0.
-    READ TABLE it_ops INTO DATA(lv_fr_cnt) INDEX i_from.
-    CHECK sy-subrc = 0.
+    DATA lv_fr_cnt TYPE i.
+    IF i_from > 0.
+      READ TABLE it_ops INTO lv_fr_cnt INDEX i_from.
+      CHECK sy-subrc = 0.
+    ENDIF.
 
     DATA(lv_ops) = lv_to_cnt - lv_fr_cnt.
     CHECK lv_ops > 0.
 
-    " A single statement is shown in full: hiding one line behind
-    " "1 operation" saves no space and tells the reader less.
-    IF lv_ops = 1.
-      LOOP AT it_lines INTO DATA(ls_op)
-        WHERE line > i_from AND line < i_to
-          AND kind = 'P' AND word IS NOT INITIAL.
-        CHECK c_decls NS | { ls_op-word } |.
-        cv_mm = cv_mm && |  { i_id }("{ scheme_label( ls_op-text ) }")\n|.
-        cv_edges = cv_edges && |  { i_prev }{ arrow( i_label ) }{ i_id }\n|.
-        r_node = i_id.
-        RETURN.
-      ENDLOOP.
-    ENDIF.
-
-    cv_mm = cv_mm && |  { i_id }["{ lv_ops } { COND string(
-      WHEN lv_ops = 1 THEN 'operation' ELSE 'operations' ) }"]\n|.
-    cv_edges = cv_edges && |  { i_prev } --> { i_id }\n|.
-    r_node = i_id.
+    DATA(lv_label) = i_label.
+    LOOP AT it_lines INTO DATA(ls_op)
+      WHERE line > i_from AND line < i_to
+        AND kind = 'P' AND word IS NOT INITIAL.
+      CHECK c_decls NS | { ls_op-word } |.
+      DATA(lv_op_node) = |{ i_id }_{ ls_op-line }|.
+      cv_mm = cv_mm && |  { lv_op_node }("{ scheme_label( ls_op-text ) }")\n|.
+      cv_edges = cv_edges && |  { r_node }{ arrow( lv_label ) }{ lv_op_node }\n|.
+      r_node = lv_op_node.
+      CLEAR lv_label.
+    ENDLOOP.
 
   ENDMETHOD.
   METHOD scheme_label.
@@ -10367,7 +20071,15 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD end. "dummy method
+  METHOD end.
+
+    "the run is over, the recording is not: put the window back on the last
+    "recorded step, which brings the history slider up with it
+    IF mo_window IS BOUND AND mt_steps IS NOT INITIAL.
+      DATA(ls_last) = mt_steps[ lines( mt_steps ) ].
+      goto_hist_step( ls_last-step ).
+    ENDIF.
+
   ENDMETHOD.
 
 ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
@@ -10377,8 +20089,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-02T13:03:59.541Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-02T13:03:59.541Z`.
+* abapmerge 0.16.7 - 2026-12-05T11:21:29.654Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-05T11:21:29.654Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
