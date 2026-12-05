@@ -372,6 +372,38 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING is_point       TYPE ts_point
       RETURNING VALUE(rv_text) TYPE string.
 
+    "! The alternatives of a group written as one text, split at the bars
+    "! that stand between them. Empty when the text is not one whole group,
+    "! and then there is nothing to flatten.
+    METHODS alts_of
+      IMPORTING i_text        TYPE string
+      RETURNING VALUE(rt_alt) TYPE string_table.
+
+    "! One alternative taken apart: what it computes, and the condition it
+    "! carries. "otherwise" is no condition.
+    METHODS tail_of
+      IMPORTING i_alt   TYPE string
+      EXPORTING ev_body TYPE string
+                ev_cond TYPE string.
+
+    "! The expression over several lines: a group opens a line, each
+    "! alternative starts one, and the depth is indented. The formula of a
+    "! pipeline runs to a screenful on one line otherwise.
+    METHODS laid_out
+      IMPORTING i_text         TYPE string
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! A line break and the indent of one depth.
+    METHODS break
+      IMPORTING i_depth        TYPE i
+      RETURNING VALUE(rv_html) TYPE string.
+
+    "! The routine a value was read in, when another value of the same name
+    "! was read somewhere else; nothing when the name says it already.
+    METHODS whose
+      IMPORTING is_point       TYPE ts_point
+      RETURNING VALUE(rv_text) TYPE string.
+
     "! A name on the page, linked to the statement the walk read it at.
     "! A point with no line of its own - a parameter, an unopened value -
     "! has nothing to jump to and is left as it is.
@@ -1772,6 +1804,29 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     rv_text = COND string( WHEN is_point-value IS NOT INITIAL
                            THEN |{ is_point-var } ({ is_point-value })|
                            ELSE is_point-var ).
+    rv_text = |{ rv_text }{ whose( is_point ) }|.
+
+  ENDMETHOD.
+
+
+  METHOD whose.
+
+    "LV_PERCENT of the tax step and LV_PERCENT of the discount step are two
+    "values, and a formula that calls both LV_PERCENT cannot be read. The
+    "routine they were read in is said only where the name is not unique.
+    CHECK is_point-var IS NOT INITIAL.
+    DATA(lv_mine) = COND string( WHEN is_point-owner IS NOT INITIAL
+                                 THEN is_point-owner ELSE is_point-uname ).
+    CHECK lv_mine IS NOT INITIAL.
+
+    LOOP AT mt_point INTO DATA(ls_other)
+      WHERE var = is_point-var AND line > 0.
+      DATA(lv_other) = COND string( WHEN ls_other-owner IS NOT INITIAL
+                                    THEN ls_other-owner ELSE ls_other-uname ).
+      CHECK lv_other IS NOT INITIAL AND lv_other <> lv_mine.
+      rv_text = |[{ lv_mine }]|.
+      RETURN.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -2107,11 +2162,45 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       IF ls_cand-part IS NOT INITIAL.
         lv_text = |{ lv_text } (component { ls_cand-part })|.
       ENDIF.
-      IF lt_each IS NOT INITIAL.
-        lv_text = |{ lv_text } { concat_lines_of( table = lt_each sep = `, ` ) }|.
+      "the same IF above two statements that feed each other prints twice:
+      "the inner one is already said by the branch it stands in
+      DATA(lv_mine) = concat_lines_of( table = lt_when sep = ` AND ` ).
+      IF lv_mine IS NOT INITIAL.
+        REPLACE ALL OCCURRENCES OF | when { lv_mine }| IN lv_text WITH ``.
       ENDIF.
-      IF lt_when IS NOT INITIAL.
-        lv_text = |{ lv_text } when { concat_lines_of( table = lt_when sep = ` AND ` ) }|.
+      DATA(lv_each_all) = concat_lines_of( table = lt_each sep = `, ` ).
+
+      "A candidate that is itself a choice brings its alternatives up into
+      "this list: one list of ways the value is made reads, two nested ones
+      "do not. Each of them keeps its own condition and takes this
+      "candidate's on top.
+      DATA(lt_alt) = COND string_table( WHEN ls_cand-part IS INITIAL
+                                        THEN alts_of( lv_text ) ).
+      IF lt_alt IS NOT INITIAL.
+        LOOP AT lt_alt INTO DATA(lv_alt).
+          tail_of( EXPORTING i_alt   = lv_alt
+                   IMPORTING ev_body = DATA(lv_body)
+                             ev_cond = DATA(lv_cond) ).
+          IF lv_mine IS NOT INITIAL.
+            lv_cond = COND string( WHEN lv_cond IS INITIAL THEN lv_mine
+                                   ELSE |{ lv_cond } AND { lv_mine }| ).
+          ENDIF.
+          IF lv_each_all IS NOT INITIAL.
+            lv_body = |{ lv_body } { lv_each_all }|.
+          ENDIF.
+          lv_body = COND string( WHEN lv_cond IS NOT INITIAL
+                                 THEN |{ lv_body } when { lv_cond }|
+                                 ELSE |{ lv_body } otherwise| ).
+          APPEND lv_body TO lt_branch.
+        ENDLOOP.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_each_all IS NOT INITIAL.
+        lv_text = |{ lv_text } { lv_each_all }|.
+      ENDIF.
+      IF lv_mine IS NOT INITIAL.
+        lv_text = |{ lv_text } when { lv_mine }|.
       ELSEIF lt_each IS INITIAL.
         lv_text = |{ lv_text } otherwise|.
       ENDIF.
@@ -2416,6 +2505,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     "enough, and FORMULA itself stays plain for the fold and the tests.
     rv_html = escape( val = formula( ) format = cl_abap_format=>e_html_text ).
     CHECK rv_html IS NOT INITIAL.
+    rv_html = laid_out( rv_html ).
 
     TYPES: BEGIN OF lty_link,
              len TYPE i,
@@ -2424,12 +2514,14 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
            END OF lty_link.
     DATA lt_link TYPE STANDARD TABLE OF lty_link WITH EMPTY KEY.
 
-    "the first point of a name is the one nearest the value asked about
+    "a name is linked as it is written, the routine it carries included:
+    "two LV_PERCENT of different steps are two labels and two links
     LOOP AT mt_point INTO DATA(ls_point) WHERE line > 0 AND var IS NOT INITIAL.
-      READ TABLE lt_link TRANSPORTING NO FIELDS WITH KEY var = ls_point-var.
+      DATA(lv_label) = |{ ls_point-var }{ whose( ls_point ) }|.
+      READ TABLE lt_link TRANSPORTING NO FIELDS WITH KEY var = lv_label.
       CHECK sy-subrc <> 0.
-      APPEND VALUE lty_link( len = strlen( ls_point-var )
-                             var = ls_point-var
+      APPEND VALUE lty_link( len = strlen( lv_label )
+                             var = lv_label
                              id  = ls_point-id ) TO lt_link.
     ENDLOOP.
 
@@ -2440,10 +2532,158 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     LOOP AT lt_link INTO DATA(ls_link).
       "a name ends where a name cannot go on; the test looks around the
       "match without eating it, so two names in a row are both found
+      "the brackets of the routine are brackets of the pattern too
+      DATA(lv_pat) = ls_link-var.
+      REPLACE ALL OCCURRENCES OF `[` IN lv_pat WITH `\[`.
+      REPLACE ALL OCCURRENCES OF `]` IN lv_pat WITH `\]`.
       REPLACE ALL OCCURRENCES OF PCRE
-        |(?<![A-Z0-9_-]){ ls_link-var }(?![A-Z0-9_-])|
+        |(?<![A-Z0-9_-]){ lv_pat }(?![A-Z0-9_-])|
         IN rv_html WITH |<a href="sapevent:SMDFPOINT_{ ls_link-id }">{ ls_link-var }</a>|.
     ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD alts_of.
+
+    SPLIT condense( i_text ) AT ` ` INTO TABLE DATA(lt_word).
+    DATA(lv_last) = lines( lt_word ).
+    CHECK lv_last > 2.
+    CHECK lt_word[ 1 ] = '{' AND lt_word[ lv_last ] = '}'.
+
+    DATA(lv_depth) = 0.
+    DATA(lv_cur) = ``.
+    DATA(lv_i) = 2.
+    WHILE lv_i < lv_last.
+      DATA(lv_word) = lt_word[ lv_i ].
+
+      IF lv_word = '{' OR lv_word = '('.
+        ADD 1 TO lv_depth.
+      ELSEIF lv_word = '}' OR lv_word = ')'.
+        SUBTRACT 1 FROM lv_depth.
+        "the group does not hold the whole text: leave it alone
+        IF lv_depth < 0.
+          CLEAR rt_alt.
+          RETURN.
+        ENDIF.
+      ENDIF.
+
+      IF lv_word = '|' AND lv_depth = 0.
+        APPEND condense( lv_cur ) TO rt_alt.
+        CLEAR lv_cur.
+      ELSE.
+        lv_cur = |{ lv_cur } { lv_word }|.
+      ENDIF.
+
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    IF lv_depth <> 0.
+      CLEAR rt_alt.
+      RETURN.
+    ENDIF.
+    APPEND condense( lv_cur ) TO rt_alt.
+
+  ENDMETHOD.
+
+
+  METHOD tail_of.
+
+    CLEAR: ev_body, ev_cond.
+    SPLIT condense( i_alt ) AT ` ` INTO TABLE DATA(lt_word).
+
+    "the alternative's own condition is the last one it carries outside any
+    "bracket - what stands deeper belongs to a value written into it
+    DATA(lv_depth) = 0.
+    DATA(lv_at) = 0.
+    DATA(lv_i) = 1.
+    WHILE lv_i <= lines( lt_word ).
+      DATA(lv_word) = lt_word[ lv_i ].
+      IF lv_word = '{' OR lv_word = '('.
+        ADD 1 TO lv_depth.
+      ELSEIF lv_word = '}' OR lv_word = ')'.
+        SUBTRACT 1 FROM lv_depth.
+      ELSEIF lv_word = 'when' AND lv_depth = 0.
+        lv_at = lv_i.
+      ENDIF.
+      ADD 1 TO lv_i.
+    ENDWHILE.
+
+    IF lv_at > 0.
+      lv_i = 1.
+      WHILE lv_i < lv_at.
+        ev_body = |{ ev_body } { lt_word[ lv_i ] }|.
+        ADD 1 TO lv_i.
+      ENDWHILE.
+      lv_i = lv_at + 1.
+      WHILE lv_i <= lines( lt_word ).
+        ev_cond = |{ ev_cond } { lt_word[ lv_i ] }|.
+        ADD 1 TO lv_i.
+      ENDWHILE.
+    ELSE.
+      ev_body = i_alt.
+    ENDIF.
+
+    ev_body = condense( ev_body ).
+    ev_cond = condense( ev_cond ).
+
+    "a branch with no condition of its own says so in words
+    IF ev_cond IS INITIAL AND ev_body CP '* otherwise'.
+      ev_body = condense( substring( val = ev_body
+                                     len = strlen( ev_body ) - 10 ) ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD laid_out.
+
+    "the groups and the bars between alternatives stand as words of their
+    "own in the finished text, so laying it out is a walk over the words
+    SPLIT i_text AT ` ` INTO TABLE DATA(lt_word).
+    DATA(lv_depth) = 0.
+
+    LOOP AT lt_word INTO DATA(lv_word).
+
+      IF lv_word IS INITIAL.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_word = '{'.
+        rv_html = |{ rv_html } \{|.
+        ADD 1 TO lv_depth.
+        rv_html = |{ rv_html }{ break( lv_depth ) }|.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_word = '}'.
+        IF lv_depth > 0.
+          SUBTRACT 1 FROM lv_depth.
+        ENDIF.
+        rv_html = |{ rv_html }{ break( lv_depth ) }\}|.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_word = '|' AND lv_depth > 0.
+        rv_html = |{ rv_html }{ break( lv_depth ) }\||.
+        CONTINUE.
+      ENDIF.
+
+      rv_html = |{ rv_html } { lv_word }|.
+
+    ENDLOOP.
+
+    rv_html = condense( rv_html ).
+
+  ENDMETHOD.
+
+
+  METHOD break.
+
+    rv_html = `<br>`.
+    DO i_depth TIMES.
+      rv_html = |{ rv_html }&nbsp;&nbsp;|.
+    ENDDO.
 
   ENDMETHOD.
 
