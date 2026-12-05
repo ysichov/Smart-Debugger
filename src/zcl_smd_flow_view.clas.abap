@@ -725,11 +725,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       mo_debugger->goto_hist_step( ls_node-step ).
       RETURN.
     ENDIF.
-    IF ls_node-include IS INITIAL.
-      jump( i_include = ls_node-call_include i_line = ls_node-call_line ).
-    ELSE.
-      jump( i_include = ls_node-include i_line = ls_node-line ).
-    ENDIF.
+    jump( i_include = ls_node-include i_line = ls_node-line ).
 
   ENDMETHOD.
 

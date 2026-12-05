@@ -54,8 +54,6 @@ CLASS zcl_smd_flow_model DEFINITION
              uname   TYPE string,
              owner   TYPE string,
              intf    TYPE string,
-             call_include TYPE program,
-             call_line    TYPE i,
              step    TYPE i,       " recorded step, 0 when the tree is static
              bse     TYPE abap_bool,
            END OF ts_node,
@@ -67,7 +65,6 @@ CLASS zcl_smd_flow_model DEFINITION
     " such a call is shown as a leaf, never silently dropped.
     TYPES: BEGIN OF ts_call,
              line    TYPE i,
-             include TYPE program,
              text    TYPE string,
              utype   TYPE string,
              uname   TYPE string,
@@ -866,7 +863,6 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       LOOP AT lt_hit INTO DATA(ls_call).
 
         ls_call-text = line_text( is_src = ls_src i_line = ls_call-line ).
-        ls_call-include = is_unit-include.
         CLEAR ls_call-target.
 
         CASE ls_call-utype.
@@ -1348,8 +1344,6 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                               i_owner   = is_call-owner ).
 
     mt_nodes[ id = lv_node ]-intf = is_call-intf.
-    mt_nodes[ id = lv_node ]-call_include = is_call-include.
-    mt_nodes[ id = lv_node ]-call_line = is_call-line.
 
     "unresolved callee: a leaf, labelled with what the source says
     IF is_call-target-include IS INITIAL.
