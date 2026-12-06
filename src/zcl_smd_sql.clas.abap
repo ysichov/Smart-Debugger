@@ -59,6 +59,9 @@ CLASS zcl_smd_sql DEFINITION
              tables TYPE string_table,  " the tables it names
              alias  TYPE string,        " the alias of the first table
              fields TYPE tt_field,
+             "! the columns the statement itself asks for, as the result
+             "! structure names them. Empty when it reads them all
+             sel    TYPE string_table,
              conds  TYPE tt_cond,
              "! the part of the WHERE that is not one column against one
              "! value - kept word for word and always ANDed in
@@ -383,6 +386,40 @@ CLASS zcl_smd_sql IMPLEMENTATION.
       ENDLOOP.
     ENDLOOP.
 
+    "the columns the statement itself asks for - what the user sees in
+    "the source, and what a short look at the rows should show. A list
+    "this parser does not follow (an aggregate, an expression) leaves the
+    "set empty, which means every column of the tables
+    lv_i = 2.
+    WHILE lv_i < lv_from.
+      lv_tok = tok( it_tok = it_tok i_index = lv_i ).
+      lv_i = lv_i + 1.
+      REPLACE ALL OCCURRENCES OF ',' IN lv_tok WITH ``.
+      IF lv_tok IS INITIAL OR lv_tok = 'SINGLE' OR lv_tok = 'DISTINCT'.
+        CONTINUE.
+      ENDIF.
+      IF lv_tok = '*' OR lv_tok CS '(' OR lv_tok CS '@' OR lv_tok = 'AS'
+        OR lv_tok = 'UP' OR lv_tok = 'TO' OR lv_tok = 'ROWS'.
+        CLEAR rs_query-sel.
+        EXIT.
+      ENDIF.
+      DATA(lv_col) = lv_tok.
+      IF lv_col CS '~'.
+        READ TABLE rs_query-fields INTO ls_field WITH KEY sql = lv_col.
+      ELSE.
+        READ TABLE rs_query-fields INTO ls_field WITH KEY comp = lv_col.
+        IF sy-subrc <> 0.
+          READ TABLE rs_query-fields INTO ls_field
+            WITH KEY sql = |{ rs_query-alias }~{ lv_col }|.
+        ENDIF.
+      ENDIF.
+      IF sy-subrc <> 0.
+        CLEAR rs_query-sel.
+        EXIT.
+      ENDIF.
+      APPEND ls_field-comp TO rs_query-sel.
+    ENDWHILE.
+
     "the WHERE. One column against one value becomes a line of the
     "selector; everything else - a bracket, an OR, a subquery, a column
     "against a column - is kept word for word and stays as it was
@@ -440,7 +477,7 @@ CLASS zcl_smd_sql IMPLEMENTATION.
             CONTINUE.
           ENDIF.
           CLEAR ls_cond.
-          DATA(lv_col) = lt_rest[ lv_j ].
+          lv_col = lt_rest[ lv_j ].
           DATA(lv_op) = COND string( WHEN lv_j + 1 <= lines( lt_rest )
                                      THEN lt_rest[ lv_j + 1 ] ).
           ls_cond-opt = opt_of( lv_op ).

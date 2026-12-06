@@ -20,6 +20,9 @@ CLASS zcl_smd_flow_view DEFINITION
 
   PUBLIC SECTION.
 
+    "! how many rows of a read the panel draws under its line
+    CONSTANTS c_rows_shown TYPE i VALUE 5.
+
     CONSTANTS: c_view_flow    TYPE string VALUE 'FLOW',
                c_view_deriv   TYPE string VALUE 'DERIV',
                c_view_formula TYPE string VALUE 'FORMULA',
@@ -78,6 +81,17 @@ CLASS zcl_smd_flow_view DEFINITION
           mt_fold     TYPE STANDARD TABLE OF i WITH EMPTY KEY,
           mt_nodes    TYPE zcl_smd_flow_model=>tt_node.
 
+    "! What the rows under a read look like, once they have been read.
+    TYPES: BEGIN OF ts_rows,
+             id   TYPE i,
+             html TYPE string,
+           END OF ts_rows.
+
+    "! The derivation the kept rows belong to: another variable, another
+    "! shape or another step of the recording makes them someone else's.
+    DATA: mv_read_key TYPE string,
+          mt_rows     TYPE STANDARD TABLE OF ts_rows WITH EMPTY KEY.
+
     METHODS render.
 
     METHODS show
@@ -118,10 +132,26 @@ CLASS zcl_smd_flow_view DEFINITION
       IMPORTING i_id TYPE i.
 
     "! Reads the database again for the read at that node and opens its
-    "! rows in a window of their own. A read that cannot be replayed is
-    "! said so in the status line and nothing is opened.
+    "! rows in a window of their own.
     METHODS run_read
       IMPORTING i_id TYPE i.
+
+    "! Takes the read at that node apart and runs it once.
+    METHODS build_read
+      IMPORTING i_id     TYPE i
+                i_rows   TYPE i DEFAULT zcl_smd_sql=>c_max_rows
+      EXPORTING es_query TYPE zcl_smd_sql=>ts_query
+                er_tab   TYPE REF TO data
+                ev_error TYPE string.
+
+    "! The first rows of that read, drawn under its line - the one thing
+    "! the source cannot say. Read once per derivation and kept, so a
+    "! redraw does not go to the database again; a read that cannot be
+    "! replayed puts its reason there instead.
+    METHODS rows_html
+      IMPORTING i_id           TYPE i
+                i_indent       TYPE i
+      RETURNING VALUE(rv_html) TYPE string.
 
     METHODS jump
       IMPORTING i_include TYPE program
@@ -281,6 +311,14 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                             i_source = zcl_smd_value_origin=>c_src_static ).
       ENDIF.
       mark_bse( ).
+    ENDIF.
+
+    "the rows under a read were read with the values of one variable at
+    "one step - they say nothing about another
+    DATA(lv_key) = |{ lv_shape }/{ mv_var }/{ mo_debugger->m_hist_step }|.
+    IF lv_key <> mv_read_key.
+      CLEAR mt_rows.
+      mv_read_key = lv_key.
     ENDIF.
 
     render( ).
@@ -732,6 +770,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
           && |[rows]</a>|.
       ENDIF.
       rv_html = rv_html && |</div>|.
+      IF ls_point-kind = zcl_smd_value_origin=>c_kind_select.
+        rv_html = rv_html && rows_html( i_id     = ls_point-id
+                                        i_indent = lv_indent + 14 ).
+      ENDIF.
     ENDLOOP.
 
   ENDMETHOD.
@@ -900,6 +942,12 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |list-style:none\}|
       && |ul.expression-decode li\{margin:1px 0\}|
       && |ul.expression-where,ol.expression-steps\{margin:2px 0 2px 18px;padding:0\}|
+      && |table.rows\{border-collapse:collapse;font:11px Consolas,monospace;|
+      && |margin:2px 0 4px 0\}|
+      && |table.rows th\{text-align:left;color:#1a7f37;border-bottom:1px solid #ccc;|
+      && |padding:1px 6px;font-weight:normal\}|
+      && |table.rows td\{padding:1px 6px;border-bottom:1px solid #eee;|
+      && |white-space:nowrap\}|
       && |table.log\{border-collapse:collapse;font:11px Consolas,monospace\}|
       && |table.log th\{text-align:left;color:#666;border-bottom:1px solid #ccc;|
       && |padding:1px 6px\}|
@@ -959,70 +1007,177 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD run_read.
+  METHOD build_read.
+
+    CLEAR: es_query, er_tab, ev_error.
 
     IF mo_origin IS NOT BOUND.
-      MESSAGE `the derivation is not built` TYPE 'I' DISPLAY LIKE 'E'.
+      ev_error = `the derivation is not built`.
       RETURN.
     ENDIF.
 
-    DATA(ls_query) = mo_origin->select_query(
-      i_id   = i_id
-      i_step = mo_debugger->m_hist_step ).
-    IF ls_query-ok = abap_false.
-      MESSAGE ls_query-err TYPE 'I' DISPLAY LIKE 'E'.
+    es_query = mo_origin->select_query( i_id   = i_id
+                                        i_step = mo_debugger->m_hist_step ).
+    IF es_query-ok = abap_false.
+      ev_error = es_query-err.
       RETURN.
     ENDIF.
 
-    LOOP AT ls_query-tables INTO DATA(lv_tab).
+    LOOP AT es_query-tables INTO DATA(lv_tab).
       IF zcl_smd_sql=>kind_of( CONV tabname( lv_tab ) ) IS INITIAL.
-        MESSAGE |{ lv_tab } is no table, view or CDS entity of this system|
-          TYPE 'I' DISPLAY LIKE 'E'.
+        ev_error = |{ lv_tab } is no table, view or CDS entity of this system|.
         RETURN.
       ENDIF.
     ENDLOOP.
 
-    DATA(lr_tab) = zcl_smd_sql=>row_table( CHANGING cs_query = ls_query ).
-    IF ls_query-ok = abap_false.
-      MESSAGE ls_query-err TYPE 'I' DISPLAY LIKE 'E'.
+    er_tab = zcl_smd_sql=>row_table( CHANGING cs_query = es_query ).
+    IF es_query-ok = abap_false.
+      ev_error = es_query-err.
       RETURN.
     ENDIF.
 
-    DATA(lv_where) = zcl_smd_sql=>where_of( it_cond = ls_query-conds
-                                            i_extra = ls_query-extra ).
+    DATA(lv_where) = zcl_smd_sql=>where_of( it_cond = es_query-conds
+                                            i_extra = es_query-extra ).
 
-    zcl_smd_sql=>read( EXPORTING is_query = ls_query
+    zcl_smd_sql=>read( EXPORTING is_query = es_query
                                  i_where  = lv_where
-                       IMPORTING ev_count = DATA(lv_count)
-                                 ev_error = DATA(lv_error)
-                       CHANGING  cr_tab   = lr_tab ).
-    IF lv_error IS NOT INITIAL.
-      MESSAGE lv_error TYPE 'I' DISPLAY LIKE 'E'.
+                                 i_rows   = i_rows
+                       IMPORTING ev_error = ev_error
+                       CHANGING  cr_tab   = er_tab ).
+
+  ENDMETHOD.
+
+
+  METHOD rows_html.
+
+    FIELD-SYMBOLS: <lt_tab> TYPE STANDARD TABLE,
+                   <lv_any> TYPE any.
+
+    READ TABLE mt_rows INTO DATA(ls_kept) WITH KEY id = i_id.
+    IF sy-subrc = 0.
+      rv_html = ls_kept-html.
       RETURN.
     ENDIF.
 
-    "a condition the recording has no value for is left out of the read:
-    "the window would otherwise look like the read of the program
+    DATA(lv_html) = ``.
+
+    "the panel draws a few rows, so it reads a few - one more than it
+    "shows, which is what says there are others
+    build_read( EXPORTING i_id     = i_id
+                          i_rows   = c_rows_shown + 1
+                IMPORTING es_query = DATA(ls_query)
+                          er_tab   = DATA(lr_tab)
+                          ev_error = DATA(lv_error) ).
+
+    IF lv_error IS NOT INITIAL.
+      lv_html = |<div class="row" style="margin-left:{ i_indent }px">|
+             && |<span class="ext">{ escape( lv_error ) }</span></div>|.
+      APPEND VALUE #( id = i_id html = lv_html ) TO mt_rows.
+      rv_html = lv_html.
+      RETURN.
+    ENDIF.
+
+    "the columns the statement itself asks for; a read of everything is
+    "cut down to what still fits on a line
+    DATA lt_col TYPE string_table.
+    IF ls_query-sel IS NOT INITIAL.
+      lt_col = ls_query-sel.
+    ELSE.
+      LOOP AT ls_query-fields INTO DATA(ls_field) TO 8.
+        APPEND ls_field-comp TO lt_col.
+      ENDLOOP.
+    ENDIF.
+
+    ASSIGN lr_tab->* TO <lt_tab>.
+    IF <lt_tab> IS NOT ASSIGNED OR lt_col IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    IF <lt_tab> IS INITIAL.
+      lv_html = |<div class="row" style="margin-left:{ i_indent }px">|
+             && |<span class="note">no row answers this read now</span></div>|.
+      APPEND VALUE #( id = i_id html = lv_html ) TO mt_rows.
+      rv_html = lv_html.
+      RETURN.
+    ENDIF.
+
+    lv_html = |<div style="margin-left:{ i_indent }px">|.
+
+    "a condition the recording had no value for was left out: without
+    "saying so the rows would look like the ones the program read
     DATA(lv_open) = 0.
-    LOOP AT ls_query-conds INTO DATA(ls_cond) WHERE known = abap_false.
+    LOOP AT ls_query-conds TRANSPORTING NO FIELDS WHERE known = abap_false.
       lv_open = lv_open + 1.
     ENDLOOP.
-
-    DATA(lv_name) = COND string( WHEN mv_var IS NOT INITIAL
-                                 THEN |read of { mv_var }|
-                                 ELSE `read of the program` ).
-
-    NEW zcl_smd_sql_viewer( is_query          = ls_query
-                            ir_tab            = lr_tab
-                            i_additional_name = lv_name
-                            io_window         = mo_debugger->mo_window ).
-
     IF lv_open > 0.
-      MESSAGE |{ lv_open } condition(s) had no value in the recording - |
-           && |they are not in this read| TYPE 'I' DISPLAY LIKE 'W'.
-    ELSEIF lv_count >= zcl_smd_sql=>c_max_rows.
-      MESSAGE |the first { zcl_smd_sql=>c_max_rows } rows| TYPE 'I'.
+      lv_html = lv_html
+        && |<div class="row"><span class="ext">{ lv_open } condition(s) of |
+        && |the WHERE had no value in the recording and are not in this |
+        && |read</span></div>|.
     ENDIF.
+
+    lv_html = lv_html && |<table class="rows"><tr>|.
+    LOOP AT lt_col INTO DATA(lv_col).
+      lv_html = lv_html && |<th>{ escape( lv_col ) }</th>|.
+    ENDLOOP.
+    lv_html = lv_html && |</tr>|.
+
+    LOOP AT <lt_tab> ASSIGNING FIELD-SYMBOL(<ls_row>) TO c_rows_shown.
+      lv_html = lv_html && |<tr>|.
+      LOOP AT lt_col INTO lv_col.
+        DATA(lv_text) = ``.
+        ASSIGN COMPONENT lv_col OF STRUCTURE <ls_row> TO <lv_any>.
+        IF sy-subrc = 0.
+          TRY.
+              lv_text = condense( CONV string( <lv_any> ) ).
+            CATCH cx_root.
+              lv_text = `?`.
+          ENDTRY.
+        ENDIF.
+        lv_html = lv_html && |<td>{ escape( lv_text ) }</td>|.
+      ENDLOOP.
+      lv_html = lv_html && |</tr>|.
+    ENDLOOP.
+    lv_html = lv_html && |</table>|.
+
+    IF lines( <lt_tab> ) > c_rows_shown.
+      lv_html = lv_html
+        && |<div class="row"><span class="note">more rows - [rows] opens |
+        && |them</span></div>|.
+    ENDIF.
+    lv_html = lv_html && |</div>|.
+
+    APPEND VALUE #( id = i_id html = lv_html ) TO mt_rows.
+    rv_html = lv_html.
+
+  ENDMETHOD.
+
+
+  METHOD run_read.
+
+    build_read( EXPORTING i_id     = i_id
+                IMPORTING es_query = DATA(ls_query)
+                          er_tab   = DATA(lr_tab)
+                          ev_error = DATA(lv_error) ).
+
+    IF lv_error IS NOT INITIAL.
+      "a popup over the debugger is easily missed - the reason goes where
+      "the rows would have stood
+      DELETE mt_rows WHERE id = i_id.
+      APPEND VALUE #( id   = i_id
+                      html = |<div class="row"><span class="ext">|
+                          && |{ escape( lv_error ) }</span></div>| ) TO mt_rows.
+      render( ).
+      RETURN.
+    ENDIF.
+
+    NEW zcl_smd_sql_viewer(
+      is_query          = ls_query
+      ir_tab            = lr_tab
+      i_additional_name = COND string( WHEN mv_var IS NOT INITIAL
+                                       THEN |read of { mv_var }|
+                                       ELSE `read of the program` )
+      io_window         = mo_debugger->mo_window ).
 
   ENDMETHOD.
 
