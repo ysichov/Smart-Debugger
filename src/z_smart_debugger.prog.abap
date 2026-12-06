@@ -1,5 +1,5 @@
 *<SCRIPT:PERSISTENT>
-REPORT  z_smart_debugger_script.
+REPORT  rstpda_script_template.
 
 *<SCRIPT:HEADER>
 *<SCRIPTNAME>Z_SMART_DEBUGGER_SCRIPT</SCRIPTNAME>
