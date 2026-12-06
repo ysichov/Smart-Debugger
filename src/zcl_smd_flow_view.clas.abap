@@ -43,8 +43,20 @@ CLASS zcl_smd_flow_view DEFINITION
 
   PRIVATE SECTION.
 
+    "! One entry of the variable list. The list is a flattened tree: a
+    "! structure the user opened is followed by its components, one level
+    "! deeper, in place.
+    TYPES: BEGIN OF ts_var,
+             name  TYPE string,   " the whole chain, CS_CONTEXT-AMOUNT
+             short TYPE string,   " what the list shows, AMOUNT
+             level TYPE i,
+             open  TYPE abap_bool,
+           END OF ts_var,
+           tt_var TYPE STANDARD TABLE OF ts_var WITH EMPTY KEY.
+
     DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
           mo_model    TYPE REF TO zcl_smd_flow_model,
+          mo_vtype    TYPE REF TO zcl_smd_var_type,
           mo_origin   TYPE REF TO zcl_smd_value_origin,
           mo_rec      TYPE REF TO zcl_smd_rec_formula,
           mv_recerr   TYPE string,
@@ -54,7 +66,9 @@ CLASS zcl_smd_flow_view DEFINITION
           mv_bse      TYPE abap_bool,
           mv_depth    TYPE i,
           mv_var      TYPE string,
-          mt_vars     TYPE string_table,
+          mt_vars     TYPE tt_var,
+          "! The structures the user opened, by their whole chain.
+          mt_open     TYPE string_table,
           mt_nodes    TYPE zcl_smd_flow_model=>tt_node.
 
     METHODS render.
@@ -83,6 +97,34 @@ CLASS zcl_smd_flow_view DEFINITION
 
     METHODS controls_html
       RETURNING VALUE(rv_html) TYPE string.
+
+    "! Lays the names out as the flattened tree MT_VARS, opening the
+    "! structures MT_OPEN names.
+    METHODS build_vars
+      IMPORTING it_name TYPE string_table.
+
+    METHODS add_var
+      IMPORTING i_name  TYPE string
+                i_level TYPE i.
+
+    "! True when an opened structure already carries NAME as one of its
+    "! components, so the flat list must not offer it a second time.
+    METHODS under_open
+      IMPORTING i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The components of NAME, empty when it has none or when nothing
+    "! says what its type is.
+    METHODS components_of
+      IMPORTING i_name         TYPE string
+      RETURNING VALUE(rt_comp) TYPE zcl_smd_var_type=>tt_comp.
+
+    "! True when a declaration says what NAME is. False means the type is
+    "! unknown - a DATA(x) = ... the compiler typed from its expression -
+    "! which the list says out loud instead of showing an empty structure.
+    METHODS has_type
+      IMPORTING i_name        TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
 
     METHODS mark_bse.
 
@@ -185,19 +227,20 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                                 i_depth  = mv_depth
                                 i_source = mv_source ).
 
+    DATA lt_name TYPE string_table.
+
     IF mv_source = zcl_smd_flow_model=>c_src_history.
-      CLEAR mt_vars.
       LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
         DATA(lv_hist_name) = to_upper( condense( CONV string( ls_hist-name ) ) ).
         CHECK lv_hist_name IS NOT INITIAL.
-        READ TABLE mt_vars TRANSPORTING NO FIELDS WITH KEY table_line = lv_hist_name.
+        READ TABLE lt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_hist_name.
         IF sy-subrc <> 0.
-          APPEND lv_hist_name TO mt_vars.
+          APPEND lv_hist_name TO lt_name.
         ENDIF.
       ENDLOOP.
-      SORT mt_vars.
+      SORT lt_name.
     ELSE.
-      mt_vars = mo_model->variables( mv_depth ).
+      lt_name = mo_model->variables( mv_depth ).
     ENDIF.
 
     "once the search criteria name variables, those are the only ones the
@@ -205,18 +248,20 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     "there is nothing to narrow to, so the whole list stays.
     DATA(lt_crit) = zcl_smd_hist_search=>criteria_names( ).
     IF lt_crit IS NOT INITIAL.
-      mt_vars = lt_crit.
+      lt_name = lt_crit.
     ENDIF.
 
+    build_vars( lt_name ).
+
     IF mv_var IS NOT INITIAL.
-      READ TABLE mt_vars TRANSPORTING NO FIELDS WITH KEY table_line = mv_var.
+      READ TABLE mt_vars TRANSPORTING NO FIELDS WITH KEY name = mv_var.
       IF sy-subrc <> 0.
         CLEAR mv_var. "the criteria changed under the old choice
       ENDIF.
     ENDIF.
 
     IF mv_var IS INITIAL AND mt_vars IS NOT INITIAL.
-      mv_var = mt_vars[ 1 ].
+      mv_var = mt_vars[ 1 ]-name.
     ENDIF.
 
     IF mv_var IS NOT INITIAL
@@ -243,6 +288,94 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     render( ).
+
+  ENDMETHOD.
+
+
+  METHOD build_vars.
+
+    CLEAR mt_vars.
+
+    IF mo_vtype IS NOT BOUND AND mo_model IS BOUND.
+      mo_vtype = NEW zcl_smd_var_type( io_model = mo_model ).
+    ENDIF.
+
+    LOOP AT it_name INTO DATA(lv_name).
+      IF under_open( lv_name ) = abap_true.
+        CONTINUE.
+      ENDIF.
+      add_var( i_name = lv_name i_level = 0 ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD under_open.
+
+    LOOP AT mt_open INTO DATA(lv_open).
+      DATA(lv_inside) = |{ lv_open }-*|.
+      IF i_name CP lv_inside.
+        rv_yes = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD add_var.
+
+    READ TABLE mt_open TRANSPORTING NO FIELDS WITH KEY table_line = i_name.
+    DATA(lv_open) = xsdbool( sy-subrc = 0 ).
+
+    "a component shows its own name: the chain it hangs from is already
+    "on the line above it
+    DATA(lv_short) = i_name.
+    IF i_level > 0.
+      SPLIT i_name AT '-' INTO TABLE DATA(lt_seg).
+      IF lt_seg IS NOT INITIAL.
+        lv_short = lt_seg[ lines( lt_seg ) ].
+      ENDIF.
+    ENDIF.
+
+    APPEND VALUE ts_var(
+      name  = i_name
+      short = lv_short
+      level = i_level
+      open  = lv_open ) TO mt_vars.
+
+    IF lv_open = abap_false.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_comp) = components_of( i_name ).
+    LOOP AT lt_comp INTO DATA(ls_comp).
+      add_var( i_name = ls_comp-name i_level = i_level + 1 ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD components_of.
+
+    IF mo_vtype IS NOT BOUND OR mo_model IS NOT BOUND OR i_name IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    rt_comp = mo_vtype->components_of( i_name  = i_name
+                                       is_unit = mo_model->unit_of( i_name ) ).
+
+  ENDMETHOD.
+
+
+  METHOD has_type.
+
+    IF mo_vtype IS NOT BOUND OR mo_model IS NOT BOUND OR i_name IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    rv_yes = xsdbool( mo_vtype->descr_of( i_name  = i_name
+                                          is_unit = mo_model->unit_of( i_name ) ) IS BOUND ).
 
   ENDMETHOD.
 
@@ -328,12 +461,34 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     DATA(lv_vars) = |<select onchange="location.href='sapevent:SMDFVAR_'+this.value">|.
-    LOOP AT mt_vars INTO DATA(lv_name).
+    LOOP AT mt_vars INTO DATA(ls_var).
       DATA(lv_index) = sy-tabix.
-      DATA(lv_sel) = COND string( WHEN lv_name = mv_var THEN ' selected' ELSE '' ).
-      lv_vars = lv_vars && |<option value="{ lv_index }"{ lv_sel }>{ escape( lv_name ) }</option>|.
+      DATA(lv_sel) = COND string( WHEN ls_var-name = mv_var THEN ' selected' ELSE '' ).
+      "the option text carries the depth: SELECT draws no tree, so the
+      "components of an opened structure are set in under it
+      DATA(lv_pad) = ``.
+      DO ls_var-level TIMES.
+        lv_pad = lv_pad && |&nbsp;&nbsp;&nbsp;|.
+      ENDDO.
+      lv_vars = lv_vars && |<option value="{ lv_index }"{ lv_sel }>|
+             && |{ lv_pad }{ escape( ls_var-short ) }</option>|.
     ENDLOOP.
     lv_vars = lv_vars && |</select>|.
+
+    "the chosen variable is opened and closed from here: a structure of a
+    "recorded or declared type knows its own fields, so the list reaches
+    "them without the program having run
+    DATA(lv_open) = ``.
+    READ TABLE mt_vars WITH KEY name = mv_var INTO DATA(ls_sel).
+    IF sy-subrc = 0.
+      IF ls_sel-open = abap_true.
+        lv_open = | <a class="tab" href="sapevent:SMDFCOLL">[-]</a>|.
+      ELSEIF components_of( mv_var ) IS NOT INITIAL.
+        lv_open = | <a class="tab" href="sapevent:SMDFEXPD">[+]</a>|.
+      ELSEIF has_type( mv_var ) = abap_false.
+        lv_open = | <span class="ext">type unknown</span>|.
+      ENDIF.
+    ENDIF.
 
     DATA(lv_depth) = |<select onchange="location.href='sapevent:SMDFDEPTH_'+this.value">|.
     DO 9 TIMES.
@@ -345,7 +500,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     rv_html = |<div class="bar">{ lv_modes }<span class="sep"></span>{ lv_src }</div>|
            && |<div class="bar">{ lv_views }<span class="sep"></span>{ lv_scope }</div>|
-           && |<div class="bar">{ lv_vars }<span class="sep"></span>|
+           && |<div class="bar">{ lv_vars }{ lv_open }<span class="sep"></span>|
            && |Depth: calls { lv_depth }</div>|.
 
   ENDMETHOD.
@@ -775,9 +930,31 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     IF lv_action CP 'SMDFVAR_*'.
       DATA(lv_index) = CONV i( lv_action+8 ).
-      READ TABLE mt_vars INTO DATA(lv_name) INDEX lv_index.
+      READ TABLE mt_vars INTO DATA(ls_pick_var) INDEX lv_index.
       IF sy-subrc = 0.
-        mv_var = lv_name.
+        mv_var = ls_pick_var-name.
+      ENDIF.
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action = 'SMDFEXPD'.
+      IF mv_var IS NOT INITIAL.
+        READ TABLE mt_open TRANSPORTING NO FIELDS WITH KEY table_line = mv_var.
+        IF sy-subrc <> 0.
+          APPEND mv_var TO mt_open.
+        ENDIF.
+      ENDIF.
+      refresh( ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action = 'SMDFCOLL'.
+      IF mv_var IS NOT INITIAL.
+        "closing a structure closes what was opened inside it
+        DATA(lv_inside) = |{ mv_var }-*|.
+        DELETE mt_open WHERE table_line = mv_var
+                          OR table_line CP lv_inside.
       ENDIF.
       refresh( ).
       RETURN.
