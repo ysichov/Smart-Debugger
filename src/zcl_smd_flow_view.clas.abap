@@ -631,16 +631,52 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     DATA(lt_source) = mo_origin->sources( ).
     IF lt_source IS NOT INITIAL.
-      rv_html = rv_html && |<p class="note">Where the values come from</p>|.
+
+      "one read, one line: a SELECT fills several variables at once, and
+      "repeating it beside each of them is the same statement over and
+      "over. The names come first, then where the read stands; the
+      "statement itself is in the hover, and the line is one jump - to
+      "the read, which is what they share
+      TYPES: BEGIN OF ts_read,
+               stmt  TYPE string,
+               owner TYPE string,
+               id    TYPE i,
+               vars  TYPE string_table,
+             END OF ts_read.
+      DATA lt_read TYPE STANDARD TABLE OF ts_read WITH EMPTY KEY.
+
       LOOP AT lt_source INTO DATA(ls_source).
-        DATA(lv_name) = |<b>{ escape( ls_source-var ) }</b>|.
-        IF ls_source-id > 0.
-          lv_name = |<a href="sapevent:SMDFPOINT_{ ls_source-id }">{ lv_name }</a>|.
+        DATA(lv_stmt) = COND string( WHEN ls_source-stmt IS NOT INITIAL
+                                     THEN ls_source-stmt
+                                     ELSE ls_source-text ).
+        READ TABLE lt_read ASSIGNING FIELD-SYMBOL(<ls_read>)
+          WITH KEY stmt = lv_stmt owner = ls_source-owner.
+        IF sy-subrc <> 0.
+          APPEND VALUE ts_read( stmt  = lv_stmt
+                                owner = ls_source-owner
+                                id    = ls_source-id ) TO lt_read
+                 ASSIGNING <ls_read>.
+        ENDIF.
+        READ TABLE <ls_read>-vars TRANSPORTING NO FIELDS
+          WITH KEY table_line = ls_source-var.
+        IF sy-subrc <> 0.
+          APPEND ls_source-var TO <ls_read>-vars.
+        ENDIF.
+        IF <ls_read>-id = 0.
+          <ls_read>-id = ls_source-id.
+        ENDIF.
+      ENDLOOP.
+
+      rv_html = rv_html && |<p class="note">Where the values come from</p>|.
+      LOOP AT lt_read INTO DATA(ls_read).
+        DATA(lv_name) =
+          |<b>{ escape( concat_lines_of( table = ls_read-vars sep = `, ` ) ) }</b>|.
+        IF ls_read-id > 0.
+          lv_name = |<a href="sapevent:SMDFPOINT_{ ls_read-id }">{ lv_name }</a>|.
         ENDIF.
         rv_html = rv_html
-          && |<div class="row">{ lv_name } |
-          && |<span class="k-sql">&#8592; { escape( ls_source-text ) }</span> |
-          && |<span class="ln">{ escape( ls_source-owner ) }</span></div>|.
+          && |<div class="row" title="{ escape( ls_read-stmt ) }">{ lv_name } |
+          && |<span class="ln">{ escape( ls_read-owner ) }</span></div>|.
       ENDLOOP.
     ENDIF.
 

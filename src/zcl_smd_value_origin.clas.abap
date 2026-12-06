@@ -71,6 +71,10 @@ CLASS zcl_smd_value_origin DEFINITION
     TYPES: BEGIN OF ts_source,
              var   TYPE string,
              text  TYPE string,
+             "the statement as it stands in the source. Several variables
+             "come out of one read, and that is what groups them into one
+             "line - TEXT is cut down per variable and differs between them
+             stmt  TYPE string,
              owner TYPE string,
              "the point of the read, so the name can be jumped from
              id    TYPE i,
@@ -1169,6 +1173,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       var   = i_var
       text  = COND string( WHEN lv_short IS NOT INITIAL
                            THEN lv_short ELSE is_stmt-text )
+      stmt  = is_stmt-text
       id    = lv_rows
       owner = COND string( WHEN is_unit-owner IS NOT INITIAL
                            THEN is_unit-owner
