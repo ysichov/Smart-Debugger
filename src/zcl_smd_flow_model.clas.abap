@@ -1416,14 +1416,28 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD build_history.
 
     TYPES: BEGIN OF lty_frame,
-             level TYPE i,
-             key   TYPE string,
-             owner TYPE string,
-             node  TYPE i,
+             level  TYPE i,
+             key    TYPE string,
+             owner  TYPE string,
+             node   TYPE i,
+             "the line last written out for this frame. One statement the
+             "run visits twice over with nothing in between - a SELECT that
+             "comes back for the next row - belongs in the tree once
+             shown  TYPE i,
+             "the nesting the unit's own body sits at, so the indent counts
+             "from the method and not from the program
+             base   TYPE i,
+             based  TYPE abap_bool,
+             "closing lines of the blocks the run is inside, innermost last.
+             "ENDIF, ENDLOOP and ENDSELECT mostly reach the history as no
+             "step of their own, so they are written out from here when a
+             "later line shows the run has left the block
+             closes TYPE STANDARD TABLE OF i WITH EMPTY KEY,
            END OF lty_frame.
 
     DATA: lt_frame TYPE STANDARD TABLE OF lty_frame WITH EMPTY KEY,
-          ls_frame TYPE lty_frame.
+          ls_frame TYPE lty_frame,
+          lo_stmt  TYPE REF TO zcl_smd_stmt.
 
     DATA(lv_root) = add_node( i_parent  = 0
                               i_level   = 0
@@ -1492,6 +1506,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
+        CLEAR ls_frame.
         ls_frame-level = lv_level.
         ls_frame-key   = lv_key.
         ls_frame-owner = lv_owner.
@@ -1518,7 +1533,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       lv_last_include = ls_step-include.
       lv_last_line = ls_step-line.
 
-      READ TABLE lt_frame INTO ls_top INDEX lines( lt_frame ).
+      READ TABLE lt_frame ASSIGNING FIELD-SYMBOL(<ls_cur>) INDEX lines( lt_frame ).
       CHECK sy-subrc = 0.
 
       DATA(ls_src) = source( ls_step-include ).
@@ -1527,33 +1542,104 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       DATA(lv_text) = line_text( is_src = ls_src i_line = ls_step-line ).
       CHECK lv_text IS NOT INITIAL.
 
-      IF mv_mode = c_mode_logic.
-        "only the shape of the run: the branches it went through
-        DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
-                                                         it_kw     = ls_src-t_keytokens
-                                                         io_scan   = ls_src-scan ).
-        READ TABLE lt_outline INTO DATA(ls_out) WITH KEY line = ls_step-line.
-        IF sy-subrc <> 0.
-          CONTINUE.
+      DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
+                                                       it_kw     = ls_src-t_keytokens
+                                                       io_scan   = ls_src-scan ).
+      READ TABLE lt_outline INTO DATA(ls_out) WITH KEY line = ls_step-line.
+      IF sy-subrc <> 0.
+        CONTINUE.
+      ENDIF.
+
+      READ TABLE mt_nodes INTO DATA(ls_owner_node) WITH KEY id = <ls_cur>-node.
+      CHECK sy-subrc = 0.
+
+      "the first line of the unit sets what counts as "not nested" here
+      IF <ls_cur>-based = abap_false.
+        <ls_cur>-base  = ls_out-depth.
+        <ls_cur>-based = abap_true.
+      ENDIF.
+      DATA(lv_indent) = ls_out-depth - <ls_cur>-base.
+      IF lv_indent < 0.
+        lv_indent = 0.
+      ENDIF.
+
+      "blocks the run has left: write their closers out, innermost first
+      WHILE lines( <ls_cur>-closes ) > 0.
+        DATA(lv_close) = <ls_cur>-closes[ lines( <ls_cur>-closes ) ].
+        IF ls_step-line < lv_close.
+          EXIT.
         ENDIF.
-        IF ls_out-kind <> 'O' AND ls_out-kind <> 'B' AND ls_out-kind <> 'S'.
-          CONTINUE.
+        DELETE <ls_cur>-closes INDEX lines( <ls_cur>-closes ).
+        IF ls_step-line = lv_close.
+          "the closer came as a step of its own - it is written out below
+          EXIT.
+        ENDIF.
+        READ TABLE lt_outline INTO DATA(ls_close) WITH KEY line = lv_close.
+        CHECK sy-subrc = 0.
+        DATA(lv_closetext) = line_text( is_src = ls_src i_line = lv_close ).
+        CHECK lv_closetext IS NOT INITIAL.
+        DATA(lv_closeind) = ls_close-depth - <ls_cur>-base.
+        IF lv_closeind < 0.
+          lv_closeind = 0.
+        ENDIF.
+        add_node( i_parent  = <ls_cur>-node
+                  i_level   = ls_owner_node-level + 1 + lv_closeind
+                  i_kind    = COND char1( WHEN mv_mode = c_mode_logic THEN 'B' ELSE 'S' )
+                  i_text    = lv_closetext
+                  i_include = ls_step-include
+                  i_line    = lv_close
+                  i_utype   = ls_step-eventtype
+                  i_uname   = ls_step-eventname
+                  i_owner   = <ls_cur>-owner
+                  i_step    = ls_step-step ).
+        CLEAR <ls_cur>-shown.
+      ENDWHILE.
+
+      IF mv_mode = c_mode_logic.
+        "the shape of the run - the branches it went through - and, beside
+        "them, the statements that actually change a value
+        IF ls_out-kind <> 'O' AND ls_out-kind <> 'B'
+           AND ls_out-kind <> 'S' AND ls_out-kind <> 'C'.
+          IF lo_stmt IS NOT BOUND.
+            lo_stmt = NEW zcl_smd_stmt( io_model = me ).
+          ENDIF.
+          DATA(ls_calc) = lo_stmt->at( i_include = ls_step-include
+                                       i_line    = ls_step-line ).
+          IF ls_calc-targets IS INITIAL.
+            CONTINUE.
+          ENDIF.
         ENDIF.
       ENDIF.
 
-      READ TABLE mt_nodes INTO DATA(ls_owner_node) WITH KEY id = ls_top-node.
-      CHECK sy-subrc = 0.
+      "one statement, one line in the tree, however often the run comes
+      "back to it with nothing of its own in between
+      IF <ls_cur>-shown = ls_step-line.
+        CONTINUE.
+      ENDIF.
+      <ls_cur>-shown = ls_step-line.
 
-      add_node( i_parent  = ls_top-node
-                i_level   = ls_owner_node-level + 1
+      add_node( i_parent  = <ls_cur>-node
+                i_level   = ls_owner_node-level + 1 + lv_indent
                 i_kind    = COND char1( WHEN mv_mode = c_mode_logic THEN 'B' ELSE 'S' )
                 i_text    = lv_text
                 i_include = ls_step-include
                 i_line    = ls_step-line
                 i_utype   = ls_step-eventtype
                 i_uname   = ls_step-eventname
-                i_owner   = ls_top-owner
+                i_owner   = <ls_cur>-owner
                 i_step    = ls_step-step ).
+
+      "and the block it opens is remembered, so its closer is not lost
+      IF ls_out-kind = 'O'.
+        DATA(lv_next) = ls_out-all + 1.
+        READ TABLE lt_outline INTO DATA(ls_probe) WITH KEY line = lv_next.
+        IF sy-subrc = 0 AND ls_probe-kind = 'C'.
+          IF lines( <ls_cur>-closes ) = 0
+            OR <ls_cur>-closes[ lines( <ls_cur>-closes ) ] <> lv_next.
+            APPEND lv_next TO <ls_cur>-closes.
+          ENDIF.
+        ENDIF.
+      ENDIF.
 
     ENDLOOP.
 

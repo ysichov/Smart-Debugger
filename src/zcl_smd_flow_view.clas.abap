@@ -123,6 +123,9 @@ CLASS zcl_smd_flow_view DEFINITION
       IMPORTING i_active       TYPE abap_bool
                 i_action       TYPE string
                 i_text         TYPE string
+                "! What the tab shows, spelled out. The label has to stay
+                "! short to fit the strip, so the rest goes in the hover.
+                i_hint         TYPE string OPTIONAL
       RETURNING VALUE(rv_html) TYPE string.
 
 ENDCLASS.
@@ -194,7 +197,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
   METHOD tab.
 
     DATA(lv_class) = COND string( WHEN i_active = abap_true THEN 'tab on' ELSE 'tab' ).
-    rv_html = |<a class="{ lv_class }" href="sapevent:{ i_action }">{ escape( i_text ) }</a>|.
+    DATA(lv_hint) = COND string( WHEN i_hint IS NOT INITIAL
+                                 THEN | title="{ escape( i_hint ) }"| ).
+    rv_html = |<a class="{ lv_class }" href="sapevent:{ i_action }"{ lv_hint }>|
+           && |{ escape( i_text ) }</a>|.
 
   ENDMETHOD.
 
@@ -342,9 +348,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods )
               i_action = 'SMDFMODE_METHODS'    i_text = 'Methods' )
       && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic )
-              i_action = 'SMDFMODE_LOGIC'      i_text = 'Logic' )
+              i_action = 'SMDFMODE_LOGIC'      i_text = 'Logic'
+              i_hint   = 'Logic and calculations' )
       && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements )
-              i_action = 'SMDFMODE_STATEMENTS' i_text = 'Statements' ).
+              i_action = 'SMDFMODE_STATEMENTS' i_text = 'All'
+              i_hint   = 'All statements' ).
 
     DATA(lv_views) =
          tab( i_active = xsdbool( mv_view = c_view_flow )
