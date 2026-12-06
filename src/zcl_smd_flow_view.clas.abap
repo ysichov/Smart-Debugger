@@ -125,13 +125,22 @@ CLASS zcl_smd_flow_view DEFINITION
       IMPORTING i_text         TYPE string
       RETURNING VALUE(rv_text) TYPE string.
 
-    CLASS-METHODS tab
-      IMPORTING i_active       TYPE abap_bool
-                i_action       TYPE string
-                i_text         TYPE string
-                "! What the tab shows, spelled out. The label has to stay
-                "! short to fit the strip, so the rest goes in the hover.
-                i_hint         TYPE string OPTIONAL
+    "! One entry of a choice: the action its pick sends, the word it
+    "! carries, and what it means spelled out - the word has to stay
+    "! short, so the rest goes in the hover.
+    TYPES: BEGIN OF ts_option,
+             action TYPE string,
+             text   TYPE string,
+             hint   TYPE string,
+             active TYPE abap_bool,
+           END OF ts_option,
+           tt_option TYPE STANDARD TABLE OF ts_option WITH EMPTY KEY.
+
+    "! One choice of the panel as a list box. The chosen entry stands in
+    "! the closed box, so a choice takes the room of one word instead of
+    "! one per entry.
+    CLASS-METHODS choice
+      IMPORTING it_option      TYPE tt_option
       RETURNING VALUE(rv_html) TYPE string.
 
 ENDCLASS.
@@ -200,13 +209,18 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD tab.
+  METHOD choice.
 
-    DATA(lv_class) = COND string( WHEN i_active = abap_true THEN 'tab on' ELSE 'tab' ).
-    DATA(lv_hint) = COND string( WHEN i_hint IS NOT INITIAL
-                                 THEN | title="{ escape( i_hint ) }"| ).
-    rv_html = |<a class="{ lv_class }" href="sapevent:{ i_action }"{ lv_hint }>|
-           && |{ escape( i_text ) }</a>|.
+    rv_html = |<select onchange="location.href='sapevent:'+this.value">|.
+    LOOP AT it_option INTO DATA(ls_option).
+      rv_html = rv_html
+        && |<option value="{ ls_option-action }"|
+        && COND string( WHEN ls_option-active = abap_true THEN ' selected' )
+        && COND string( WHEN ls_option-hint IS NOT INITIAL
+                        THEN | title="{ escape( ls_option-hint ) }"| )
+        && |>{ escape( ls_option-text ) }</option>|.
+    ENDLOOP.
+    rv_html = rv_html && |</select>|.
 
   ENDMETHOD.
 
@@ -356,42 +370,46 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
   METHOD controls_html.
 
-    DATA(lv_modes) =
-         tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_classes )
-              i_action = 'SMDFMODE_CLASSES'    i_text = 'Classes' )
-      && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods )
-              i_action = 'SMDFMODE_METHODS'    i_text = 'Methods' )
-      && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic )
-              i_action = 'SMDFMODE_LOGIC'      i_text = 'Logic'
-              i_hint   = 'Logic and calculations' )
-      && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements )
-              i_action = 'SMDFMODE_STATEMENTS' i_text = 'All'
-              i_hint   = 'All statements' ).
+    DATA(lv_modes) = choice( VALUE #(
+      ( action = 'SMDFMODE_CLASSES'    text = 'Classes'
+        active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_classes ) )
+      ( action = 'SMDFMODE_METHODS'    text = 'Methods'
+        active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods ) )
+      ( action = 'SMDFMODE_LOGIC'      text = 'Logic'
+        hint   = 'Logic and calculations'
+        active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic ) )
+      ( action = 'SMDFMODE_STATEMENTS' text = 'All'
+        hint   = 'All statements'
+        active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements ) ) ) ).
 
-    DATA(lv_views) =
-         tab( i_active = xsdbool( mv_view = c_view_flow )
-              i_action = 'SMDFVIEW_FLOW'    i_text = 'FLOW' )
-      && tab( i_active = xsdbool( mv_view = c_view_deriv )
-              i_action = 'SMDFVIEW_DERIV'   i_text = 'Derivation' )
-      && tab( i_active = xsdbool( mv_view = c_view_formula )
-              i_action = 'SMDFVIEW_FORMULA' i_text = 'Formula' )
-      && COND string( WHEN mv_source = zcl_smd_flow_model=>c_src_history
-                      THEN tab( i_active = xsdbool( mv_view = c_view_log )
-                                i_action = 'SMDFVIEW_LOG' i_text = 'Log' ) ).
-
-    DATA(lv_scope) =
-         tab( i_active = xsdbool( mv_bse = abap_false )
-              i_action = 'SMDFSCOPE_FULL' i_text = 'Full' )
-      && tab( i_active = xsdbool( mv_bse = abap_true )
-              i_action = 'SMDFSCOPE_BSE'  i_text = 'BSE' ).
-
-    DATA(lv_src) = tab( i_active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_static )
-                        i_action = 'SMDFSRC_STATIC' i_text = 'Static' ).
-    IF mo_model IS BOUND AND mo_model->has_history( ) = abap_true.
-      lv_src = lv_src
-        && tab( i_active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history )
-                i_action = 'SMDFSRC_HISTORY' i_text = 'History' ).
+    DATA(lt_view) = VALUE tt_option(
+      ( action = 'SMDFVIEW_FLOW'    text = 'FLOW'
+        active = xsdbool( mv_view = c_view_flow ) )
+      ( action = 'SMDFVIEW_DERIV'   text = 'Derivation'
+        active = xsdbool( mv_view = c_view_deriv ) )
+      ( action = 'SMDFVIEW_FORMULA' text = 'Formula'
+        active = xsdbool( mv_view = c_view_formula ) ) ).
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      APPEND VALUE #( action = 'SMDFVIEW_LOG' text = 'Log'
+                      active = xsdbool( mv_view = c_view_log ) ) TO lt_view.
     ENDIF.
+    DATA(lv_views) = choice( lt_view ).
+
+    DATA(lv_scope) = choice( VALUE #(
+      ( action = 'SMDFSCOPE_FULL' text = 'Full'
+        active = xsdbool( mv_bse = abap_false ) )
+      ( action = 'SMDFSCOPE_BSE'  text = 'BSE'
+        active = xsdbool( mv_bse = abap_true ) ) ) ).
+
+    DATA(lt_src) = VALUE tt_option(
+      ( action = 'SMDFSRC_STATIC' text = 'Static'
+        active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_static ) ) ).
+    IF mo_model IS BOUND AND mo_model->has_history( ) = abap_true.
+      APPEND VALUE #( action = 'SMDFSRC_HISTORY' text = 'History'
+                      active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history ) )
+        TO lt_src.
+    ENDIF.
+    DATA(lv_src) = choice( lt_src ).
 
     "a variable is picked by double-clicking it in the variables tree,
     "which already stands open with every field of a structure in it -
@@ -428,8 +446,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDDO.
     lv_depth = lv_depth && |</select>|.
 
-    rv_html = |<div class="bar">{ lv_modes }<span class="sep"></span>{ lv_src }</div>|
-           && |<div class="bar">{ lv_views }<span class="sep"></span>{ lv_scope }</div>|
+    rv_html = |<div class="bar">{ lv_modes } { lv_src } { lv_views } { lv_scope }</div>|
            && |<div class="bar">{ lv_vars }<span class="sep"></span>|
            && |Depth: calls { lv_depth }</div>|.
 
@@ -611,24 +628,50 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ENDIF.
 
       DATA(lv_vars) = ``.
-      READ TABLE lt_bears TRANSPORTING NO FIELDS WITH KEY table_line = ls_point-id.
-      IF sy-subrc <> 0 AND ls_point-var IS NOT INITIAL
+      DATA lt_group TYPE STANDARD TABLE OF i WITH EMPTY KEY.
+      DATA lv_bearer TYPE i.
+      DATA lv_bearers TYPE i.
+      CLEAR: lt_group, lv_bearer, lv_bearers.
+
+      IF ls_point-var IS NOT INITIAL
         AND ls_point-kind = zcl_smd_value_origin=>c_kind_select.
+
+        "the fields of one read reach the tree by separate ways, so they
+        "hang under separate parents - the statement is what makes them
+        "one line, not where the walk came from
         LOOP AT lt_point INTO DATA(ls_same)
-          WHERE parent = ls_point-parent AND kind = ls_point-kind
+          WHERE kind = ls_point-kind AND include = ls_point-include
             AND line = ls_point-line AND text = ls_point-text
             AND var IS NOT INITIAL.
-          READ TABLE lt_bears TRANSPORTING NO FIELDS WITH KEY table_line = ls_same-id.
-          CHECK sy-subrc <> 0.
-          IF ls_same-id <> ls_point-id.
-            INSERT ls_same-id INTO TABLE lt_joined.
-          ENDIF.
+          APPEND ls_same-id TO lt_group.
           lv_vars = COND string( WHEN lv_vars IS INITIAL THEN ls_same-var
                                  ELSE |{ lv_vars }, { ls_same-var }| ).
+          READ TABLE lt_bears TRANSPORTING NO FIELDS WITH KEY table_line = ls_same-id.
+          IF sy-subrc = 0.
+            ADD 1 TO lv_bearers.
+            lv_bearer = ls_same-id.
+          ENDIF.
         ENDLOOP.
-        IF lv_vars = ls_point-var.
-          CLEAR lv_vars.           "it stands alone after all
+
+        IF lines( lt_group ) <= 1 OR lv_bearers > 1.
+          "nothing to join, or more than one of them has something
+          "hanging under it and a single line could not carry both
+          CLEAR lv_vars.
+        ELSE.
+          "the line is drawn where the children hang, so that they keep
+          "standing under the read they belong to
+          IF lv_bearer = 0.
+            lv_bearer = lt_group[ 1 ].
+          ENDIF.
+          IF lv_bearer <> ls_point-id.
+            INSERT ls_point-id INTO TABLE lt_joined.
+            CONTINUE.
+          ENDIF.
+          LOOP AT lt_group INTO DATA(lv_member) WHERE table_line <> lv_bearer.
+            INSERT lv_member INTO TABLE lt_joined.
+          ENDLOOP.
         ENDIF.
+
       ENDIF.
 
       DATA(lv_indent) = lv_level * 14.
@@ -815,9 +858,6 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
          |<html><head><meta charset="utf-8"><style>|
       && |body\{font:12px Arial,sans-serif;margin:4px;color:#222\}|
       && |.bar\{margin:2px 0;white-space:nowrap\}|
-      && |.tab\{display:inline-block;padding:1px 6px;margin-right:2px;border:1px solid #bbb;|
-      && |border-radius:3px;text-decoration:none;color:#333;background:#f4f4f4\}|
-      && |.tab.on\{background:#2f6fb5;border-color:#2f6fb5;color:#fff\}|
       && |.sep\{display:inline-block;width:10px\}|
       && |.row\{white-space:nowrap;line-height:16px\}|
       && |.row a\{text-decoration:none\}|
