@@ -14,9 +14,12 @@ CLASS zcl_smd_sql DEFINITION
 
   PUBLIC SECTION.
 
-    CONSTANTS: c_kind_table TYPE c LENGTH 1 VALUE 'T',
-               c_kind_view  TYPE c LENGTH 1 VALUE 'V',
-               c_kind_cds   TYPE c LENGTH 1 VALUE 'C'.
+    "! What a name of the FROM clause stands for in the dictionary.
+    TYPES tv_kind TYPE c LENGTH 1.
+
+    CONSTANTS: c_kind_table TYPE tv_kind VALUE 'T',
+               c_kind_view  TYPE tv_kind VALUE 'V',
+               c_kind_cds   TYPE tv_kind VALUE 'C'.
 
     "! How many rows one replay brings back at most.
     CONSTANTS c_max_rows TYPE i VALUE 500.
@@ -76,7 +79,7 @@ CLASS zcl_smd_sql DEFINITION
     "! What the name stands for in the dictionary, blank when nothing.
     CLASS-METHODS kind_of
       IMPORTING i_name         TYPE tabname
-      RETURNING VALUE(rv_kind) TYPE c.
+      RETURNING VALUE(rv_kind) TYPE tv_kind.
 
     "! The result structure of the query and its column list. Fills
     "! CS_QUERY-FIELDS; clears OK and sets ERR when a table is unknown.
