@@ -1629,10 +1629,18 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
           IF sy-subrc = 0.
             CONTINUE.
           ENDIF.
-          APPEND VALUE ts_var_unit(
-            name = lv_target
-            unit = unit_at( i_include = ls_node-include
-                            i_line    = ls_stmt-line ) ) TO mt_var_unit.
+          DATA(ls_where) = unit_at( i_include = ls_node-include
+                                    i_line    = ls_stmt-line ).
+          "a statement outside every routine - a report's START-OF-SELECTION
+          "among them - still belongs to its include, and that is where its
+          "declaration is
+          IF ls_where-include IS INITIAL.
+            ls_where-include = ls_node-include.
+            ls_where-utype   = 'PROGRAM'.
+            ls_where-owner   = CONV string( ls_node-include ).
+          ENDIF.
+          APPEND VALUE ts_var_unit( name = lv_target
+                                    unit = ls_where ) TO mt_var_unit.
         ENDLOOP.
       ENDLOOP.
     ENDLOOP.
