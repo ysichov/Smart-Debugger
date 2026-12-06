@@ -349,6 +349,16 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING it_expr TYPE tt_tok
       RETURNING VALUE(rv_method) TYPE string.
 
+    "! The pair a call written short - get_shipment( lv_x ) - leaves
+    "! unsaid. It names no formal parameter, and ABAP allows that for one
+    "! argument only, so the argument belongs to the one importing
+    "! parameter of the callee. Without the pair the walk reaches that
+    "! parameter inside the callee with nothing to follow it back to.
+    METHODS short_bind
+      IMPORTING is_stmt        TYPE ts_stmt
+                is_call        TYPE zcl_smd_flow_model=>ts_call
+      RETURNING VALUE(rt_bind) TYPE zcl_smd_stmt=>tt_bind.
+
     "! The branches the statement at I_INDEX sits in, outermost first.
     METHODS conds_at
       IMPORTING it_stmt        TYPE tt_stmt
@@ -1158,15 +1168,13 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     DATA(lv_tables) = concat_lines_of( table = lt_table sep = `, ` ).
 
-    DATA(lv_rows) = add_point(
-      i_parent = i_parent
-      i_level  = i_level
-      i_kind   = c_kind_data
-      i_var    = i_var
-      is_unit  = is_unit
-      i_line   = is_stmt-line
-      i_text   = |Database rows: { lv_tables }|
-      i_note   = `contents and sy-subrc need a run to be known` ).
+    "the read itself already stands in the tree with its own line - the
+    "warning belongs on it, not on a child that repeats it
+    READ TABLE mt_point ASSIGNING FIELD-SYMBOL(<ls_read>) WITH KEY id = i_parent.
+    IF sy-subrc = 0.
+      <ls_read>-note = |rows of { lv_tables }: contents and sy-subrc |
+                    && |need a run to be known|.
+    ENDIF.
 
     DATA(lv_short) = short_select( it_tok = lt_tok i_var = i_var ).
     DATA(ls_src) = VALUE ts_source(
@@ -1174,7 +1182,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       text  = COND string( WHEN lv_short IS NOT INITIAL
                            THEN lv_short ELSE is_stmt-text )
       stmt  = is_stmt-text
-      id    = lv_rows
+      id    = i_parent
       owner = COND string( WHEN is_unit-owner IS NOT INITIAL
                            THEN is_unit-owner
                            ELSE CONV string( is_unit-include ) ) ).
@@ -1189,6 +1197,20 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     "the host variables it is given - everything the WHERE rests on
     DATA(lv_into) = find_tok( it_tok = lt_tok i_kw = 'INTO' ).
+
+    "where the target of the INTO stands. It need not follow the keyword
+    "at once - INTO CORRESPONDING FIELDS OF @rs_context - and everything
+    "up to it belongs to the write, not to what the read is given
+    DATA(lv_tgt) = 0.
+    IF lv_into > 0.
+      lv_tgt = lv_into + 1.
+      DATA(lv_spell) = tok( it_tok = lt_tok i_index = lv_tgt ).
+      WHILE lv_spell = 'TABLE' OR lv_spell = 'CORRESPONDING'
+         OR lv_spell = 'FIELDS' OR lv_spell = 'OF' OR lv_spell = '@'.
+        ADD 1 TO lv_tgt.
+        lv_spell = tok( it_tok = lt_tok i_index = lv_tgt ).
+      ENDWHILE.
+    ENDIF.
     LOOP AT lt_tok INTO DATA(ls_tok).
       DATA(lv_at) = sy-tabix.
       "only an escaped host variable is certainly a value of the program -
@@ -1202,7 +1224,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         CONTINUE.
       ENDIF.
       "the target of the INTO is the value itself, not an input
-      CHECK lv_into = 0 OR lv_at < lv_into OR lv_at > lv_into + 2.
+      CHECK lv_into = 0 OR lv_at < lv_into OR lv_at > lv_tgt.
       CHECK lv_read IS NOT INITIAL.
       CHECK lv_read(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_<'.
       CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
@@ -1213,6 +1235,59 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
              i_level  = i_level
              i_left   = i_left
              it_path  = it_path ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD short_bind.
+
+    DATA(lv_depth) = 0.
+    DATA(lv_open) = abap_false.
+    DATA lt_arg TYPE tt_tok.
+
+    LOOP AT is_stmt-toks INTO DATA(ls_short).
+
+      IF ls_short-type = 'S'.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_open = abap_false.
+        "the token that opens this call: RECEIVER->NAME( or NAME(
+        CHECK ls_short-str CS '('.
+        DATA(lv_called) = ls_short-str.
+        REPLACE ALL OCCURRENCES OF '=>' IN lv_called WITH '->'.
+        IF lv_called CS '->'.
+          SPLIT lv_called AT '->' INTO DATA(lv_recv) lv_called.
+        ENDIF.
+        SPLIT lv_called AT '(' INTO lv_called DATA(lv_rest).
+        CHECK to_upper( lv_called ) = to_upper( is_call-uname ).
+        lv_open = abap_true.
+        lv_depth = 1.
+        CONTINUE.
+      ENDIF.
+
+      lv_depth = lv_depth + count( val = ls_short-str sub = '(' )
+                          - count( val = ls_short-str sub = ')' ).
+      IF lv_depth <= 0.
+        EXIT.
+      ENDIF.
+      APPEND ls_short TO lt_arg.
+
+    ENDLOOP.
+
+    "one name and nothing else. Anything more is a named pair, an
+    "expression or a nested call, and none of those is the short form
+    CHECK lines( lt_arg ) = 1.
+    CHECK is_name( lt_arg[ 1 ] ) = abap_true.
+
+    DATA(lt_param) = mo_model->parameters_of( is_call-target ).
+    LOOP AT lt_param INTO DATA(ls_only)
+      WHERE kind = cl_abap_objectdescr=>importing.
+      rt_bind = VALUE #( ( formal = ls_only-name
+                           actual = lt_arg[ 1 ]-str
+                           mode   = 'EXPORTING' ) ).
+      EXIT.
     ENDLOOP.
 
   ENDMETHOD.
@@ -1331,9 +1406,13 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                    i_cond = |IF implementation = { ls_call-target-owner }| ).
       ENDIF.
 
+      DATA(lt_bind) = ls_parsed-binds.
+      IF lt_bind IS INITIAL.
+        lt_bind = short_bind( is_stmt = is_stmt is_call = ls_call ).
+      ENDIF.
       DATA(ls_frame) = VALUE ts_frame( callee = ls_call-target caller = is_unit
                                        line = is_stmt-line budget = i_left
-                                       binds = ls_parsed-binds ).
+                                       binds = lt_bind ).
       APPEND ls_frame TO mt_frame.
       DATA(lt_params) = mo_model->parameters_of( ls_call-target ).
       DATA(lv_outputs) = 0.

@@ -566,6 +566,19 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    "one read fills several fields, and the walk reaches it once per
+    "field. The lines are the same line, so the fields are listed on one
+    "of them and the statement moves into the hover. Only points with
+    "nothing under them are joined: a point with children has to keep
+    "its own line for them to hang from
+    DATA lt_bears TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+    LOOP AT lt_point INTO DATA(ls_any).
+      IF ls_any-parent <> 0.
+        INSERT ls_any-parent INTO TABLE lt_bears.
+      ENDIF.
+    ENDLOOP.
+    DATA lt_joined TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+
     LOOP AT lt_point INTO DATA(ls_point).
       DATA(lv_parent) = ls_point-parent.
       DATA(lv_level) = 0.
@@ -592,6 +605,32 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                 AND ls_point-parent <> 0 ) ).
         CONTINUE.
       ENDIF.
+      READ TABLE lt_joined TRANSPORTING NO FIELDS WITH KEY table_line = ls_point-id.
+      IF sy-subrc = 0.
+        CONTINUE.
+      ENDIF.
+
+      DATA(lv_vars) = ``.
+      READ TABLE lt_bears TRANSPORTING NO FIELDS WITH KEY table_line = ls_point-id.
+      IF sy-subrc <> 0 AND ls_point-var IS NOT INITIAL
+        AND ls_point-kind = zcl_smd_value_origin=>c_kind_select.
+        LOOP AT lt_point INTO DATA(ls_same)
+          WHERE parent = ls_point-parent AND kind = ls_point-kind
+            AND line = ls_point-line AND text = ls_point-text
+            AND var IS NOT INITIAL.
+          READ TABLE lt_bears TRANSPORTING NO FIELDS WITH KEY table_line = ls_same-id.
+          CHECK sy-subrc <> 0.
+          IF ls_same-id <> ls_point-id.
+            INSERT ls_same-id INTO TABLE lt_joined.
+          ENDIF.
+          lv_vars = COND string( WHEN lv_vars IS INITIAL THEN ls_same-var
+                                 ELSE |{ lv_vars }, { ls_same-var }| ).
+        ENDLOOP.
+        IF lv_vars = ls_point-var.
+          CLEAR lv_vars.           "it stands alone after all
+        ENDIF.
+      ENDIF.
+
       DATA(lv_indent) = lv_level * 14.
 
       DATA(lv_kcls) = SWITCH string( ls_point-kind
@@ -610,6 +649,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       IF ls_point-kind = zcl_smd_value_origin=>c_kind_cond
         OR ls_point-kind = zcl_smd_value_origin=>c_kind_loop.
         lv_label = |<i>{ escape( ls_point-text ) }</i>|.
+      ELSEIF lv_vars IS NOT INITIAL.
+        lv_label = |<b>{ escape( lv_vars ) }</b>|.
       ELSEIF ls_point-var IS NOT INITIAL.
         lv_label = |<b>{ escape( ls_point-var ) }</b>|.
         IF ls_point-part IS NOT INITIAL.
@@ -622,13 +663,24 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         lv_label = escape( ls_point-text ).
       ENDIF.
 
+      DATA(lv_at) = ``.
       IF ls_point-line > 0.
-        IF ls_point-kind <> zcl_smd_value_origin=>c_kind_cond
+        IF lv_vars IS INITIAL
+          AND ls_point-kind <> zcl_smd_value_origin=>c_kind_cond
           AND ls_point-kind <> zcl_smd_value_origin=>c_kind_loop
           AND ls_point-var IS NOT INITIAL.
           lv_label = |{ lv_label } = { escape( ls_point-text ) }|.
         ENDIF.
-        lv_label = |{ lv_label } <span class="ln">{ ls_point-uname }:{ ls_point-line }</span>|.
+        "where it stands goes in the hover, without the line: the row is
+        "about the value, and the click opens the place itself. A row that
+        "carries several fields takes the statement there too
+        DATA(lv_hover) = COND string(
+          WHEN lv_vars IS NOT INITIAL
+          THEN |{ condense( ls_point-text ) } - { ls_point-uname }|
+          ELSE ls_point-uname ).
+        IF lv_hover IS NOT INITIAL.
+          lv_at = | title="{ escape( lv_hover ) }"|.
+        ENDIF.
         IF ls_point-step > 0.
           lv_label = |{ lv_label } <span class="ln">step { ls_point-step }</span>|.
         ENDIF.
@@ -638,7 +690,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ENDIF.
       rv_html = rv_html
         && |<div class="row" style="margin-left:{ lv_indent }px">|
-        && |<a class="{ lv_kcls }" href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|
+        && |<a class="{ lv_kcls }"{ lv_at } href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|
         && |</div>|.
     ENDLOOP.
 
