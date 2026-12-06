@@ -41,6 +41,11 @@ echo "Preparing entrypoint..."
 # be renamed to match, otherwise abapmerge silently passes the file through
 # unmerged (no error, just no classes injected).
 cp "$SD_SRC/z_smart_debugger.prog.abap" "$TARGET_SRC/z_smart_debugger_script.prog.abap"
+# The script source carries "REPORT rstpda_script_template." - that is what the
+# SAP debugger wants to see in a persistent script. abapmerge wants the name of
+# the entrypoint file instead, so the working copy gets it here. The build then
+# does not care what stands in line 2 of the script.
+sed -i '' '2s/.*/REPORT  z_smart_debugger_script./' "$TARGET_SRC/z_smart_debugger_script.prog.abap"
 
 echo "Running abapmerge..."
 cd "$TARGET_DIR"

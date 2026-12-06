@@ -3,24 +3,9 @@
 REPORT  z_smart_debugger_script.
 
 *<SCRIPT:HEADER>
-*<SCRIPTNAME>Z_SMART_DEBUGGER_SCRIPT</SCRIPTNAME>
-*<SCRIPT_CLASS>lcl_debugger_script</SCRIPT_CLASS>
+*<SCRIPTNAME>Z_SMART_DEBUGGER</SCRIPTNAME>
+*<SCRIPT_CLASS>LCL_DEBUGGER_SCRIPT</SCRIPT_CLASS>
 *<SINGLE_RUN>X</SINGLE_RUN>
-
-*</SCRIPT:HEADER>
-
-*<SCRIPT:PRESETTINGS>
-
-*</SCRIPT:PRESETTINGS>
-
-*<SCRIPT:SCRIPT_CLASS>
-*<SCRIPT:PERSISTENT>
-
-*<SCRIPT:HEADER>
-*<SCRIPTNAME>Z_SMART_DEBUGGER_TEST</SCRIPTNAME>
-*<SCRIPT_CLASS>lcl_debugger_script</SCRIPT_CLASS>
-*<SCRIPT_COMMENT>Debugger Skript: Default Template</SCRIPT_COMMENT>
-*<SINGLE_STEP>X</SINGLE_STEP>
 
 *</SCRIPT:HEADER>
 
@@ -993,7 +978,15 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
           m_action_start_stack TYPE i, "stack level captured when an F6/F8 command starts
           mr_statements     TYPE RANGE OF string.
 
+    "! The set of variables picked in the variables tree changed - one
+    "! was added, taken away, or all of them were dropped. Raised by
+    "! whoever changed MT_SELECTED_VAR, so a panel that follows the
+    "! picks redraws without the two of them knowing about each other.
+    EVENTS selection_changed.
+
     METHODS:
+      "! Announces that MT_SELECTED_VAR changed.
+      notify_selection,
       run_script,
       run_script_hist IMPORTING i_step  TYPE i OPTIONAL
                       EXPORTING es_stop TYPE xfeld
@@ -1243,6 +1236,9 @@ CLASS zcl_smd_flow_model DEFINITION
              utype   TYPE string,
              uname   TYPE string,
              owner   TYPE string,
+             intf    TYPE string,
+             call_include TYPE program,
+             call_line    TYPE i,
              step    TYPE i,       " recorded step, 0 when the tree is static
              bse     TYPE abap_bool,
            END OF ts_node,
@@ -1254,10 +1250,12 @@ CLASS zcl_smd_flow_model DEFINITION
     " such a call is shown as a leaf, never silently dropped.
     TYPES: BEGIN OF ts_call,
              line    TYPE i,
+             include TYPE program,
              text    TYPE string,
              utype   TYPE string,
              uname   TYPE string,
              owner   TYPE string,
+             intf    TYPE string,
              target  TYPE ts_unit,
            END OF ts_call,
            tt_call TYPE STANDARD TABLE OF ts_call WITH EMPTY KEY.
@@ -1339,6 +1337,12 @@ CLASS zcl_smd_flow_model DEFINITION
       IMPORTING i_intf  TYPE string
                 i_class TYPE string.
 
+    "! The class chosen with SET_IMPL, or the single Z implementation.
+    "! Empty when no implementation can be picked.
+    METHODS impl_of
+      IMPORTING i_intf          TYPE string
+      RETURNING VALUE(rv_class) TYPE string.
+
   PRIVATE SECTION.
 
     TYPES: BEGIN OF ts_impl,
@@ -1377,12 +1381,6 @@ CLASS zcl_smd_flow_model DEFINITION
                 i_owner      TYPE string OPTIONAL
                 i_step       TYPE i OPTIONAL
       RETURNING VALUE(rv_id) TYPE i.
-
-    "! The class an interface call is followed into: the one chosen with
-    "! SET_IMPL, or the single Z implementation. Empty otherwise.
-    METHODS impl_of
-      IMPORTING i_intf          TYPE string
-      RETURNING VALUE(rv_class) TYPE string.
 
     "! Builds the tree out of the recording instead of the source.
     METHODS build_history.
@@ -1443,6 +1441,7 @@ CLASS zcl_smd_flow_model DEFINITION
     METHODS returning_class
       IMPORTING i_class         TYPE string
                 i_method        TYPE string
+                i_parameter     TYPE string OPTIONAL
       RETURNING VALUE(rv_class) TYPE string.
 
     "! Include that holds the body of a function module.
@@ -1486,6 +1485,12 @@ CLASS zcl_smd_flow_view DEFINITION
     METHODS hnd_sapevent FOR EVENT sapevent OF cl_gui_html_viewer
       IMPORTING action frame getdata postdata query_table.
 
+    "! The variables tree got a new pick, or lost one. The panel follows
+    "! those picks, so it redraws - while it is on screen; hidden, it
+    "! redraws when it is shown again.
+    METHODS hnd_selection FOR EVENT selection_changed
+      OF zcl_smd_debugger_base.
+
   PRIVATE SECTION.
 
     DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
@@ -1499,7 +1504,16 @@ CLASS zcl_smd_flow_view DEFINITION
           mv_bse      TYPE abap_bool,
           mv_depth    TYPE i,
           mv_var      TYPE string,
+          "! The empty entry of the list was chosen: the panel follows no
+          "! variable until one is picked again. Without it every redraw
+          "! would put the first pick back and the entry could not stick.
+          mv_off      TYPE abap_bool,
+          mv_visible  TYPE abap_bool,
+          "! The variables marked in the tree: what the list offers.
           mt_vars     TYPE string_table,
+          "! The same set as the previous refresh saw it. A name that was
+          "! not in it is a fresh click, and that is what the user wants.
+          mt_picked   TYPE string_table,
           mt_nodes    TYPE zcl_smd_flow_model=>tt_node.
 
     METHODS render.
@@ -1528,6 +1542,13 @@ CLASS zcl_smd_flow_view DEFINITION
 
     METHODS controls_html
       RETURNING VALUE(rv_html) TYPE string.
+
+    "! The variables the session is following: the ones double-clicked in
+    "! the variables tree. That tree is the one place a variable is
+    "! picked - with its whole structure already open in it - so the
+    "! panel never builds a list of its own, it only offers the picks
+    "! back, to step through them one at a time.
+    METHODS pick_vars.
 
     METHODS mark_bse.
 
@@ -1696,12 +1717,7 @@ CLASS zcl_smd_hist_search DEFINITION
     "the armed search stopped the live run - take over its hits
     METHODS refresh_live_hits .
 
-    "! Variables the user put into the search criteria. The flow panel
-    "! offers them first in its value selector, because they are the ones
-    "! the session is about.
-    CLASS-METHODS criteria_names
-      RETURNING
-        VALUE(rt_name) TYPE string_table .
+    METHODS criteria_changed FOR EVENT data_changed_finished OF cl_gui_alv_grid.
 
     "! Show or hide the hit list. The flow trees share its container, so
     "! only one of the two is on screen at a time.
@@ -2552,6 +2568,13 @@ CLASS zcl_smd_rtti_tree DEFINITION FINAL CREATE PUBLIC.
     METHODS hndl_item_double_click FOR EVENT item_double_click OF cl_gui_alv_tree
       IMPORTING node_key fieldname.
 
+    "! Shows what a variable holds: a table in its own window, a string
+    "! in the text viewer. Nothing else can be shown that way, and then
+    "! nothing happens - picking the variable is the name column's job,
+    "! and the two must not blur into one another again.
+    METHODS open_value
+      IMPORTING i_node_key TYPE lvc_nkey.
+
     METHODS hndl_user_command FOR EVENT function_selected OF cl_gui_toolbar
       IMPORTING fcode.
 
@@ -2863,6 +2886,10 @@ CLASS zcl_smd_value_origin DEFINITION
     TYPES: BEGIN OF ts_source,
              var   TYPE string,
              text  TYPE string,
+             "the statement as it stands in the source. Several variables
+             "come out of one read, and that is what groups them into one
+             "line - TEXT is cut down per variable and differs between them
+             stmt  TYPE string,
              owner TYPE string,
              "the point of the read, so the name can be jumped from
              id    TYPE i,
@@ -3562,6 +3589,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
     mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
     mo_debugger->mo_tree_local->display( ).
+
+    mo_debugger->notify_selection( ).
 
   ENDMETHOD.
   METHOD open_flow.
@@ -4950,6 +4979,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       var   = i_var
       text  = COND string( WHEN lv_short IS NOT INITIAL
                            THEN lv_short ELSE is_stmt-text )
+      stmt  = is_stmt-text
       id    = lv_rows
       owner = COND string( WHEN is_unit-owner IS NOT INITIAL
                            THEN is_unit-owner
@@ -9891,7 +9921,15 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
   ENDMETHOD.
   METHOD hndl_item_double_click.
-    hndl_double_click( node_key ).
+
+    "which column the double-click landed in says what it means: the
+    "value is about the value, the name is about the variable
+    IF fieldname = 'VALUE'.
+      open_value( node_key ).
+    ELSE.
+      hndl_double_click( node_key ).
+    ENDIF.
+
   ENDMETHOD.
 
   METHOD hndl_double_click.
@@ -9921,8 +9959,19 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
+    "say that the picks moved, in both directions - one added to step
+    "through, or one taken away. Who listens is not this tree's business
+    mo_debugger->notify_selection( ).
+
+  ENDMETHOD.
+  METHOD open_value.
+
+    READ TABLE mt_vars WITH KEY key = i_node_key INTO DATA(var).
+    CHECK sy-subrc = 0 AND var-name IS NOT INITIAL AND var-ref IS BOUND.
+
+    DATA(lv_name) = CONV string( var-name ).
+
     "a table opens in its own window, a string in the text viewer
-    READ TABLE mt_vars WITH KEY key = node_key INTO var.
     CASE var-type.
       WHEN OTHERS.
         DATA(lv_kind) = cl_abap_typedescr=>describe_by_data_ref( var-ref )->kind.
@@ -11774,21 +11823,50 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     "--- the statements, in the order they ran
     DATA(lv_steps) = ``.
+    DATA lt_stmt_seen TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
+    DATA lt_fields TYPE string_table.
     LOOP AT lt_change INTO ls_node.
+
+      "one statement, one step. A SELECT fills several fields at one stop,
+      "and so do a structure move and a call that changes a structure -
+      "the record keeps all of those component by component, and one
+      "command listed six times is still one command
+      DATA(lv_stmt_key) = |{ ls_node-stop }/{ ls_node-include }/|
+                       && |{ ls_node-line }/{ ls_node-text }|.
+      INSERT lv_stmt_key INTO TABLE lt_stmt_seen.
+      IF sy-subrc <> 0.
+        CONTINUE.
+      ENDIF.
+
+      CLEAR lt_fields.
+      LOOP AT lt_change INTO DATA(ls_field)
+        WHERE stop = ls_node-stop AND include = ls_node-include
+          AND line = ls_node-line AND text = ls_node-text.
+        DATA(lv_field) = named( i_name  = ls_field-var
+                                i_value = ls_field-value
+                                i_id    = ls_field-id ).
+        IF mv_values = abap_false OR ls_field-pending = abap_true.
+          lv_field = |{ lv_field } (value unavailable)|.
+        ENDIF.
+        APPEND lv_field TO lt_fields.
+      ENDLOOP.
+
+      "the derivation of a single target is the point of the step, so it
+      "stays on the line. The statement as written never does: it is long,
+      "it is the same on every field it set, and the hover holds it
       DATA(lv_what) = ``.
-      IF ls_node-has_rhs = abap_true.
+      IF lines( lt_fields ) = 1 AND ls_node-has_rhs = abap_true.
         DATA(lv_keep) = mv_show.
         DATA(lv_keepn) = mv_num.
         CLEAR: mv_show, mv_num.
-        lv_what = step_text( ls_node-id ).
+        lv_what = | { equals( ls_node-id ) } { step_text( ls_node-id ) }|.
         mv_show = lv_keep.
         mv_num  = lv_keepn.
-      ELSE.
-        lv_what = source_text( ls_node-text ).
       ENDIF.
-      lv_steps = |{ lv_steps }<li><code>|
-        && |{ named( i_name = ls_node-var i_value = ls_node-value i_id = ls_node-id ) } |
-        && |{ equals( ls_node-id ) } { lv_what }</code> <span class="edge">|
+
+      lv_steps = |{ lv_steps }<li title="{ esc( condense( ls_node-text ) ) }">|
+        && |<code>{ concat_lines_of( table = lt_fields sep = `, ` ) }|
+        && |{ lv_what }</code> <span class="edge">|
         && |{ esc( where( ls_node-id ) ) }</span></li>|.
     ENDLOOP.
 
@@ -13171,7 +13249,8 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     SET HANDLER handle_toolbar
                 handle_user_command
-                handle_button_click FOR mo_alv.
+                handle_button_click
+                criteria_changed FOR mo_alv.
 
     CALL METHOD mo_alv->set_table_for_first_display
       EXPORTING
@@ -13180,6 +13259,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
         it_outtab       = mt_crit
         it_fieldcatalog = lt_fcat.
 
+    mo_alv->register_edit_event( cl_gui_alv_grid=>mc_evt_modified ).
     mo_alv->set_toolbar_interactive( ).
 
     "-------------------------------------------------------------- hit list
@@ -13358,21 +13438,8 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     show_hit( 1 ).
 
   ENDMETHOD.
-  METHOD criteria_names.
-
-    LOOP AT st_crit INTO DATA(ls_crit).
-      DATA(lv_name) = to_upper( condense( CONV string( ls_crit-variable ) ) ).
-      CHECK lv_name IS NOT INITIAL.
-      DATA(lv_field) = to_upper( condense( CONV string( ls_crit-field ) ) ).
-      IF lv_field IS NOT INITIAL.
-        lv_name = |{ lv_name }-{ lv_field }|.
-      ENDIF.
-      READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
-      IF sy-subrc <> 0.
-        APPEND lv_name TO rt_name.
-      ENDIF.
-    ENDLOOP.
-
+  METHOD criteria_changed.
+    st_crit = mt_crit.
   ENDMETHOD.
   METHOD show_hits.
 
@@ -14112,16 +14179,25 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     mo_html->set_registered_events(
       VALUE #( ( eventid = mo_html->m_id_sapevent ) ) ).
     SET HANDLER me->hnd_sapevent FOR mo_html.
+    SET HANDLER me->hnd_selection FOR mo_debugger.
 
   ENDMETHOD.
   METHOD set_visible.
 
     CHECK mo_html IS BOUND.
+    mv_visible = i_visible.
     IF i_visible = abap_true.
       mo_html->set_visible( abap_true ).
     ELSE.
       mo_html->set_visible( abap_false ).
     ENDIF.
+
+  ENDMETHOD.
+  METHOD hnd_selection.
+
+    CHECK mv_visible = abap_true.
+
+    refresh( ).
 
   ENDMETHOD.
   METHOD escape.
@@ -14158,39 +14234,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                                 i_depth  = mv_depth
                                 i_source = mv_source ).
 
-    IF mv_source = zcl_smd_flow_model=>c_src_history.
-      CLEAR mt_vars.
-      LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
-        DATA(lv_hist_name) = to_upper( condense( CONV string( ls_hist-name ) ) ).
-        CHECK lv_hist_name IS NOT INITIAL.
-        READ TABLE mt_vars TRANSPORTING NO FIELDS WITH KEY table_line = lv_hist_name.
-        IF sy-subrc <> 0.
-          APPEND lv_hist_name TO mt_vars.
-        ENDIF.
-      ENDLOOP.
-      SORT mt_vars.
-    ELSE.
-      mt_vars = mo_model->variables( mv_depth ).
-    ENDIF.
-
-    "once the search criteria name variables, those are the only ones the
-    "panel offers: they are what the session is after. With no criteria
-    "there is nothing to narrow to, so the whole list stays.
-    DATA(lt_crit) = zcl_smd_hist_search=>criteria_names( ).
-    IF lt_crit IS NOT INITIAL.
-      mt_vars = lt_crit.
-    ENDIF.
-
-    IF mv_var IS NOT INITIAL.
-      READ TABLE mt_vars TRANSPORTING NO FIELDS WITH KEY table_line = mv_var.
-      IF sy-subrc <> 0.
-        CLEAR mv_var. "the criteria changed under the old choice
-      ENDIF.
-    ENDIF.
-
-    IF mv_var IS INITIAL AND mt_vars IS NOT INITIAL.
-      mv_var = mt_vars[ 1 ].
-    ENDIF.
+    pick_vars( ).
 
     IF mv_var IS NOT INITIAL
       AND ( mv_bse = abap_true OR mv_view <> c_view_flow ).
@@ -14216,6 +14260,47 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     render( ).
+
+  ENDMETHOD.
+  METHOD pick_vars.
+
+    DATA lt_now TYPE string_table.
+
+    LOOP AT mo_debugger->mt_selected_var INTO DATA(ls_sel).
+      DATA(lv_name) = to_upper( condense( ls_sel-name ) ).
+      CHECK lv_name IS NOT INITIAL.
+      READ TABLE lt_now TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+      IF sy-subrc <> 0.
+        APPEND lv_name TO lt_now.
+      ENDIF.
+    ENDLOOP.
+
+    "a name that was not marked at the last refresh is a fresh click in
+    "the tree, and that is the one the user has just asked about - which
+    "also takes the panel off the empty entry
+    LOOP AT lt_now INTO lv_name.
+      READ TABLE mt_picked TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
+      IF sy-subrc <> 0.
+        mv_var = lv_name.
+        CLEAR mv_off.
+      ENDIF.
+    ENDLOOP.
+
+    mt_vars   = lt_now.
+    mt_picked = lt_now.
+
+    "the choice stands while it stays marked; unmarking it falls back to
+    "whatever is still picked
+    IF mv_var IS NOT INITIAL.
+      READ TABLE mt_vars TRANSPORTING NO FIELDS WITH KEY table_line = mv_var.
+      IF sy-subrc <> 0.
+        CLEAR mv_var.
+      ENDIF.
+    ENDIF.
+
+    IF mv_var IS INITIAL AND mv_off = abap_false AND mt_vars IS NOT INITIAL.
+      mv_var = mt_vars[ 1 ].
+    ENDIF.
 
   ENDMETHOD.
   METHOD mark_bse.
@@ -14296,13 +14381,26 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                 i_action = 'SMDFSRC_HISTORY' i_text = 'History' ).
     ENDIF.
 
-    DATA(lv_vars) = |<select onchange="location.href='sapevent:SMDFVAR_'+this.value">|.
-    LOOP AT mt_vars INTO DATA(lv_name).
-      DATA(lv_index) = sy-tabix.
-      DATA(lv_sel) = COND string( WHEN lv_name = mv_var THEN ' selected' ELSE '' ).
-      lv_vars = lv_vars && |<option value="{ lv_index }"{ lv_sel }>{ escape( lv_name ) }</option>|.
-    ENDLOOP.
-    lv_vars = lv_vars && |</select>|.
+    "a variable is picked by double-clicking it in the variables tree,
+    "which already stands open with every field of a structure in it -
+    "the list only steps through the picks, one at a time
+    DATA lv_vars TYPE string.
+    IF mt_vars IS INITIAL.
+      lv_vars = |<span class="ext">double-click a variable in the tree</span>|.
+    ELSE.
+      lv_vars = |<select onchange="location.href='sapevent:SMDFVAR_'+this.value">|
+             "the empty entry is how the panel is switched off: it follows
+             "no variable until one is picked again
+             && |<option value="0"{ COND string( WHEN mv_var IS INITIAL
+                                                  THEN ' selected' ) }>&nbsp;</option>|.
+      LOOP AT mt_vars INTO DATA(lv_one).
+        DATA(lv_index) = sy-tabix.
+        DATA(lv_sel) = COND string( WHEN lv_one = mv_var THEN ' selected' ELSE '' ).
+        lv_vars = lv_vars
+               && |<option value="{ lv_index }"{ lv_sel }>{ escape( lv_one ) }</option>|.
+      ENDLOOP.
+      lv_vars = lv_vars && |</select>|.
+    ENDIF.
 
     DATA(lv_depth) = |<select onchange="location.href='sapevent:SMDFDEPTH_'+this.value">|.
     DO 9 TIMES.
@@ -14350,25 +14448,26 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         lv_label = |{ lv_label } <span class="ln">{ ls_node-line }</span>|.
       ENDIF.
       DATA(lv_pick) = ``.
-      IF ls_node-kind = 'U' AND ls_node-include IS INITIAL.
+      IF ls_node-kind = 'U' AND ls_node-intf IS NOT INITIAL.
         "an interface call several Z classes answer: the tree cannot know
         "which one runs, so the choice is offered right here
-        DATA(lt_impl) = COND string_table(
-          WHEN ls_node-owner IS NOT INITIAL
-          THEN mo_model->implementors( ls_node-owner ) ).
+        DATA(lt_impl) = mo_model->implementors( ls_node-intf ).
         IF lines( lt_impl ) > 1.
+          DATA(lv_chosen) = mo_model->impl_of( ls_node-intf ).
           lv_pick = | <select class="pick" onchange="location.href=|
                  && |'sapevent:SMDFIMPL_{ ls_node-id }_'+this.value">|
-                 && |<option value="0">which class?</option>|.
+                 && |<option value="0"{ COND string( WHEN lv_chosen IS INITIAL THEN ' selected' ELSE '' ) }>which class?</option>|.
           LOOP AT lt_impl INTO DATA(lv_impl).
             DATA(lv_ix) = sy-tabix.
-            lv_pick = |{ lv_pick }<option value="{ lv_ix }">|
+            DATA(lv_selected) = COND string( WHEN lv_impl = lv_chosen THEN ' selected' ELSE '' ).
+            lv_pick = |{ lv_pick }<option value="{ lv_ix }"{ lv_selected }>|
                    && |{ escape( lv_impl ) }</option>|.
           ENDLOOP.
           lv_pick = |{ lv_pick }</select>|.
-        ELSE.
-          lv_label = |{ lv_label } <span class="ext">not in this program</span>|.
         ENDIF.
+      ENDIF.
+      IF ls_node-kind = 'U' AND ls_node-include IS INITIAL AND lv_pick IS INITIAL.
+        lv_label = |{ lv_label } <span class="ext">target unresolved</span>|.
       ENDIF.
 
       rv_html = rv_html
@@ -14534,16 +14633,52 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     DATA(lt_source) = mo_origin->sources( ).
     IF lt_source IS NOT INITIAL.
-      rv_html = rv_html && |<p class="note">Where the values come from</p>|.
+
+      "one read, one line: a SELECT fills several variables at once, and
+      "repeating it beside each of them is the same statement over and
+      "over. The names come first, then where the read stands; the
+      "statement itself is in the hover, and the line is one jump - to
+      "the read, which is what they share
+      TYPES: BEGIN OF ts_read,
+               stmt  TYPE string,
+               owner TYPE string,
+               id    TYPE i,
+               vars  TYPE string_table,
+             END OF ts_read.
+      DATA lt_read TYPE STANDARD TABLE OF ts_read WITH EMPTY KEY.
+
       LOOP AT lt_source INTO DATA(ls_source).
-        DATA(lv_name) = |<b>{ escape( ls_source-var ) }</b>|.
-        IF ls_source-id > 0.
-          lv_name = |<a href="sapevent:SMDFPOINT_{ ls_source-id }">{ lv_name }</a>|.
+        DATA(lv_stmt) = COND string( WHEN ls_source-stmt IS NOT INITIAL
+                                     THEN ls_source-stmt
+                                     ELSE ls_source-text ).
+        READ TABLE lt_read ASSIGNING FIELD-SYMBOL(<ls_read>)
+          WITH KEY stmt = lv_stmt owner = ls_source-owner.
+        IF sy-subrc <> 0.
+          APPEND VALUE ts_read( stmt  = lv_stmt
+                                owner = ls_source-owner
+                                id    = ls_source-id ) TO lt_read
+                 ASSIGNING <ls_read>.
+        ENDIF.
+        READ TABLE <ls_read>-vars TRANSPORTING NO FIELDS
+          WITH KEY table_line = ls_source-var.
+        IF sy-subrc <> 0.
+          APPEND ls_source-var TO <ls_read>-vars.
+        ENDIF.
+        IF <ls_read>-id = 0.
+          <ls_read>-id = ls_source-id.
+        ENDIF.
+      ENDLOOP.
+
+      rv_html = rv_html && |<p class="note">Where the values come from</p>|.
+      LOOP AT lt_read INTO DATA(ls_read).
+        DATA(lv_name) =
+          |<b>{ escape( concat_lines_of( table = ls_read-vars sep = `, ` ) ) }</b>|.
+        IF ls_read-id > 0.
+          lv_name = |<a href="sapevent:SMDFPOINT_{ ls_read-id }">{ lv_name }</a>|.
         ENDIF.
         rv_html = rv_html
-          && |<div class="row">{ lv_name } |
-          && |<span class="k-sql">&#8592; { escape( ls_source-text ) }</span> |
-          && |<span class="ln">{ escape( ls_source-owner ) }</span></div>|.
+          && |<div class="row" title="{ escape( ls_read-stmt ) }">{ lv_name } |
+          && |<span class="ln">{ escape( ls_read-owner ) }</span></div>|.
       ENDLOOP.
     ENDIF.
 
@@ -14676,7 +14811,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       mo_debugger->goto_hist_step( ls_node-step ).
       RETURN.
     ENDIF.
-    jump( i_include = ls_node-include i_line = ls_node-line ).
+    IF ls_node-include IS INITIAL.
+      jump( i_include = ls_node-call_include i_line = ls_node-call_line ).
+    ELSE.
+      jump( i_include = ls_node-include i_line = ls_node-line ).
+    ENDIF.
 
   ENDMETHOD.
   METHOD hnd_sapevent.
@@ -14720,10 +14859,16 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     IF lv_action CP 'SMDFVAR_*'.
-      DATA(lv_index) = CONV i( lv_action+8 ).
-      READ TABLE mt_vars INTO DATA(lv_name) INDEX lv_index.
-      IF sy-subrc = 0.
-        mv_var = lv_name.
+      DATA(lv_pick) = CONV i( lv_action+8 ).
+      IF lv_pick = 0.
+        CLEAR mv_var.           "the empty entry
+        mv_off = abap_true.
+      ELSE.
+        READ TABLE mt_vars INTO DATA(lv_chosen) INDEX lv_pick.
+        IF sy-subrc = 0.
+          mv_var = lv_chosen.
+          CLEAR mv_off.
+        ENDIF.
       ENDIF.
       refresh( ).
       RETURN.
@@ -14739,10 +14884,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       SPLIT lv_action+9 AT '_' INTO DATA(lv_node) DATA(lv_pos).
       READ TABLE mt_nodes INTO DATA(ls_pick) WITH KEY id = CONV i( lv_node ).
       IF sy-subrc = 0.
-        DATA(lt_cand) = mo_model->implementors( ls_pick-owner ).
+        DATA(lt_cand) = mo_model->implementors( ls_pick-intf ).
         READ TABLE lt_cand INTO DATA(lv_cls) INDEX CONV i( lv_pos ).
         IF sy-subrc = 0.
-          mo_model->set_impl( i_intf = ls_pick-owner i_class = lv_cls ).
+          mo_model->set_impl( i_intf = ls_pick-intf i_class = lv_cls ).
           refresh( ).
         ENDIF.
       ENDIF.
@@ -14830,6 +14975,12 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     mo_debugger = io_debugger.
     CHECK mo_debugger IS BOUND AND mo_debugger->mo_window IS BOUND.
     mv_root = mo_debugger->mo_window->m_prg-program.
+    IF mv_root CP '*=CP'
+      AND mo_debugger->ms_stack-program = mv_root
+      AND mo_debugger->ms_stack-eventtype = 'METHOD'
+      AND mo_debugger->ms_stack-include IS NOT INITIAL.
+      mv_root = mo_debugger->ms_stack-include.
+    ENDIF.
     IF mv_root IS INITIAL.
       mv_root = mo_debugger->mo_window->m_prg-include.
     ENDIF.
@@ -15008,6 +15159,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     rv_class = assigned_class( is_src  = is_src
                                is_unit = is_unit
                                i_ref   = lv_ref ).
+    IF rv_class IS INITIAL AND is_unit-utype = 'METHOD'.
+      rv_class = returning_class( i_class     = is_unit-owner
+                                  i_method    = is_unit-uname
+                                  i_parameter = lv_ref ).
+    ENDIF.
 
   ENDMETHOD.
   METHOD assigned_class.
@@ -15143,8 +15299,12 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    LOOP AT ls_mtd-parameters INTO DATA(ls_par)
-      WHERE parm_kind = cl_abap_objectdescr=>returning.
+    LOOP AT ls_mtd-parameters INTO DATA(ls_par).
+      IF i_parameter IS INITIAL.
+        CHECK ls_par-parm_kind = cl_abap_objectdescr=>returning.
+      ELSE.
+        CHECK ls_par-name = i_parameter.
+      ENDIF.
       lo_obj->get_method_parameter_type(
         EXPORTING  p_method_name    = lv_method
                    p_parameter_name = ls_par-name
@@ -15264,7 +15424,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                        is_unit = is_unit
                                        i_ref   = lv_left ).
             ENDIF.
-            IF lv_class IS INITIAL.
+            IF lv_class IS INITIAL AND lv_left IS INITIAL.
               "a chained call: the class was named earlier in the statement
               lv_class = lv_chain.
             ENDIF.
@@ -15368,6 +15528,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       LOOP AT lt_hit INTO DATA(ls_call).
 
         ls_call-text = line_text( is_src = ls_src i_line = ls_call-line ).
+        ls_call-include = is_unit-include.
         CLEAR ls_call-target.
 
         CASE ls_call-utype.
@@ -15383,15 +15544,25 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
           WHEN 'METHOD'.
             DATA(lv_class) = ls_call-owner.
+            IF lv_class IS INITIAL AND ls_call-uname CS '~'.
+              SPLIT ls_call-uname AT '~' INTO lv_class DATA(lv_interface_method).
+              ls_call-owner = lv_class.
+              ls_call-uname = lv_interface_method.
+            ENDIF.
             IF lv_class IS NOT INITIAL
               AND mo_debugger->is_z_or_custom_code( lv_class ) = abap_true.
               DATA(lv_mname) = ls_call-uname.
               "an interface has no body - follow the call into the class
               "that implements it, and ask for the method under its
               "interface name
+              IF implementors( lv_class ) IS NOT INITIAL.
+                ls_call-intf = lv_class.
+              ENDIF.
               DATA(lv_impl) = impl_of( lv_class ).
               IF lv_impl IS NOT INITIAL.
-                lv_mname = |{ lv_class }~{ ls_call-uname }|.
+                IF lv_mname NS '~'.
+                  lv_mname = |{ lv_class }~{ lv_mname }|.
+                ENDIF.
                 lv_class = lv_impl.
               ENDIF.
               DATA(lv_minc) = method_include( i_class  = lv_class
@@ -15446,10 +15617,6 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
             ENDIF.
 
         ENDCASE.
-
-        IF ls_call-owner IS INITIAL.
-          ls_call-owner = is_unit-owner.
-        ENDIF.
 
         "the same routine reached twice from one statement is one node
         READ TABLE rt_call TRANSPORTING NO FIELDS
@@ -15580,17 +15747,33 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    READ TABLE lt_unit INTO DATA(ls_body) WITH KEY utype = 'PROGRAM'.
-    IF sy-subrc <> 0.
+    DATA(ls_stack) = mo_debugger->ms_stack.
+    DATA ls_body TYPE ts_unit.
+    IF ls_stack-include = mv_root AND ls_stack-program CP '*=CP'
+      AND ls_stack-eventtype = 'METHOD'.
+      ls_body = unit_at( i_include = mv_root i_line = ls_stack-line ).
+      IF ls_body-utype = 'METHOD'.
+        SPLIT ls_stack-program AT '=' INTO ls_body-owner DATA(lv_pool_suffix).
+      ENDIF.
+    ENDIF.
+    IF ls_body-include IS INITIAL.
+      READ TABLE lt_unit INTO ls_body WITH KEY utype = 'PROGRAM'.
+    ENDIF.
+    IF ls_body-include IS INITIAL.
       RETURN.
     ENDIF.
 
+    DATA(lv_root_text) = COND string(
+      WHEN ls_body-utype = 'METHOD' THEN |{ ls_body-owner }=>{ ls_body-uname }|
+      ELSE CONV string( mv_root ) ).
+    DATA(lv_root_line) = COND i(
+      WHEN ls_body-utype = 'METHOD' THEN ls_stack-line ELSE 1 ).
     DATA(lv_root) = add_node( i_parent  = 0
                               i_level   = 0
                               i_kind    = 'P'
-                              i_text    = CONV string( mv_root )
+                              i_text    = lv_root_text
                               i_include = mv_root
-                              i_line    = 1
+                              i_line    = lv_root_line
                               i_utype   = 'PROGRAM'
                               i_uname   = CONV string( mv_root )
                               i_owner   = CONV string( mv_root ) ).
@@ -15729,6 +15912,32 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   ENDMETHOD.
   METHOD expand_call.
 
+    DATA(lv_entry) = is_call-target-line.
+    IF is_call-utype = 'METHOD' AND is_call-target-include IS NOT INITIAL.
+      CLEAR lv_entry.
+      DATA(lo_stmt) = NEW zcl_smd_stmt( io_model = me ).
+      DATA(lt_stmt) = lo_stmt->all( is_call-target-include ).
+      DATA(lv_in_macro) = abap_false.
+      LOOP AT lt_stmt INTO DATA(ls_stmt)
+        WHERE line >= is_call-target-line AND line <= is_call-target-last.
+        IF ls_stmt-kw = 'DEFINE'.
+          lv_in_macro = abap_true.
+        ELSEIF ls_stmt-kw = 'END-OF-DEFINITION'.
+          lv_in_macro = abap_false.
+          CONTINUE.
+        ENDIF.
+        CHECK lv_in_macro = abap_false.
+        CASE ls_stmt-kw.
+          WHEN 'METHOD' OR 'ENDMETHOD' OR 'DATA' OR 'TYPES' OR 'CONSTANTS'
+            OR 'STATICS' OR 'FIELD-SYMBOLS' OR 'TABLES' OR 'RANGES'.
+            CONTINUE.
+        ENDCASE.
+        "Inline declarations start with DATA( or FINAL( and execute.
+        lv_entry = ls_stmt-line.
+        EXIT.
+      ENDLOOP.
+    ENDIF.
+
     DATA(lv_label) = ``.
     CASE is_call-utype.
       WHEN 'METHOD'.
@@ -15764,7 +15973,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                 i_kind    = 'C'
                                 i_text    = is_call-owner
                                 i_include = is_call-target-include
-                                i_line    = is_call-target-line
+                                i_line    = lv_entry
                                 i_utype   = is_call-utype
                                 i_uname   = is_call-uname
                                 i_owner   = is_call-owner ).
@@ -15781,10 +15990,14 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                               i_kind    = 'U'
                               i_text    = lv_label
                               i_include = lv_target
-                              i_line    = is_call-target-line
+                              i_line    = lv_entry
                               i_utype   = is_call-utype
                               i_uname   = is_call-uname
                               i_owner   = is_call-owner ).
+
+    mt_nodes[ id = lv_node ]-intf = is_call-intf.
+    mt_nodes[ id = lv_node ]-call_include = is_call-include.
+    mt_nodes[ id = lv_node ]-call_line = is_call-line.
 
     "unresolved callee: a leaf, labelled with what the source says
     IF is_call-target-include IS INITIAL.
@@ -15990,6 +16203,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD variables.
 
     DATA(lt_nodes) = build( i_mode = c_mode_methods i_depth = i_depth ).
+    DATA(lo_stmt) = NEW zcl_smd_stmt( io_model = me ).
     DATA lt_done TYPE string_table.
 
     LOOP AT lt_nodes INTO DATA(ls_node) WHERE include IS NOT INITIAL.
@@ -16000,19 +16214,14 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       ENDIF.
       APPEND CONV string( ls_node-include ) TO lt_done.
 
-      DATA(ls_src) = source( ls_node-include ).
-      LOOP AT ls_src-t_calculated INTO DATA(ls_calc).
-        DATA(lv_name) = to_upper( ls_calc-name ).
-        CHECK lv_name IS NOT INITIAL.
-        CHECK lv_name CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-<>'.
-        READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
-        IF sy-subrc <> 0.
-          APPEND lv_name TO rt_name.
-        ENDIF.
+      DATA(lt_stmt) = lo_stmt->all( ls_node-include ).
+      LOOP AT lt_stmt INTO DATA(ls_stmt).
+        APPEND LINES OF ls_stmt-targets TO rt_name.
       ENDLOOP.
     ENDLOOP.
 
     SORT rt_name.
+    DELETE ADJACENT DUPLICATES FROM rt_name.
 
   ENDMETHOD.
 ENDCLASS.
@@ -16903,6 +17112,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD notify_selection.
+
+    RAISE EVENT selection_changed.
+
+  ENDMETHOD.
   METHOD run_script.
 
     DATA: type TYPE string.
@@ -20113,8 +20327,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-05T12:50:26.502Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-05T12:50:26.502Z`.
+* abapmerge 0.16.7 - 2026-12-06T19:40:26.767Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-06T19:40:26.767Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
