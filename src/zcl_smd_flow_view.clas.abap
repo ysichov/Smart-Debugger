@@ -117,6 +117,12 @@ CLASS zcl_smd_flow_view DEFINITION
     METHODS goto_node
       IMPORTING i_id TYPE i.
 
+    "! Reads the database again for the read at that node and opens its
+    "! rows in a window of their own. A read that cannot be replayed is
+    "! said so in the status line and nothing is opened.
+    METHODS run_read
+      IMPORTING i_id TYPE i.
+
     METHODS jump
       IMPORTING i_include TYPE program
                 i_line    TYPE i.
@@ -716,8 +722,16 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ENDIF.
       rv_html = rv_html
         && |<div class="row" style="margin-left:{ lv_indent }px">|
-        && |<a class="{ lv_kcls }"{ lv_at } href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|
-        && |</div>|.
+        && |<a class="{ lv_kcls }"{ lv_at } href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|.
+      "the rows of a read are the one thing the source cannot say - they
+      "can be read again, and that is offered where the warning stands
+      IF ls_point-kind = zcl_smd_value_origin=>c_kind_select.
+        rv_html = rv_html
+          && | <a class="k-db" title="read it again, with the values of the |
+          && |recording in its WHERE" href="sapevent:SMDFSQL_{ ls_point-id }">|
+          && |[rows]</a>|.
+      ENDIF.
+      rv_html = rv_html && |</div>|.
     ENDLOOP.
 
   ENDMETHOD.
@@ -945,6 +959,74 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD run_read.
+
+    IF mo_origin IS NOT BOUND.
+      MESSAGE `the derivation is not built` TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    DATA(ls_query) = mo_origin->select_query(
+      i_id   = i_id
+      i_step = mo_debugger->m_hist_step ).
+    IF ls_query-ok = abap_false.
+      MESSAGE ls_query-err TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    LOOP AT ls_query-tables INTO DATA(lv_tab).
+      IF zcl_smd_sql=>kind_of( CONV tabname( lv_tab ) ) IS INITIAL.
+        MESSAGE |{ lv_tab } is no table, view or CDS entity of this system|
+          TYPE 'I' DISPLAY LIKE 'E'.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    DATA(lr_tab) = zcl_smd_sql=>row_table( CHANGING cs_query = ls_query ).
+    IF ls_query-ok = abap_false.
+      MESSAGE ls_query-err TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_where) = zcl_smd_sql=>where_of( it_cond = ls_query-conds
+                                            i_extra = ls_query-extra ).
+
+    zcl_smd_sql=>read( EXPORTING is_query = ls_query
+                                 i_where  = lv_where
+                       IMPORTING ev_count = DATA(lv_count)
+                                 ev_error = DATA(lv_error)
+                       CHANGING  cr_tab   = lr_tab ).
+    IF lv_error IS NOT INITIAL.
+      MESSAGE lv_error TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    "a condition the recording has no value for is left out of the read:
+    "the window would otherwise look like the read of the program
+    DATA(lv_open) = 0.
+    LOOP AT ls_query-conds INTO DATA(ls_cond) WHERE known = abap_false.
+      lv_open = lv_open + 1.
+    ENDLOOP.
+
+    DATA(lv_name) = COND string( WHEN mv_var IS NOT INITIAL
+                                 THEN |read of { mv_var }|
+                                 ELSE `read of the program` ).
+
+    NEW zcl_smd_sql_viewer( is_query          = ls_query
+                            ir_tab            = lr_tab
+                            i_additional_name = lv_name
+                            io_window         = mo_debugger->mo_window ).
+
+    IF lv_open > 0.
+      MESSAGE |{ lv_open } condition(s) had no value in the recording - |
+           && |they are not in this read| TYPE 'I' DISPLAY LIKE 'W'.
+    ELSEIF lv_count >= zcl_smd_sql=>c_max_rows.
+      MESSAGE |the first { zcl_smd_sql=>c_max_rows } rows| TYPE 'I'.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD goto_node.
 
     READ TABLE mt_nodes INTO DATA(ls_node) WITH KEY id = i_id.
@@ -1072,6 +1154,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     IF lv_action CP 'SMDFNODE_*'.
       goto_node( CONV i( lv_action+9 ) ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFSQL_*'.
+      run_read( CONV i( lv_action+8 ) ).
       RETURN.
     ENDIF.
 

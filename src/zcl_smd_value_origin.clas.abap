@@ -143,6 +143,23 @@ CLASS zcl_smd_value_origin DEFINITION
     METHODS sources
       RETURNING VALUE(rt_source) TYPE tt_source.
 
+    "! The read at node I_ID taken apart for a replay: the tables, the
+    "! join, and every condition of its WHERE with the value the
+    "! recording held for its host variable at step I_STEP. A read the
+    "! walk never met, or one that cannot be put back together, comes
+    "! back with OK = false and ERR saying why.
+    METHODS select_query
+      IMPORTING i_id            TYPE i
+                i_step          TYPE i
+      RETURNING VALUE(rs_query) TYPE zcl_smd_sql=>ts_query.
+
+    "! True when the recording holds a value for the variable at that
+    "! step - an empty value is a value, and a missing one is not.
+    METHODS value_known
+      IMPORTING i_var         TYPE string
+                i_step        TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
   PRIVATE SECTION.
 
     " One token of the source, as CL_CI_SCAN read it.
@@ -164,6 +181,13 @@ CLASS zcl_smd_value_origin DEFINITION
              toks TYPE tt_tok,
            END OF ts_stmt,
            tt_stmt TYPE STANDARD TABLE OF ts_stmt WITH EMPTY KEY.
+
+    "! The tokens of one SELECT the walk met, kept so the read can be
+    "! taken apart again when the user asks for its rows.
+    TYPES: BEGIN OF ts_read,
+             id   TYPE i,
+             toks TYPE tt_tok,
+           END OF ts_read.
 
     TYPES: BEGIN OF ts_stmt_cache,
              include TYPE program,
@@ -485,6 +509,8 @@ CLASS zcl_smd_value_origin DEFINITION
       EXPORTING ev_step    TYPE i
                 er_ref     TYPE REF TO data
                 ev_earlier TYPE abap_bool.
+
+    DATA mt_read TYPE STANDARD TABLE OF ts_read WITH EMPTY KEY.
 
     "! What a variable held at a step of the recording, as text. Empty
     "! when the recording has no value for it, "table" or "structure"
@@ -1148,6 +1174,13 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD add_select.
 
     DATA(lt_tok) = is_stmt-toks.
+
+    "the statement itself is kept: the rows it read are not in the source,
+    "and the only way to see them is to read them again
+    READ TABLE mt_read TRANSPORTING NO FIELDS WITH KEY id = i_parent.
+    IF sy-subrc <> 0.
+      APPEND VALUE #( id = i_parent toks = lt_tok ) TO mt_read.
+    ENDIF.
 
     "the tables it reads
     DATA lt_table TYPE string_table.
@@ -2155,7 +2188,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
   METHOD analyse.
 
-    CLEAR: mt_point, mt_place, mt_source, mt_frame, mv_id.
+    CLEAR: mt_point, mt_place, mt_source, mt_frame, mt_read, mv_id.
     mv_var = to_upper( condense( i_var ) ).
     CHECK mv_var IS NOT INITIAL.
 
@@ -2782,5 +2815,62 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
   ENDMETHOD.
 
+
+  METHOD value_known.
+
+    last_change( EXPORTING i_var  = i_var
+                           i_step = i_step
+                 IMPORTING er_ref = DATA(lr_data) ).
+    rv_yes = xsdbool( lr_data IS BOUND ).
+
+  ENDMETHOD.
+
+
+  METHOD select_query.
+
+    READ TABLE mt_read INTO DATA(ls_read) WITH KEY id = i_id.
+    IF sy-subrc <> 0.
+      rs_query-err = `the read is not one of this derivation`.
+      RETURN.
+    ENDIF.
+
+    "the tokens as the parser wants them, and beside them what the
+    "recording held for every host variable the statement names
+    DATA lt_tok TYPE string_table.
+    DATA lt_val TYPE zcl_smd_sql=>tt_val.
+
+    LOOP AT ls_read-toks INTO DATA(ls_tok).
+      APPEND ls_tok-str TO lt_tok.
+    ENDLOOP.
+
+    DATA(lv_i) = 1.
+    WHILE lv_i <= lines( lt_tok ).
+      DATA(lv_name) = to_upper( condense( lt_tok[ lv_i ] ) ).
+      IF lv_name = '@'.
+        lv_i = lv_i + 1.
+        IF lv_i > lines( lt_tok ).
+          EXIT.
+        ENDIF.
+        lv_name = to_upper( condense( lt_tok[ lv_i ] ) ).
+      ELSEIF lv_name CS '@'.
+        REPLACE ALL OCCURRENCES OF '@' IN lv_name WITH ``.
+      ELSE.
+        lv_i = lv_i + 1.
+        CONTINUE.
+      ENDIF.
+      lv_i = lv_i + 1.
+      CHECK lv_name IS NOT INITIAL.
+      CHECK lv_name(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_<'.
+      READ TABLE lt_val TRANSPORTING NO FIELDS WITH KEY name = lv_name.
+      CHECK sy-subrc <> 0.
+      APPEND VALUE #( name  = lv_name
+                      value = value_at( i_var = lv_name i_step = i_step )
+                      known = value_known( i_var = lv_name i_step = i_step ) )
+        TO lt_val.
+    ENDWHILE.
+
+    rs_query = zcl_smd_sql=>parse( it_tok = lt_tok it_val = lt_val ).
+
+  ENDMETHOD.
 
 ENDCLASS.

@@ -239,6 +239,10 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
                c_code_narrow TYPE i VALUE 46,
                c_hits_width  TYPE i VALUE 16.
 
+    "the least the variables column is given back: enough to see it and
+    "to drag it wider, whatever the other columns have taken meanwhile
+    CONSTANTS c_vars_min TYPE i VALUE 10.
+
 ENDCLASS.
 
 CLASS zcl_smd_window IMPLEMENTATION.
@@ -1260,22 +1264,39 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
       WHEN 'VARS'.
         mv_hide_variables = xsdbool( mv_hide_variables IS INITIAL ).
+
+        "what stands left of the source: the AI pane in the first column,
+        "the hit list or the flow trees in the second
+        DATA(lv_ai_width) = COND i( WHEN m_ai_open IS NOT INITIAL THEN 28 ).
+        DATA(lv_left_width) = COND i( WHEN m_search_open IS NOT INITIAL
+                                        OR m_flow_open IS NOT INITIAL
+                                      THEN c_hits_width ).
+
+        DATA lv_code_width TYPE i.
         IF mv_hide_variables = abap_true.
-          DATA(lv_code_width) = 100.
-          IF m_ai_open IS NOT INITIAL.
-            lv_code_width = lv_code_width - 28.
-          ENDIF.
-          IF m_search_open IS NOT INITIAL.
-            lv_code_width = lv_code_width - c_hits_width.
-          ENDIF.
-          mo_splitter_code->set_column_width( id = 3 width = lv_code_width ).
+          lv_code_width = 100 - lv_ai_width - lv_left_width.
         ELSEIF m_search_open IS NOT INITIAL.
-          mo_splitter_code->set_column_width( id = 3 width = c_code_narrow ).
+          lv_code_width = c_code_narrow.
         ELSEIF m_ai_open IS NOT INITIAL.
-          mo_splitter_code->set_column_width( id = 3 width = 45 ).
+          lv_code_width = 45.
         ELSE.
-          mo_splitter_code->set_column_width( id = 3 width = c_code_width ).
+          lv_code_width = c_code_width.
         ENDIF.
+        mo_splitter_code->set_column_width( id = 3 width = lv_code_width ).
+
+        IF mv_hide_variables IS INITIAL.
+          "while they were hidden their column was squeezed to nothing,
+          "and giving the source its width back does not give them theirs
+          "- the splitter leaves every other column as it stands. So the
+          "column is set to what is left over, and never to less than a
+          "strip wide enough to take hold of
+          DATA(lv_vars_width) = 100 - lv_ai_width - lv_left_width - lv_code_width.
+          IF lv_vars_width < c_vars_min.
+            lv_vars_width = c_vars_min.
+          ENDIF.
+          mo_splitter_code->set_column_width( id = 4 width = lv_vars_width ).
+        ENDIF.
+
         CLEAR m_debug_button.
         RETURN.
 

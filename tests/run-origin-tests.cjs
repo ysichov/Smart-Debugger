@@ -34,6 +34,13 @@ stmt = stmt.slice(0, stmt.indexOf('CLASS zcl_smd_stmt IMPLEMENTATION.'));
 const stmtMethods = [...stmt.matchAll(/\bMETHODS\s+(\w+)/g)].map(m => m[1]);
 write('zcl_smd_stmt.clas.abap', stmt + '\nCLASS zcl_smd_stmt IMPLEMENTATION.\n' + stmtMethods.map(m => `METHOD ${m}. ENDMETHOD.`).join('\n') + '\nENDCLASS.');
 
+// the replay of a read is not part of the static trace - only its types
+// are needed to compile the production source
+let sql = read('zcl_smd_sql.clas.abap');
+sql = sql.slice(0, sql.indexOf('CLASS zcl_smd_sql IMPLEMENTATION.'));
+const sqlMethods = [...sql.matchAll(/CLASS-METHODS\s+(\w+)/g)].map(m => m[1]);
+write('zcl_smd_sql.clas.abap', sql + '\nCLASS zcl_smd_sql IMPLEMENTATION.\n' + sqlMethods.map(m => `METHOD ${m}. ENDMETHOD.`).join('\n') + '\nENDCLASS.');
+
 write('zcl_smd_test_source.clas.abap', `CLASS zcl_smd_test_source DEFINITION PUBLIC.
 PUBLIC SECTION. DATA lines TYPE string_table. ENDCLASS.
 CLASS zcl_smd_test_source IMPLEMENTATION. ENDCLASS.`);
