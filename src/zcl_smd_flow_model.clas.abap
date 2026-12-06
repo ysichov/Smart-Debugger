@@ -93,6 +93,13 @@ CLASS zcl_smd_flow_model DEFINITION
     METHODS has_history
       RETURNING VALUE(rv_yes) TYPE abap_bool.
 
+    "! The deepest call nesting there is to show: of the recording, when
+    "! the tree comes from one, and otherwise of the call graph of the
+    "! program, walked whole. It is what the depth to draw with is chosen
+    "! from, so the choice is the program's own instead of a fixed nine.
+    METHODS max_depth
+      RETURNING VALUE(rv_depth) TYPE i.
+
     "! Parsed source of an include, parsing it on first use.
     METHODS source
       IMPORTING i_include     TYPE program
@@ -189,7 +196,22 @@ CLASS zcl_smd_flow_model DEFINITION
           mt_nodes    TYPE tt_node,
           mv_id       TYPE i,
           mv_mode     TYPE string,
-          mv_source   TYPE string.
+          mv_source   TYPE string,
+          "the deepest call nesting the recording holds, counted as the
+          "history tree is built
+          mv_reached  TYPE i,
+          "how deep the call graph of the program goes, found by walking
+          "it whole. It does not depend on the depth the tree is drawn
+          "with, so it is walked once and kept until the calls change
+          mv_full     TYPE i.
+
+    "! The deepest chain of calls under one routine, the whole call graph
+    "! walked. IT_PATH holds the routines already entered, so recursion
+    "! ends where it closes instead of running forever.
+    METHODS probe_depth
+      IMPORTING is_unit         TYPE ts_unit
+                it_path         TYPE string_table
+      RETURNING VALUE(rv_depth) TYPE i.
 
     METHODS add_node
       IMPORTING i_parent     TYPE i
@@ -1055,8 +1077,9 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     LOOP AT mt_impl ASSIGNING FIELD-SYMBOL(<ls_impl>) WHERE intf = i_intf.
       <ls_impl>-chosen = xsdbool( <ls_impl>-class = i_class ).
     ENDLOOP.
-    "the calls of every routine were resolved with the old choice
-    CLEAR mt_cache.
+    "the calls of every routine were resolved with the old choice, and
+    "so was the depth walked over them
+    CLEAR: mt_cache, mv_full.
 
   ENDMETHOD.
 
@@ -1099,7 +1122,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
   METHOD build.
 
-    CLEAR: mt_nodes, mv_id.
+    CLEAR: mt_nodes, mv_id, mv_reached.
     mv_mode = i_mode.
     mv_source = i_source.
 
@@ -1153,6 +1176,10 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
     DATA lt_path TYPE string_table.
     APPEND unit_key( ls_body ) TO lt_path.
+
+    IF mv_full = 0.
+      mv_full = probe_depth( is_unit = ls_body it_path = lt_path ).
+    ENDIF.
 
     expand( is_unit  = ls_body
             i_parent = lv_root
@@ -1457,6 +1484,48 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD max_depth.
+
+    rv_depth = COND i( WHEN mv_source = c_src_history
+                       THEN mv_reached ELSE mv_full ).
+    IF rv_depth < 1.
+      rv_depth = 1.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD probe_depth.
+
+    DATA(lt_call) = calls_of( is_unit ).
+
+    LOOP AT lt_call INTO DATA(ls_call).
+
+      "an unresolved callee is as far as this branch goes
+      DATA(lv_here) = 1.
+
+      IF ls_call-target-include IS NOT INITIAL.
+        DATA(lv_key) = unit_key( ls_call-target ).
+        READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+        IF sy-subrc <> 0.
+          "the path is what keeps recursion from running forever: a
+          "routine already standing in the chain is not entered again
+          DATA(lt_path) = it_path.
+          APPEND lv_key TO lt_path.
+          lv_here = 1 + probe_depth( is_unit = ls_call-target
+                                     it_path = lt_path ).
+        ENDIF.
+      ENDIF.
+
+      IF lv_here > rv_depth.
+        rv_depth = lv_here.
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
   METHOD frame_label.
 
     DATA lt_part TYPE string_table.
@@ -1552,6 +1621,9 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         READ TABLE lt_frame INTO DATA(ls_caller) INDEX lines( lt_frame ).
         DATA(lv_parent) = COND i( WHEN sy-subrc = 0 THEN ls_caller-node ELSE lv_root ).
         DATA(lv_depth) = lines( lt_frame ) + 1.
+        IF lv_depth > mv_reached.
+          mv_reached = lv_depth.
+        ENDIF.
 
         IF mv_mode = c_mode_classes AND lv_owner IS NOT INITIAL.
           DATA(lv_parent_owner) = COND string( WHEN sy-subrc = 0 THEN ls_caller-owner

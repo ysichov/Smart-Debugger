@@ -432,6 +432,30 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
 
             WHEN 'CLEAR' OR 'SORT'.
               change = temp.
+
+            "the statements that fill an internal table, a work area or a
+            "string: the target follows a keyword of its own. INSERT INTO
+            "TABLE names an internal table there as well, while the
+            "database forms - INSERT dbtab FROM - name no variable of the
+            "program at all, so nothing of them is taken for one
+            WHEN 'APPEND' OR 'INSERT' OR 'COLLECT' OR 'LOOP'
+              OR 'CONCATENATE' OR 'SPLIT' OR 'MOVE-CORRESPONDING'.
+              IF prev = 'TO' OR prev = 'INTO' OR prev = 'ASSIGNING'.
+                change = temp.
+              ENDIF.
+
+            "these change an internal table where it stands, so the table
+            "is named right after the keyword, or after TABLE. DELETE
+            "ADJACENT DUPLICATES puts it after FROM instead
+            WHEN 'DELETE' OR 'MODIFY'.
+              IF sy-index = 2 AND temp <> 'TABLE' AND temp <> 'FROM'
+                AND temp <> 'ADJACENT'.
+                change = temp.
+              ELSEIF sy-index = 3 AND o_procedure->get_token( offset = 2 ) = 'TABLE'.
+                change = temp.
+              ELSEIF prev = 'FROM' AND o_procedure->get_token( offset = 2 ) = 'ADJACENT'.
+                change = temp.
+              ENDIF.
             WHEN  'CONDENSE'.
 
               IF temp <> 'NO-GAPS'.

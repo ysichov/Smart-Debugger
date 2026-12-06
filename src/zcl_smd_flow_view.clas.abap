@@ -65,11 +65,17 @@ CLASS zcl_smd_flow_view DEFINITION
           "! would put the first pick back and the entry could not stick.
           mv_off      TYPE abap_bool,
           mv_visible  TYPE abap_bool,
+          "! Mode, source and depth of the tree the fold set belongs to.
+          mv_shape    TYPE string,
           "! The variables marked in the tree: what the list offers.
           mt_vars     TYPE string_table,
           "! The same set as the previous refresh saw it. A name that was
           "! not in it is a fresh click, and that is what the user wants.
           mt_picked   TYPE string_table,
+          "! The nodes whose children are folded away. Node ids come from
+          "! the build, so the set is dropped whenever the tree is built
+          "! differently - the ids of the old tree mean nothing in the new.
+          mt_fold     TYPE STANDARD TABLE OF i WITH EMPTY KEY,
           mt_nodes    TYPE zcl_smd_flow_model=>tt_node.
 
     METHODS render.
@@ -218,6 +224,14 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF mv_source = zcl_smd_flow_model=>c_src_history
       AND mo_model->has_history( ) = abap_false.
       mv_source = zcl_smd_flow_model=>c_src_static.
+    ENDIF.
+
+    "node ids are handed out by the build, so they only mean the same
+    "thing while the tree is built the same way
+    DATA(lv_shape) = |{ mv_mode }/{ mv_source }/{ mv_depth }|.
+    IF lv_shape <> mv_shape.
+      CLEAR mt_fold.
+      mv_shape = lv_shape.
     ENDIF.
 
     mt_nodes = mo_model->build( i_mode   = mv_mode
@@ -400,8 +414,14 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       lv_vars = lv_vars && |</select>|.
     ENDIF.
 
+    "as deep as this program goes, not a fixed nine. One more than the
+    "tree reaches is offered while a call is still left unopened
+    DATA(lv_max) = mo_model->max_depth( ).
+    IF lv_max < mv_depth.
+      lv_max = mv_depth.
+    ENDIF.
     DATA(lv_depth) = |<select onchange="location.href='sapevent:SMDFDEPTH_'+this.value">|.
-    DO 9 TIMES.
+    DO lv_max TIMES.
       DATA(lv_d) = sy-index.
       DATA(lv_dsel) = COND string( WHEN lv_d = mv_depth THEN ' selected' ELSE '' ).
       lv_depth = lv_depth && |<option value="{ lv_d }"{ lv_dsel }>{ lv_d }</option>|.
@@ -429,7 +449,31 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    "a node somebody hangs under can be folded; everything under a folded
+    "node is left out. Parents come before their children, so one pass
+    "carries the hiding down the whole subtree
+    DATA lt_parent TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+    LOOP AT mt_nodes INTO DATA(ls_any).
+      IF ls_any-parent <> 0.
+        INSERT ls_any-parent INTO TABLE lt_parent.
+      ENDIF.
+    ENDLOOP.
+    DATA lt_hidden TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+
     LOOP AT mt_nodes INTO DATA(ls_node).
+
+      READ TABLE lt_hidden TRANSPORTING NO FIELDS
+        WITH KEY table_line = ls_node-parent.
+      DATA(lv_hide) = xsdbool( sy-subrc = 0 ).
+      IF lv_hide = abap_false.
+        READ TABLE mt_fold TRANSPORTING NO FIELDS
+          WITH KEY table_line = ls_node-parent.
+        lv_hide = xsdbool( sy-subrc = 0 ).
+      ENDIF.
+      IF lv_hide = abap_true.
+        INSERT ls_node-id INTO TABLE lt_hidden.
+        CONTINUE.
+      ENDIF.
 
       IF mv_bse = abap_true AND ls_node-bse = abap_false.
         CONTINUE.
@@ -470,8 +514,17 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         lv_label = |{ lv_label } <span class="ext">target unresolved</span>|.
       ENDIF.
 
+      READ TABLE lt_parent TRANSPORTING NO FIELDS WITH KEY table_line = ls_node-id.
+      DATA(lv_fold) = |<span class="fold">&nbsp;</span>|.
+      IF sy-subrc = 0.
+        READ TABLE mt_fold TRANSPORTING NO FIELDS WITH KEY table_line = ls_node-id.
+        lv_fold = |<a class="fold" href="sapevent:SMDFFOLD_{ ls_node-id }">|
+               && |{ COND string( WHEN sy-subrc = 0 THEN '+' ELSE '-' ) }</a>|.
+      ENDIF.
+
       rv_html = rv_html
         && |<div class="row" style="margin-left:{ lv_indent }px">|
+        && lv_fold
         && |<a class="{ lv_class }" href="sapevent:SMDFNODE_{ ls_node-id }">{ lv_label }</a>|
         && lv_pick
         && |</div>|.
@@ -733,6 +786,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |.k-par\{color:#2f6fb5\}|
       && |.k-in\{color:#666\}|
       && |.k-open\{color:#b00\}|
+      && |.fold\{display:inline-block;width:10px;color:#888;font-weight:bold\}|
       && |.pick\{margin-left:4px;font:11px Arial;color:#1a7f37\}|
       && |.note\{color:#666\}|
       && |.formula\{border:1px solid #bbb;background:#fbfbf0;padding:4px;margin:4px 0;|
@@ -904,6 +958,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         READ TABLE lt_cand INTO DATA(lv_cls) INDEX CONV i( lv_pos ).
         IF sy-subrc = 0.
           mo_model->set_impl( i_intf = ls_pick-intf i_class = lv_cls ).
+          "another callee changes what the tree holds, and with it the ids
+          CLEAR mt_fold.
           refresh( ).
         ENDIF.
       ENDIF.
@@ -923,6 +979,20 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                        sep = `_` ).
         jump( i_include = CONV program( lv_inc ) i_line = CONV i( lv_ln ) ).
       ENDIF.
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFFOLD_*'.
+      "folding is a matter of drawing only - the tree itself stays as it
+      "was built, so the node ids keep their meaning
+      DATA(lv_fold) = CONV i( lv_action+9 ).
+      READ TABLE mt_fold TRANSPORTING NO FIELDS WITH KEY table_line = lv_fold.
+      IF sy-subrc = 0.
+        DELETE mt_fold INDEX sy-tabix.
+      ELSE.
+        APPEND lv_fold TO mt_fold.
+      ENDIF.
+      render( ).
       RETURN.
     ENDIF.
 
