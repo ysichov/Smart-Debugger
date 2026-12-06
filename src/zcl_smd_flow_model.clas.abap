@@ -131,13 +131,6 @@ CLASS zcl_smd_flow_model DEFINITION
       IMPORTING i_depth        TYPE i DEFAULT 4
       RETURNING VALUE(rt_name) TYPE string_table.
 
-    "! The routine a name was first seen written in - the scope its
-    "! declaration is looked up in. Filled by VARIABLES; an empty unit
-    "! means the name was not among the ones it returned.
-    METHODS unit_of
-      IMPORTING i_name         TYPE string
-      RETURNING VALUE(rs_unit) TYPE ts_unit.
-
     " Include that holds the body of one method. A class pool's main program
     " only carries INCLUDE statements - every method lives in its own CM
     " include - so the body is asked for by name. Alias and interface names
@@ -185,14 +178,7 @@ CLASS zcl_smd_flow_model DEFINITION
     CONSTANTS: c_quote TYPE c LENGTH 1 VALUE '''',
                c_btick TYPE c LENGTH 1 VALUE '`'.
 
-    TYPES: BEGIN OF ts_var_unit,
-             name TYPE string,
-             unit TYPE ts_unit,
-           END OF ts_var_unit.
-
     DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
-          mt_var_unit TYPE STANDARD TABLE OF ts_var_unit WITH EMPTY KEY,
-          mv_var_unit_done TYPE abap_bool,
           mt_impl     TYPE STANDARD TABLE OF ts_impl WITH EMPTY KEY,
           mt_cache    TYPE STANDARD TABLE OF ts_cache WITH EMPTY KEY,
           mt_nodes    TYPE tt_node,
@@ -847,33 +833,6 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                       kind = COND #( WHEN ls_param-direction IS NOT INITIAL
                                       THEN ls_param-direction ELSE ls_param-type ) ) TO rt_parameter.
     ENDLOOP.
-
-  ENDMETHOD.
-
-
-  METHOD unit_of.
-
-    "the map is a by-product of VARIABLES, and a recording is listed
-    "without it - the declarations still have to be found, so the static
-    "pass is made here, once, the first time a scope is asked for
-    IF mv_var_unit_done = abap_false.
-      variables( ).
-    ENDIF.
-
-    READ TABLE mt_var_unit WITH KEY name = i_name INTO DATA(ls_found).
-    IF sy-subrc = 0.
-      rs_unit = ls_found-unit.
-      RETURN.
-    ENDIF.
-
-    "a component chain is declared by its root
-    IF i_name CS '-'.
-      DATA(lv_root) = substring_before( val = i_name sub = '-' ).
-      READ TABLE mt_var_unit WITH KEY name = lv_root INTO ls_found.
-      IF sy-subrc = 0.
-        rs_unit = ls_found-unit.
-      ENDIF.
-    ENDIF.
 
   ENDMETHOD.
 
@@ -1607,9 +1566,6 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     DATA(lo_stmt) = NEW zcl_smd_stmt( io_model = me ).
     DATA lt_done TYPE string_table.
 
-    CLEAR mt_var_unit.
-    mv_var_unit_done = abap_true.
-
     LOOP AT lt_nodes INTO DATA(ls_node) WHERE include IS NOT INITIAL.
       READ TABLE lt_done TRANSPORTING NO FIELDS
         WITH KEY table_line = ls_node-include.
@@ -1621,27 +1577,6 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       DATA(lt_stmt) = lo_stmt->all( ls_node-include ).
       LOOP AT lt_stmt INTO DATA(ls_stmt).
         APPEND LINES OF ls_stmt-targets TO rt_name.
-
-        "the routine the write sits in, so a parameter of that very method
-        "can be told from a same-named one elsewhere in the include
-        LOOP AT ls_stmt-targets INTO DATA(lv_target).
-          READ TABLE mt_var_unit TRANSPORTING NO FIELDS WITH KEY name = lv_target.
-          IF sy-subrc = 0.
-            CONTINUE.
-          ENDIF.
-          DATA(ls_where) = unit_at( i_include = ls_node-include
-                                    i_line    = ls_stmt-line ).
-          "a statement outside every routine - a report's START-OF-SELECTION
-          "among them - still belongs to its include, and that is where its
-          "declaration is
-          IF ls_where-include IS INITIAL.
-            ls_where-include = ls_node-include.
-            ls_where-utype   = 'PROGRAM'.
-            ls_where-owner   = CONV string( ls_node-include ).
-          ENDIF.
-          APPEND VALUE ts_var_unit( name = lv_target
-                                    unit = ls_where ) TO mt_var_unit.
-        ENDLOOP.
       ENDLOOP.
     ENDLOOP.
 

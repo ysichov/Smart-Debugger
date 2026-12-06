@@ -59,9 +59,6 @@ CLASS zcl_smd_stmt DEFINITION
              binds    TYPE tt_bind,
              compound TYPE abap_bool,  " it reads the value it writes
              call     TYPE abap_bool,
-             " how the scanner ended it: '.' or ',' for a chain part that
-             " is continued by the next statement
-             term     TYPE c LENGTH 1,
            END OF ts_stmt,
            tt_stmt TYPE STANDARD TABLE OF ts_stmt WITH EMPTY KEY.
 
@@ -209,7 +206,6 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
         ls_stmt-line = ls_stmt-toks[ 1 ]-line.
         ls_stmt-last = ls_stmt-toks[ lines( ls_stmt-toks ) ]-line.
         ls_stmt-kw   = ls_stmt-toks[ 1 ]-str.
-        ls_stmt-term = ls_scan-terminator.
         ls_stmt-text = |{ text_of( ls_stmt-toks ) }.|.
         analyse( CHANGING cs_stmt = ls_stmt ).
         APPEND ls_stmt TO rt_stmt.
