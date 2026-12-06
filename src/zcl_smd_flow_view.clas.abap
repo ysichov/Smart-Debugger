@@ -370,17 +370,22 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
   METHOD controls_html.
 
-    DATA(lv_modes) = choice( VALUE #(
-      ( action = 'SMDFMODE_CLASSES'    text = 'Classes'
-        active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_classes ) )
-      ( action = 'SMDFMODE_METHODS'    text = 'Methods'
-        active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods ) )
-      ( action = 'SMDFMODE_LOGIC'      text = 'Logic'
-        hint   = 'Logic and calculations'
-        active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic ) )
-      ( action = 'SMDFMODE_STATEMENTS' text = 'All'
-        hint   = 'All statements'
-        active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements ) ) ) ).
+    "how the tree is built is a question only the tree answers, so the
+    "choice stands beside FLOW and only while FLOW is what is shown
+    DATA(lv_modes) = ``.
+    IF mv_view = c_view_flow.
+      lv_modes = choice( VALUE #(
+        ( action = 'SMDFMODE_CLASSES'    text = 'Classes'
+          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_classes ) )
+        ( action = 'SMDFMODE_METHODS'    text = 'Methods'
+          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods ) )
+        ( action = 'SMDFMODE_LOGIC'      text = 'Logic'
+          hint   = 'Logic and calculations'
+          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic ) )
+        ( action = 'SMDFMODE_STATEMENTS' text = 'All'
+          hint   = 'All statements'
+          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements ) ) ) ).
+    ENDIF.
 
     DATA(lt_view) = VALUE tt_option(
       ( action = 'SMDFVIEW_FLOW'    text = 'FLOW'
@@ -395,11 +400,17 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
     DATA(lv_views) = choice( lt_view ).
 
-    DATA(lv_scope) = choice( VALUE #(
-      ( action = 'SMDFSCOPE_FULL' text = 'Full'
-        active = xsdbool( mv_bse = abap_false ) )
-      ( action = 'SMDFSCOPE_BSE'  text = 'BSE'
-        active = xsdbool( mv_bse = abap_true ) ) ) ).
+    "BSE narrows the tree to what the chosen variable rests on, so with
+    "no variable chosen there is nothing to narrow it to
+    DATA(lv_scope) = ``.
+    IF mv_var IS NOT INITIAL.
+      lv_scope = |<label><input type="checkbox"|
+              && COND string( WHEN mv_bse = abap_true THEN ' checked' )
+              && | onclick="location.href='sapevent:|
+              && COND string( WHEN mv_bse = abap_true
+                              THEN 'SMDFSCOPE_FULL' ELSE 'SMDFSCOPE_BSE' )
+              && |'"> BSE</label>|.
+    ENDIF.
 
     DATA(lt_src) = VALUE tt_option(
       ( action = 'SMDFSRC_STATIC' text = 'Static'
@@ -446,7 +457,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDDO.
     lv_depth = lv_depth && |</select>|.
 
-    rv_html = |<div class="bar">{ lv_modes } { lv_src } { lv_views } { lv_scope }</div>|
+    rv_html = |<div class="bar">{ lv_views } { lv_modes } { lv_src } { lv_scope }</div>|
            && |<div class="bar">{ lv_vars }<span class="sep"></span>|
            && |Depth: calls { lv_depth }</div>|.
 
@@ -585,15 +596,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     "one read fills several fields, and the walk reaches it once per
     "field. The lines are the same line, so the fields are listed on one
-    "of them and the statement moves into the hover. Only points with
-    "nothing under them are joined: a point with children has to keep
-    "its own line for them to hang from
-    DATA lt_bears TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
-    LOOP AT lt_point INTO DATA(ls_any).
-      IF ls_any-parent <> 0.
-        INSERT ls_any-parent INTO TABLE lt_bears.
-      ENDIF.
-    ENDLOOP.
+    "of them and the statement moves into the hover
     DATA lt_joined TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
 
     LOOP AT lt_point INTO DATA(ls_point).
@@ -628,48 +631,28 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ENDIF.
 
       DATA(lv_vars) = ``.
-      DATA lt_group TYPE STANDARD TABLE OF i WITH EMPTY KEY.
-      DATA lv_bearer TYPE i.
-      DATA lv_bearers TYPE i.
-      CLEAR: lt_group, lv_bearer, lv_bearers.
 
       IF ls_point-var IS NOT INITIAL
         AND ls_point-kind = zcl_smd_value_origin=>c_kind_select.
 
         "the fields of one read reach the tree by separate ways, so they
         "hang under separate parents - the statement is what makes them
-        "one line, not where the walk came from
+        "one line, not where the walk came from. The line is drawn at the
+        "first of them, and what hangs under any of them keeps its place
+        "right below, a level deeper, where it reads as its own
         LOOP AT lt_point INTO DATA(ls_same)
           WHERE kind = ls_point-kind AND include = ls_point-include
             AND line = ls_point-line AND text = ls_point-text
             AND var IS NOT INITIAL.
-          APPEND ls_same-id TO lt_group.
+          IF ls_same-id <> ls_point-id.
+            INSERT ls_same-id INTO TABLE lt_joined.
+          ENDIF.
           lv_vars = COND string( WHEN lv_vars IS INITIAL THEN ls_same-var
                                  ELSE |{ lv_vars }, { ls_same-var }| ).
-          READ TABLE lt_bears TRANSPORTING NO FIELDS WITH KEY table_line = ls_same-id.
-          IF sy-subrc = 0.
-            ADD 1 TO lv_bearers.
-            lv_bearer = ls_same-id.
-          ENDIF.
         ENDLOOP.
 
-        IF lines( lt_group ) <= 1 OR lv_bearers > 1.
-          "nothing to join, or more than one of them has something
-          "hanging under it and a single line could not carry both
-          CLEAR lv_vars.
-        ELSE.
-          "the line is drawn where the children hang, so that they keep
-          "standing under the read they belong to
-          IF lv_bearer = 0.
-            lv_bearer = lt_group[ 1 ].
-          ENDIF.
-          IF lv_bearer <> ls_point-id.
-            INSERT ls_point-id INTO TABLE lt_joined.
-            CONTINUE.
-          ENDIF.
-          LOOP AT lt_group INTO DATA(lv_member) WHERE table_line <> lv_bearer.
-            INSERT lv_member INTO TABLE lt_joined.
-          ENDLOOP.
+        IF lv_vars = ls_point-var.
+          CLEAR lv_vars.           "it stands alone after all
         ENDIF.
 
       ENDIF.
