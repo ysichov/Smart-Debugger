@@ -487,10 +487,9 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                          WHEN 'B' THEN 'blk'
                          ELSE 'stmt' ).
 
+      "no line number: the click goes to the line, and that is where it
+      "is worth reading
       DATA(lv_label) = escape( ls_node-text ).
-      IF ls_node-line > 0.
-        lv_label = |{ lv_label } <span class="ln">{ ls_node-line }</span>|.
-      ENDIF.
       DATA(lv_pick) = ``.
       IF ls_node-kind = 'U' AND ls_node-intf IS NOT INITIAL.
         "an interface call several Z classes answer: the tree cannot know
