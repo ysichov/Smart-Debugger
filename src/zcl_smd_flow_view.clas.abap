@@ -20,7 +20,7 @@ CLASS zcl_smd_flow_view DEFINITION
 
   PUBLIC SECTION.
 
-    "! how many rows of a read the panel draws under its line
+    "how many rows of a read the panel draws under its line
     CONSTANTS c_rows_shown TYPE i VALUE 5.
 
     CONSTANTS: c_view_flow    TYPE string VALUE 'FLOW',
@@ -81,14 +81,14 @@ CLASS zcl_smd_flow_view DEFINITION
           mt_fold     TYPE STANDARD TABLE OF i WITH EMPTY KEY,
           mt_nodes    TYPE zcl_smd_flow_model=>tt_node.
 
-    "! What the rows under a read look like, once they have been read.
+    "What the rows under a read look like, once they have been read.
     TYPES: BEGIN OF ts_rows,
              id   TYPE i,
              html TYPE string,
            END OF ts_rows.
 
-    "! The derivation the kept rows belong to: another variable, another
-    "! shape or another step of the recording makes them someone else's.
+    "The derivation the kept rows belong to: another variable, another
+    "shape or another step of the recording makes them someone else's.
     DATA: mv_read_key TYPE string,
           mt_rows     TYPE STANDARD TABLE OF ts_rows WITH EMPTY KEY.
 
@@ -1083,7 +1083,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF ls_query-sel IS NOT INITIAL.
       lt_col = ls_query-sel.
     ELSE.
-      LOOP AT ls_query-fields INTO DATA(ls_field) TO 8.
+      LOOP AT ls_query-fields INTO DATA(ls_field).
+        IF sy-tabix > 8.
+          EXIT.
+        ENDIF.
         APPEND ls_field-comp TO lt_col.
       ENDLOOP.
     ENDIF.
@@ -1122,7 +1125,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDLOOP.
     lv_html = lv_html && |</tr>|.
 
-    LOOP AT <lt_tab> ASSIGNING FIELD-SYMBOL(<ls_row>) TO c_rows_shown.
+    LOOP AT <lt_tab> ASSIGNING FIELD-SYMBOL(<ls_row>).
+      IF sy-tabix > c_rows_shown.
+        EXIT.
+      ENDIF.
       lv_html = lv_html && |<tr>|.
       LOOP AT lt_col INTO lv_col.
         DATA(lv_text) = ``.

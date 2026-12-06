@@ -14,7 +14,7 @@ CLASS zcl_smd_sql DEFINITION
 
   PUBLIC SECTION.
 
-    "! What a name of the FROM clause stands for in the dictionary.
+    "What a name of the FROM clause stands for in the dictionary.
     TYPES tv_kind TYPE c LENGTH 1.
 
     CONSTANTS: c_kind_table TYPE tv_kind VALUE 'T',
@@ -24,7 +24,7 @@ CLASS zcl_smd_sql DEFINITION
     "! How many rows one replay brings back at most.
     CONSTANTS c_max_rows TYPE i VALUE 500.
 
-    "! A host variable and what it held in the recording.
+    "A host variable and what it held in the recording.
     TYPES: BEGIN OF ts_val,
              name  TYPE string,
              value TYPE string,
@@ -32,15 +32,15 @@ CLASS zcl_smd_sql DEFINITION
            END OF ts_val,
            tt_val TYPE STANDARD TABLE OF ts_val WITH EMPTY KEY.
 
-    "! One column of the result: the name it carries in the result
-    "! structure, and how the database is asked for it.
+    "One column of the result: the name it carries in the result
+    "structure, and how the database is asked for it.
     TYPES: BEGIN OF ts_field,
              comp TYPE string,
              sql  TYPE string,
            END OF ts_field,
            tt_field TYPE STANDARD TABLE OF ts_field WITH EMPTY KEY.
 
-    "! One condition of the WHERE, as the selector shows it.
+    "One condition of the WHERE, as the selector shows it.
     TYPES: BEGIN OF ts_cond,
              comp  TYPE string,   " the column in the result structure
              sql   TYPE string,   " alias~field, as the database knows it
@@ -53,18 +53,18 @@ CLASS zcl_smd_sql DEFINITION
            END OF ts_cond,
            tt_cond TYPE STANDARD TABLE OF ts_cond WITH EMPTY KEY.
 
-    "! One read, taken apart.
+    "One read, taken apart.
     TYPES: BEGIN OF ts_query,
              from   TYPE string,        " the FROM clause, join and all
              tables TYPE string_table,  " the tables it names
              alias  TYPE string,        " the alias of the first table
              fields TYPE tt_field,
-             "! the columns the statement itself asks for, as the result
-             "! structure names them. Empty when it reads them all
+             "the columns the statement itself asks for, as the result
+             "structure names them. Empty when it reads them all
              sel    TYPE string_table,
              conds  TYPE tt_cond,
-             "! the part of the WHERE that is not one column against one
-             "! value - kept word for word and always ANDed in
+             "the part of the WHERE that is not one column against one
+             "value - kept word for word and always ANDed in
              extra  TYPE string,
              ok     TYPE abap_bool,
              err    TYPE string,
@@ -192,9 +192,12 @@ CLASS zcl_smd_sql IMPLEMENTATION.
 
   METHOD kind_of.
 
-    SELECT SINGLE tabclass applclass FROM dd02l
-      INTO ( @DATA(lv_class), @DATA(lv_appl) )
-      WHERE tabname = @i_name.
+    DATA: lv_class TYPE dd02l-tabclass,
+          lv_appl  TYPE dd02l-applclass.
+
+    SELECT SINGLE tabclass applclass INTO (lv_class, lv_appl)
+      FROM dd02l
+      WHERE tabname = i_name.
     CHECK sy-subrc = 0.
 
     CASE lv_class.
@@ -286,7 +289,11 @@ CLASS zcl_smd_sql IMPLEMENTATION.
 
   METHOD parse.
 
-    DATA ls_field TYPE ts_field.
+    DATA: ls_field TYPE ts_field,
+          lv_host  TYPE string,
+          lv_value TYPE string,
+          lv_known TYPE abap_bool,
+          lv_skip  TYPE i.
 
     "FOR ALL ENTRIES rests on a table the recording holds row by row; the
     "read cannot be put back together from one set of values
@@ -373,7 +380,8 @@ CLASS zcl_smd_sql IMPLEMENTATION.
         CLEAR rs_query-fields.
         RETURN.
       ENDIF.
-      LOOP AT lo_struc->get_components( ) INTO DATA(ls_comp).
+      DATA(lt_comp) = lo_struc->get_components( ).
+      LOOP AT lt_comp INTO DATA(ls_comp).
         CLEAR ls_field.
         ls_field-comp = comp_name( it_field = rs_query-fields
                                    i_alias  = lt_alias[ lv_at ]
@@ -449,13 +457,13 @@ CLASS zcl_smd_sql IMPLEMENTATION.
         DATA(lv_text) = ``.
         lv_j = 1.
         WHILE lv_j <= lines( lt_rest ).
-          DATA(lv_host) = host_of( EXPORTING it_tok  = lt_rest
-                                             i_index = lv_j
-                                   IMPORTING ev_next = DATA(lv_skip) ).
+          lv_host = host_of( EXPORTING it_tok  = lt_rest
+                                       i_index = lv_j
+                             IMPORTING ev_next = lv_skip ).
           IF lv_host IS NOT INITIAL.
-            DATA(lv_value) = val_of( EXPORTING it_val   = it_val
-                                               i_name   = lv_host
-                                     IMPORTING ev_known = DATA(lv_known) ).
+            lv_value = val_of( EXPORTING it_val   = it_val
+                                         i_name   = lv_host
+                               IMPORTING ev_known = lv_known ).
             IF lv_known = abap_false.
               rs_query-err = |{ lv_host } is not in the recording, and the |
                           && |WHERE is not a list of ANDs - it cannot be replayed|.

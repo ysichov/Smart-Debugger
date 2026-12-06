@@ -182,8 +182,8 @@ CLASS zcl_smd_value_origin DEFINITION
            END OF ts_stmt,
            tt_stmt TYPE STANDARD TABLE OF ts_stmt WITH EMPTY KEY.
 
-    "! The tokens of one SELECT the walk met, kept so the read can be
-    "! taken apart again when the user asks for its rows.
+    "The tokens of one SELECT the walk met, kept so the read can be
+    "taken apart again when the user asks for its rows.
     TYPES: BEGIN OF ts_read,
              id   TYPE i,
              toks TYPE tt_tok,

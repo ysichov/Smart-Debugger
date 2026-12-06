@@ -27,8 +27,8 @@ CLASS zcl_smd_sql_viewer DEFINITION
   PRIVATE SECTION.
 
     DATA: ms_query TYPE zcl_smd_sql=>ts_query,
-          "! the table the read goes into - MR_TABLE is the copy the ALV
-          "! shows, and it is filled from this one
+          "the table the read goes into - MR_TABLE is the copy the ALV
+          "shows, and it is filled from this one
           mr_rows  TYPE REF TO data.
 
     "! Puts the conditions of the read into the selector.
