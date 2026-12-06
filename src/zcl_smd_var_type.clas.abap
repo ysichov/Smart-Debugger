@@ -57,6 +57,14 @@ CLASS zcl_smd_var_type DEFINITION
                 is_unit         TYPE zcl_smd_flow_model=>ts_unit
       RETURNING VALUE(ro_descr) TYPE REF TO cl_abap_datadescr.
 
+    "! Class and method the unit really is. A method body lives in its own
+    "! CM include, which carries no CLASS statement at all, so the outline
+    "! the unit comes from can only name the include - the repository is
+    "! the one that knows which method of which class that include holds.
+    METHODS method_key
+      IMPORTING is_unit       TYPE zcl_smd_flow_model=>ts_unit
+      RETURNING VALUE(rs_key) TYPE seocpdkey.
+
     "! A parameter of the method, or an attribute of the class.
     METHODS by_class
       IMPORTING i_root          TYPE string
@@ -210,12 +218,15 @@ CLASS zcl_smd_var_type IMPLEMENTATION.
 
   METHOD root_descr.
 
-    IF is_unit-utype = 'METHOD' AND is_unit-owner IS NOT INITIAL.
-      ro_descr = by_class( i_root   = i_root
-                           i_class  = is_unit-owner
-                           i_method = is_unit-uname ).
-      IF ro_descr IS BOUND.
-        RETURN.
+    IF is_unit-utype = 'METHOD'.
+      DATA(ls_key) = method_key( is_unit ).
+      IF ls_key-clsname IS NOT INITIAL.
+        ro_descr = by_class( i_root   = i_root
+                             i_class  = CONV string( ls_key-clsname )
+                             i_method = CONV string( ls_key-cpdname ) ).
+        IF ro_descr IS BOUND.
+          RETURN.
+        ENDIF.
       ENDIF.
     ENDIF.
 
@@ -235,6 +246,31 @@ CLASS zcl_smd_var_type IMPLEMENTATION.
     ENDIF.
 
     ro_descr = by_declaration( i_root = i_root is_unit = is_unit ).
+
+  ENDMETHOD.
+
+
+  METHOD method_key.
+
+    "the outline found a CLASS statement of its own - a local class, or a
+    "class pool read whole - and that name is the one to use. OWNER falls
+    "back to the include when it found none, and that is not a class
+    IF is_unit-owner IS NOT INITIAL
+      AND is_unit-owner <> CONV string( is_unit-include ).
+      rs_key-clsname = is_unit-owner.
+      rs_key-cpdname = is_unit-uname.
+      RETURN.
+    ENDIF.
+
+    cl_oo_classname_service=>get_method_by_include(
+      EXPORTING  incname             = is_unit-include
+      RECEIVING  mtdkey              = DATA(ls_mtdkey)
+      EXCEPTIONS class_not_existing  = 1
+                 method_not_existing = 2
+                 OTHERS              = 3 ).
+    IF sy-subrc = 0 AND ls_mtdkey-clsname IS NOT INITIAL.
+      rs_key = ls_mtdkey.
+    ENDIF.
 
   ENDMETHOD.
 
