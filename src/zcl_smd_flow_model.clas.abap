@@ -162,6 +162,11 @@ CLASS zcl_smd_flow_model DEFINITION
 
   PRIVATE SECTION.
 
+    " The statements that change the course of the run without changing a
+    " value. Nothing is assigned, so the calculation filter of the logic
+    " view would drop them - and they are exactly what that view is about.
+    CONSTANTS c_flow TYPE string VALUE ' RETURN EXIT CONTINUE CHECK STOP LEAVE REJECT RAISE '.
+
     TYPES: BEGIN OF ts_impl,
              intf   TYPE string,
              class  TYPE string,
@@ -271,6 +276,15 @@ CLASS zcl_smd_flow_model DEFINITION
                 i_line         TYPE i
       RETURNING VALUE(rv_text) TYPE string.
 
+    "! True when a block holds a statement of its own between its opening
+    "! and its closing line. The lines a multi-line statement runs over
+    "! carry no word, so they do not make a block non-empty.
+    METHODS has_body
+      IMPORTING it_outline   TYPE zcl_smd_code_scheme=>tt_line
+                i_from       TYPE i
+                i_to         TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
     METHODS unit_key
       IMPORTING is_unit       TYPE ts_unit
       RETURNING VALUE(rv_key) TYPE string.
@@ -358,6 +372,17 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     CHECK sy-subrc = 0.
     rv_text = <lv_line>.
     CONDENSE rv_text.
+
+  ENDMETHOD.
+
+
+  METHOD has_body.
+
+    LOOP AT it_outline TRANSPORTING NO FIELDS
+      WHERE line > i_from AND line < i_to AND word IS NOT INITIAL.
+      rv_yes = abap_true.
+      EXIT.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -1173,6 +1198,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     TYPES: BEGIN OF lty_open,
              depth TYPE i,
              node  TYPE i,
+             "the opener's own line, to tell an empty block from a full one
+             line  TYPE i,
            END OF lty_open.
     DATA lt_open TYPE STANDARD TABLE OF lty_open WITH EMPTY KEY.
 
@@ -1192,8 +1219,20 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         CONTINUE.
       ENDIF.
 
-      "parent = innermost block still open above this line
-      DELETE lt_open WHERE depth >= ls_line-depth.
+      "the block a closer ends, while it is still on the stack
+      DATA(lv_open_line) = 0.
+      IF ls_line-kind = 'C'.
+        READ TABLE lt_open INTO DATA(ls_closing) WITH KEY depth = ls_line-depth + 1.
+        IF sy-subrc = 0.
+          lv_open_line = ls_closing-line.
+        ENDIF.
+      ENDIF.
+
+      "parent = innermost block still open above this line. An entry's
+      "DEPTH is the depth of the block's content, so a line at that very
+      "depth is inside it and leaves it standing - only a shallower line
+      "closes it
+      DELETE lt_open WHERE depth > ls_line-depth.
       DATA(lv_parent) = i_parent.
       DATA(lv_level) = i_level.
       READ TABLE lt_open INTO DATA(ls_open) INDEX lines( lt_open ).
@@ -1203,6 +1242,32 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       ENDIF.
 
       IF ls_line-kind = 'C'.
+        "ENDMETHOD / ENDFORM close the routine itself, and the routine is
+        "already a node of its own
+        IF ls_line-line >= is_unit-last.
+          CONTINUE.
+        ENDIF.
+        "a block with nothing inside says nothing: an ENDSELECT sitting
+        "right behind the SELECT it closes is noise. Continuation lines of
+        "the opening statement carry no word of their own, so they do not
+        "count as content
+        IF lv_open_line > 0 AND has_body( it_outline = lt_outline
+                                          i_from     = lv_open_line
+                                          i_to       = ls_line-line ) = abap_false.
+          CONTINUE.
+        ENDIF.
+        "the closer belongs where its opener stands: the block it ends was
+        "just dropped from LT_OPEN, so the parent and the indent are the
+        "opener's own
+        add_node( i_parent  = lv_parent
+                  i_level   = lv_level
+                  i_kind    = 'B'
+                  i_text    = line_text( is_src = ls_src i_line = ls_line-line )
+                  i_include = is_unit-include
+                  i_line    = ls_line-line
+                  i_utype   = is_unit-utype
+                  i_uname   = is_unit-uname
+                  i_owner   = is_unit-owner ).
         CONTINUE.
       ENDIF.
 
@@ -1222,11 +1287,9 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                   i_utype   = is_unit-utype
                                   i_uname   = is_unit-uname
                                   i_owner   = is_unit-owner ).
-        IF ls_line-kind = 'O'.
-          APPEND VALUE lty_open( depth = ls_line-depth + 1 node = lv_node ) TO lt_open.
-        ELSE.
-          APPEND VALUE lty_open( depth = ls_line-depth + 1 node = lv_node ) TO lt_open.
-        ENDIF.
+        APPEND VALUE lty_open( depth = ls_line-depth + 1
+                               node  = lv_node
+                               line  = ls_line-line ) TO lt_open.
         IF lv_is_call = abap_true.
           expand_call( is_call  = ls_at_line
                        i_parent = lv_node
@@ -1246,7 +1309,16 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         CONTINUE.
       ENDIF.
 
-      CHECK mv_mode = c_mode_statements.
+      IF mv_mode <> c_mode_statements AND c_flow NS | { lv_word } |.
+        "LOGIC keeps, beside the branches and the exits, the statements
+        "that change a value - the calculation the run is about. The
+        "source parser already lists what every line writes, in
+        "T_CALCULATED, and that list is what the recording itself uses
+        READ TABLE ls_src-t_calculated TRANSPORTING NO FIELDS
+          WITH KEY line = ls_line-line.
+        CHECK sy-subrc = 0.
+      ENDIF.
+
       add_node( i_parent  = lv_parent
                 i_level   = lv_level
                 i_kind    = 'S'
@@ -1436,8 +1508,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
            END OF lty_frame.
 
     DATA: lt_frame TYPE STANDARD TABLE OF lty_frame WITH EMPTY KEY,
-          ls_frame TYPE lty_frame,
-          lo_stmt  TYPE REF TO zcl_smd_stmt.
+          ls_frame TYPE lty_frame.
 
     DATA(lv_root) = add_node( i_parent  = 0
                               i_level   = 0
@@ -1599,13 +1670,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         "the shape of the run - the branches it went through - and, beside
         "them, the statements that actually change a value
         IF ls_out-kind <> 'O' AND ls_out-kind <> 'B'
-           AND ls_out-kind <> 'S' AND ls_out-kind <> 'C'.
-          IF lo_stmt IS NOT BOUND.
-            lo_stmt = NEW zcl_smd_stmt( io_model = me ).
-          ENDIF.
-          DATA(ls_calc) = lo_stmt->at( i_include = ls_step-include
-                                       i_line    = ls_step-line ).
-          IF ls_calc-targets IS INITIAL.
+           AND ls_out-kind <> 'S' AND ls_out-kind <> 'C'
+           AND c_flow NS | { ls_out-word } |.
+          READ TABLE ls_src-t_calculated TRANSPORTING NO FIELDS
+            WITH KEY line = ls_step-line.
+          IF sy-subrc <> 0.
             CONTINUE.
           ENDIF.
         ENDIF.
@@ -1633,7 +1702,10 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       IF ls_out-kind = 'O'.
         DATA(lv_next) = ls_out-all + 1.
         READ TABLE lt_outline INTO DATA(ls_probe) WITH KEY line = lv_next.
-        IF sy-subrc = 0 AND ls_probe-kind = 'C'.
+        IF sy-subrc = 0 AND ls_probe-kind = 'C'
+          AND has_body( it_outline = lt_outline
+                        i_from     = ls_out-line
+                        i_to       = lv_next ) = abap_true.
           IF lines( <ls_cur>-closes ) = 0
             OR <ls_cur>-closes[ lines( <ls_cur>-closes ) ] <> lv_next.
             APPEND lv_next TO <ls_cur>-closes.
