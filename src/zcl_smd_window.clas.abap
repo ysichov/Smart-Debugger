@@ -527,6 +527,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     mo_debugger->run_script_hist( mo_debugger->m_hist_step ).
     mo_debugger->mo_tree_local->display( ).
 
+    mo_debugger->notify_selection( ).
+
   ENDMETHOD.
 
 

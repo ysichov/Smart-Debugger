@@ -52,13 +52,6 @@ CLASS zcl_smd_hist_search DEFINITION
     "the armed search stopped the live run - take over its hits
     METHODS refresh_live_hits .
 
-    "! Variables the user put into the search criteria. The flow panel
-    "! offers them first in its value selector, because they are the ones
-    "! the session is about.
-    CLASS-METHODS criteria_names
-      RETURNING
-        VALUE(rt_name) TYPE string_table .
-
     METHODS criteria_changed FOR EVENT data_changed_finished OF cl_gui_alv_grid.
 
     "! Show or hide the hit list. The flow trees share its container, so
@@ -354,23 +347,6 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
   METHOD criteria_changed.
     st_crit = mt_crit.
-  ENDMETHOD.
-
-  METHOD criteria_names.
-
-    LOOP AT st_crit INTO DATA(ls_crit).
-      DATA(lv_name) = to_upper( condense( CONV string( ls_crit-variable ) ) ).
-      CHECK lv_name IS NOT INITIAL.
-      DATA(lv_field) = to_upper( condense( CONV string( ls_crit-field ) ) ).
-      IF lv_field IS NOT INITIAL.
-        lv_name = |{ lv_name }-{ lv_field }|.
-      ENDIF.
-      READ TABLE rt_name TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
-      IF sy-subrc <> 0.
-        APPEND lv_name TO rt_name.
-      ENDIF.
-    ENDLOOP.
-
   ENDMETHOD.
 
 

@@ -41,6 +41,12 @@ CLASS zcl_smd_flow_view DEFINITION
     METHODS hnd_sapevent FOR EVENT sapevent OF cl_gui_html_viewer
       IMPORTING action frame getdata postdata query_table.
 
+    "! The variables tree got a new pick, or lost one. The panel follows
+    "! those picks, so it redraws - while it is on screen; hidden, it
+    "! redraws when it is shown again.
+    METHODS hnd_selection FOR EVENT selection_changed
+      OF zcl_smd_debugger_base.
+
   PRIVATE SECTION.
 
     DATA: mo_debugger TYPE REF TO zcl_smd_debugger_base,
@@ -54,6 +60,11 @@ CLASS zcl_smd_flow_view DEFINITION
           mv_bse      TYPE abap_bool,
           mv_depth    TYPE i,
           mv_var      TYPE string,
+          "! The empty entry of the list was chosen: the panel follows no
+          "! variable until one is picked again. Without it every redraw
+          "! would put the first pick back and the entry could not stick.
+          mv_off      TYPE abap_bool,
+          mv_visible  TYPE abap_bool,
           "! The variables marked in the tree: what the list offers.
           mt_vars     TYPE string_table,
           "! The same set as the previous refresh saw it. A name that was
@@ -142,6 +153,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     mo_html->set_registered_events(
       VALUE #( ( eventid = mo_html->m_id_sapevent ) ) ).
     SET HANDLER me->hnd_sapevent FOR mo_html.
+    SET HANDLER me->hnd_selection FOR mo_debugger.
 
   ENDMETHOD.
 
@@ -149,11 +161,21 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
   METHOD set_visible.
 
     CHECK mo_html IS BOUND.
+    mv_visible = i_visible.
     IF i_visible = abap_true.
       mo_html->set_visible( abap_true ).
     ELSE.
       mo_html->set_visible( abap_false ).
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD hnd_selection.
+
+    CHECK mv_visible = abap_true.
+
+    refresh( ).
 
   ENDMETHOD.
 
@@ -239,18 +261,14 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ENDIF.
     ENDLOOP.
 
-    "the search strip carries the same picks, and keeps them when the
-    "tree is rebuilt between steps
-    IF lt_now IS INITIAL.
-      lt_now = zcl_smd_hist_search=>criteria_names( ).
-    ENDIF.
-
     "a name that was not marked at the last refresh is a fresh click in
-    "the tree, and that is the one the user has just asked about
+    "the tree, and that is the one the user has just asked about - which
+    "also takes the panel off the empty entry
     LOOP AT lt_now INTO lv_name.
       READ TABLE mt_picked TRANSPORTING NO FIELDS WITH KEY table_line = lv_name.
       IF sy-subrc <> 0.
         mv_var = lv_name.
+        CLEAR mv_off.
       ENDIF.
     ENDLOOP.
 
@@ -266,7 +284,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
-    IF mv_var IS INITIAL AND mt_vars IS NOT INITIAL.
+    IF mv_var IS INITIAL AND mv_off = abap_false AND mt_vars IS NOT INITIAL.
       mv_var = mt_vars[ 1 ].
     ENDIF.
 
@@ -360,7 +378,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF mt_vars IS INITIAL.
       lv_vars = |<span class="ext">double-click a variable in the tree</span>|.
     ELSE.
-      lv_vars = |<select onchange="location.href='sapevent:SMDFVAR_'+this.value">|.
+      lv_vars = |<select onchange="location.href='sapevent:SMDFVAR_'+this.value">|
+             "the empty entry is how the panel is switched off: it follows
+             "no variable until one is picked again
+             && |<option value="0"{ COND string( WHEN mv_var IS INITIAL
+                                                  THEN ' selected' ) }>&nbsp;</option>|.
       LOOP AT mt_vars INTO DATA(lv_one).
         DATA(lv_index) = sy-tabix.
         DATA(lv_sel) = COND string( WHEN lv_one = mv_var THEN ' selected' ELSE '' ).
@@ -809,9 +831,16 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     IF lv_action CP 'SMDFVAR_*'.
-      READ TABLE mt_vars INTO DATA(lv_chosen) INDEX CONV i( lv_action+8 ).
-      IF sy-subrc = 0.
-        mv_var = lv_chosen.
+      DATA(lv_pick) = CONV i( lv_action+8 ).
+      IF lv_pick = 0.
+        CLEAR mv_var.           "the empty entry
+        mv_off = abap_true.
+      ELSE.
+        READ TABLE mt_vars INTO DATA(lv_chosen) INDEX lv_pick.
+        IF sy-subrc = 0.
+          mv_var = lv_chosen.
+          CLEAR mv_off.
+        ENDIF.
       ENDIF.
       refresh( ).
       RETURN.

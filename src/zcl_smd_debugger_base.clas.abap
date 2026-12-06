@@ -120,7 +120,15 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           m_action_start_stack TYPE i, "stack level captured when an F6/F8 command starts
           mr_statements     TYPE RANGE OF string.
 
+    "! The set of variables picked in the variables tree changed - one
+    "! was added, taken away, or all of them were dropped. Raised by
+    "! whoever changed MT_SELECTED_VAR, so a panel that follows the
+    "! picks redraws without the two of them knowing about each other.
+    EVENTS selection_changed.
+
     METHODS:
+      "! Announces that MT_SELECTED_VAR changed.
+      notify_selection,
       run_script,
       run_script_hist IMPORTING i_step  TYPE i OPTIONAL
                       EXPORTING es_stop TYPE xfeld
@@ -1223,6 +1231,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
   ENDMETHOD.
+
+  METHOD notify_selection.
+
+    RAISE EVENT selection_changed.
+
+  ENDMETHOD.
+
 
   METHOD run_script.
 

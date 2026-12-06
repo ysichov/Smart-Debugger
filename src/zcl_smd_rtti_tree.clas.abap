@@ -218,6 +218,13 @@ CLASS zcl_smd_rtti_tree DEFINITION PUBLIC FINAL CREATE PUBLIC.
     METHODS hndl_item_double_click FOR EVENT item_double_click OF cl_gui_alv_tree
       IMPORTING node_key fieldname.
 
+    "! Shows what a variable holds: a table in its own window, a string
+    "! in the text viewer. Nothing else can be shown that way, and then
+    "! nothing happens - picking the variable is the name column's job,
+    "! and the two must not blur into one another again.
+    METHODS open_value
+      IMPORTING i_node_key TYPE lvc_nkey.
+
     METHODS hndl_user_command FOR EVENT function_selected OF cl_gui_toolbar
       IMPORTING fcode.
 
@@ -1213,7 +1220,15 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
 
   METHOD hndl_item_double_click.
-    hndl_double_click( node_key ).
+
+    "which column the double-click landed in says what it means: the
+    "value is about the value, the name is about the variable
+    IF fieldname = 'VALUE'.
+      open_value( node_key ).
+    ELSE.
+      hndl_double_click( node_key ).
+    ENDIF.
+
   ENDMETHOD.
 
   METHOD hndl_double_click.
@@ -1243,8 +1258,21 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
+    "say that the picks moved, in both directions - one added to step
+    "through, or one taken away. Who listens is not this tree's business
+    mo_debugger->notify_selection( ).
+
+  ENDMETHOD.
+
+
+  METHOD open_value.
+
+    READ TABLE mt_vars WITH KEY key = i_node_key INTO DATA(var).
+    CHECK sy-subrc = 0 AND var-name IS NOT INITIAL AND var-ref IS BOUND.
+
+    DATA(lv_name) = CONV string( var-name ).
+
     "a table opens in its own window, a string in the text viewer
-    READ TABLE mt_vars WITH KEY key = node_key INTO var.
     CASE var-type.
       WHEN OTHERS.
         DATA(lv_kind) = cl_abap_typedescr=>describe_by_data_ref( var-ref )->kind.
