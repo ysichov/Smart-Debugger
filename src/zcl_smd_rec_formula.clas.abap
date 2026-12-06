@@ -2365,49 +2365,50 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     "--- the statements, in the order they ran
     DATA(lv_steps) = ``.
-    DATA lt_select_seen TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
+    DATA lt_stmt_seen TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
+    DATA lt_fields TYPE string_table.
     LOOP AT lt_change INTO ls_node.
-      IF to_upper( condense( ls_node-text ) ) CP 'SELECT *'.
-        "A single SQL statement can populate several fields at the same stop.
-        DATA(lv_select_key) = |{ ls_node-stop }/{ ls_node-include }/{ ls_node-line }/{ ls_node-text }|.
-        INSERT lv_select_key INTO TABLE lt_select_seen.
-        IF sy-subrc <> 0.
-          CONTINUE.
-        ENDIF.
 
-        DATA lt_fields TYPE string_table.
-        CLEAR lt_fields.
-        LOOP AT lt_change INTO DATA(ls_field)
-          WHERE stop = ls_node-stop AND include = ls_node-include
-            AND line = ls_node-line AND text = ls_node-text.
-          DATA(lv_field) = named( i_name = ls_field-var
-                                  i_value = ls_field-value
-                                  i_id = ls_field-id ).
-          IF mv_values = abap_false OR ls_field-pending = abap_true.
-            lv_field = |{ lv_field } (value unavailable)|.
-          ENDIF.
-          APPEND lv_field TO lt_fields.
-        ENDLOOP.
-        lv_steps = |{ lv_steps }<li><code>{ source_text( ls_node-text ) }</code> |
-          && |<span class="edge">{ esc( where( ls_node-id ) ) }</span><br>|
-          && |<code>{ concat_lines_of( table = lt_fields sep = `, ` ) }</code></li>|.
+      "one statement, one step. A SELECT fills several fields at one stop,
+      "and so do a structure move and a call that changes a structure -
+      "the record keeps all of those component by component, and one
+      "command listed six times is still one command
+      DATA(lv_stmt_key) = |{ ls_node-stop }/{ ls_node-include }/|
+                       && |{ ls_node-line }/{ ls_node-text }|.
+      INSERT lv_stmt_key INTO TABLE lt_stmt_seen.
+      IF sy-subrc <> 0.
         CONTINUE.
       ENDIF.
 
+      CLEAR lt_fields.
+      LOOP AT lt_change INTO DATA(ls_field)
+        WHERE stop = ls_node-stop AND include = ls_node-include
+          AND line = ls_node-line AND text = ls_node-text.
+        DATA(lv_field) = named( i_name  = ls_field-var
+                                i_value = ls_field-value
+                                i_id    = ls_field-id ).
+        IF mv_values = abap_false OR ls_field-pending = abap_true.
+          lv_field = |{ lv_field } (value unavailable)|.
+        ENDIF.
+        APPEND lv_field TO lt_fields.
+      ENDLOOP.
+
+      "the derivation of a single target is the point of the step, so it
+      "stays on the line. The statement as written never does: it is long,
+      "it is the same on every field it set, and the hover holds it
       DATA(lv_what) = ``.
-      IF ls_node-has_rhs = abap_true.
+      IF lines( lt_fields ) = 1 AND ls_node-has_rhs = abap_true.
         DATA(lv_keep) = mv_show.
         DATA(lv_keepn) = mv_num.
         CLEAR: mv_show, mv_num.
-        lv_what = step_text( ls_node-id ).
+        lv_what = | { equals( ls_node-id ) } { step_text( ls_node-id ) }|.
         mv_show = lv_keep.
         mv_num  = lv_keepn.
-      ELSE.
-        lv_what = source_text( ls_node-text ).
       ENDIF.
-      lv_steps = |{ lv_steps }<li><code>|
-        && |{ named( i_name = ls_node-var i_value = ls_node-value i_id = ls_node-id ) } |
-        && |{ equals( ls_node-id ) } { lv_what }</code> <span class="edge">|
+
+      lv_steps = |{ lv_steps }<li title="{ esc( condense( ls_node-text ) ) }">|
+        && |<code>{ concat_lines_of( table = lt_fields sep = `, ` ) }|
+        && |{ lv_what }</code> <span class="edge">|
         && |{ esc( where( ls_node-id ) ) }</span></li>|.
     ENDLOOP.
 
