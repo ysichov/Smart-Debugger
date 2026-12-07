@@ -550,7 +550,8 @@ CLASS zcl_smd_value_origin DEFINITION
                 i_var   TYPE string
                 i_step  TYPE i
       EXPORTING ev_value TYPE string
-                ev_chain TYPE string.
+                ev_chain TYPE string
+                ev_reason TYPE string.
 
     "! The alternatives of one value node, written as { a | b when c }.
     METHODS branches_of
@@ -2916,18 +2917,19 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                                   i_var   = lv_name
                                   i_step  = lv_step
                         IMPORTING ev_value = lv_value
-                                  ev_chain = DATA(lv_replay) ).
+                                  ev_chain = DATA(lv_replay)
+                                  ev_reason = DATA(lv_reason) ).
         IF lv_replay IS NOT INITIAL.
           lv_known = abap_true.
           lv_chain = lv_replay.
+        ELSEIF lv_reason IS NOT INITIAL.
+          lv_chain = |replay: { lv_reason } ({ lv_chain })|.
         ENDIF.
       ENDIF.
       APPEND VALUE #( name  = lv_name
                       value = lv_value
                       known = lv_known
-                      "c3 marks this build: a line without it was drawn by
-                      "an older copy of the class than the one being read
-                      chain = |c3 { lv_chain } @{ lv_step }| ) TO lt_val.
+                      chain = |{ lv_chain } @{ lv_step }| ) TO lt_val.
     ENDWHILE.
 
     rs_query = zcl_smd_sql=>parse( it_tok = lt_tok it_val = lt_val ).
@@ -2937,22 +2939,30 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
   METHOD replayed_value.
 
-    CLEAR: ev_value, ev_chain.
+    CLEAR: ev_value, ev_chain, ev_reason.
     READ TABLE mt_point INTO DATA(ls_point)
       WITH KEY parent = i_id kind = c_kind_value var = i_var.
+    ev_reason = |no traced input for { i_var }|.
     CHECK sy-subrc = 0.
 
     "Only follow an unambiguous chain of value transfers.
     WHILE ls_point-kind <> c_kind_select.
+      DATA(lv_location) = |{ ls_point-var } in { ls_point-uname }|.
+      IF ls_point-line > 0.
+        lv_location = |{ lv_location }, line { ls_point-line }|.
+      ENDIF.
       CASE ls_point-kind.
         WHEN c_kind_value OR c_kind_call OR c_kind_param.
         WHEN c_kind_calc.
           IF lines( ls_point-pieces ) <> 1
             OR ls_point-pieces[ 1 ]-chain IS INITIAL
             OR ls_point-pieces[ 1 ]-text IS NOT INITIAL.
+            ev_reason = |{ lv_location } is calculated|.
             RETURN.
           ENDIF.
         WHEN OTHERS.
+          ev_reason = COND string( WHEN ls_point-note IS NOT INITIAL THEN |{ lv_location }: { ls_point-note }|
+                                   ELSE |no SELECT origin for { lv_location }| ).
           RETURN.
       ENDCASE.
 
@@ -2960,36 +2970,46 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       CLEAR ls_point.
       LOOP AT mt_point INTO DATA(ls_child) WHERE parent = lv_parent.
         IF ls_point-id > 0.
+          ev_reason = |several dependencies for { lv_location }|.
           RETURN.
         ENDIF.
         ls_point = ls_child.
       ENDLOOP.
       IF ls_point-id = 0.
+        ev_reason = |no preceding value for { lv_location }|.
         RETURN.
       ENDIF.
     ENDWHILE.
 
     LOOP AT mt_point TRANSPORTING NO FIELDS WHERE parent = ls_point-id
       AND ( kind = c_kind_cond OR kind = c_kind_loop ).
+      ev_reason = |SELECT at line { ls_point-line } is conditional or inside a loop|.
       RETURN.
     ENDLOOP.
 
     READ TABLE mt_read INTO DATA(ls_read) WITH KEY id = ls_point-id.
+    ev_reason = |SELECT at line { ls_point-line } has no supported single-row target for { ls_point-var }|.
     CHECK sy-subrc = 0 AND ls_read-column IS NOT INITIAL
       AND tok( it_tok = ls_read-toks i_index = 2 ) = 'SINGLE'.
     DATA(lv_column) = ls_read-column.
 
     DATA(ls_query) = select_query( i_id = ls_point-id i_step = i_step ).
+    ev_reason = COND string( WHEN ls_query-ok = abap_false
+                             THEN |SELECT at line { ls_point-line } cannot be replayed: { ls_query-err }|
+                             ELSE |SELECT at line { ls_point-line } does not read a single table| ).
     CHECK ls_query-ok = abap_true AND lines( ls_query-tables ) = 1.
     IF tok( it_tok = ls_read-toks i_index = 3 ) <> '*'.
       READ TABLE ls_query-sel TRANSPORTING NO FIELDS WITH KEY table_line = lv_column.
+      ev_reason = |SELECT at line { ls_point-line } does not project { lv_column }|.
       CHECK sy-subrc = 0.
     ENDIF.
-    LOOP AT ls_query-conds TRANSPORTING NO FIELDS WHERE known = abap_false.
+    LOOP AT ls_query-conds INTO DATA(ls_unknown) WHERE known = abap_false.
+      ev_reason = |SELECT at line { ls_point-line } needs { ls_unknown-host } ({ ls_unknown-chain })|.
       RETURN.
     ENDLOOP.
 
     DATA(lr_tab) = zcl_smd_sql=>row_table( CHANGING cs_query = ls_query ).
+    ev_reason = |SELECT at line { ls_point-line } could not create a result table: { ls_query-err }|.
     CHECK ls_query-ok = abap_true AND lr_tab IS BOUND.
     DATA(lv_where) = zcl_smd_sql=>where_of( it_cond = ls_query-conds
                                            i_extra = ls_query-extra ).
@@ -2999,16 +3019,21 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                        IMPORTING ev_count = DATA(lv_count)
                                  ev_error = DATA(lv_error)
                        CHANGING  cr_tab   = lr_tab ).
+    ev_reason = COND string( WHEN lv_error IS NOT INITIAL THEN lv_error
+                             ELSE |SELECT at line { ls_point-line } returned { lv_count } rows; expected one| ).
     CHECK lv_error IS INITIAL AND lv_count = 1.
     FIELD-SYMBOLS <lt_rows> TYPE STANDARD TABLE.
     ASSIGN lr_tab->* TO <lt_rows>.
     READ TABLE <lt_rows> ASSIGNING FIELD-SYMBOL(<ls_row>) INDEX 1.
+    ev_reason = |SELECT at line { ls_point-line } returned no readable row|.
     CHECK sy-subrc = 0.
     ASSIGN COMPONENT lv_column OF STRUCTURE <ls_row> TO FIELD-SYMBOL(<lv_value>).
+    ev_reason = |SELECT at line { ls_point-line } returned no readable { lv_column }|.
     CHECK sy-subrc = 0.
     TRY.
         ev_value = <lv_value>.
         ev_chain = |{ i_var } from replay of { ls_point-var } (SELECT line { ls_point-line })|.
+        CLEAR ev_reason.
       CATCH cx_sy_conversion_error.
         CLEAR ev_value.
     ENDTRY.
