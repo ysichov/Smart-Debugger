@@ -483,9 +483,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     DATA(lv_views) = choice( lt_view ).
 
     "BSE narrows the tree to what the chosen variable rests on, so with
-    "no variable chosen there is nothing to narrow it to
+    "no variable chosen there is nothing to narrow it to, and outside FLOW
+    "there is no tree it could narrow
     DATA(lv_scope) = ``.
-    IF mv_var IS NOT INITIAL.
+    IF mv_var IS NOT INITIAL AND mv_view = c_view_flow.
       lv_scope = |<label><input type="checkbox"|
               && COND string( WHEN mv_bse = abap_true THEN ' checked' )
               && | onclick="location.href='sapevent:|
@@ -956,7 +957,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |.stmt\{color:#444\}|
       && |.ln\{color:#999\}|
       && |.ext\{color:#b00\}|
-      && |.row.bse\{background:#fff3bf\}|
+      && |.row.bse\{background:#dbeafe\}|
       && |.k-val\{color:#000;font-weight:bold\}|
       && |.k-calc\{color:#444\}|
       && |.k-sql\{color:#1a7f37\}|
@@ -975,6 +976,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |.pt\{color:#0b57d0;text-decoration:none\}|
       && |.pt:hover\{text-decoration:underline\}|
       && |.edge\{color:#888;font-size:11px\}|
+      && |.src\{color:#888;font-size:11px;cursor:pointer\}|
       && |.rf-value\{color:#1a7f37\}|
       && |.rf-empty\{background:#fde8e8;border-radius:2px\}|
       && |.rf-assigned\{color:#1a7f37;font-weight:bold\}|

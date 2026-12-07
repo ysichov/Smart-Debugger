@@ -713,13 +713,24 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       "before: the change was made later than it
       READ TABLE mo_debugger->mt_vars_hist TRANSPORTING NO FIELDS
         WITH KEY step = ls_step-step.
+      "the stop names only the routine; the class it belongs to is in the
+      "program name of its pool, and two modifiers answering one interface
+      "are told apart by nothing else
+      DATA(lv_owner) = CONV string( ls_step-eventname ).
+      IF ls_step-eventtype = 'METHOD' AND ls_step-program CS '='.
+        SPLIT ls_step-program AT '=' INTO DATA(lv_class) DATA(lv_pool).
+        CLEAR lv_pool.
+        IF lv_class IS NOT INITIAL.
+          lv_owner = |{ lv_class }=>{ ls_step-eventname }|.
+        ENDIF.
+      ENDIF.
       APPEND VALUE ts_step( index   = lv_index
                             step    = ls_step-step
                             depth   = ls_step-stacklevel
                             act     = ls_step-activation
                             include = ls_step-include
                             line    = ls_step-line
-                            owner   = ls_step-eventname
+                            owner   = lv_owner
                             read    = xsdbool( sy-subrc = 0 ) ) TO mt_step.
     ENDLOOP.
 
@@ -2807,14 +2818,21 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         lv_caption = |{ lv_caption } <span class="k-sql" title="{ lv_sql_title }">SELECT</span> |
           && |<a class="k-db" href="sapevent:SMDFSQL_{ ls_draw-stop }">[rows]</a>|.
       ELSE.
-        lv_caption = |{ lv_caption } <code>{ esc( ls_draw-text ) }</code>|.
+        "the line says where the value was made; the statement itself is
+        "on the hover, and a double-click opens it in the code
+        DATA(lv_stmt_title) = esc( condense( ls_draw-text ) ).
+        REPLACE ALL OCCURRENCES OF '"' IN lv_stmt_title WITH '&quot;'.
+        DATA(ls_src) = int( ls_draw-id ).
+        lv_caption = |{ lv_caption } <span class="src" title="{ lv_stmt_title }"|
+          && | ondblclick="location.href='sapevent:SMDFGO_{ ls_src-node-include }_|
+          && |{ ls_src-node-line }_{ ls_src-node-stop }'">{ where( ls_draw-id ) }</span>|.
       ENDIF.
-      "Where the statement stands, and what the name held before it ran,
-      "are on the hover of the name they belong to - one name, one place,
-      "one earlier value. On the line they took more room than the
-      "statement itself and broke it over two rows, for something that is
-      "read now and then. What stays is what the line is about: the names,
-      "what they hold, the statement, and the inputs it read.
+      "What the name held before it ran is on the hover of the name it
+      "belongs to - one name, one place, one earlier value. On the line it
+      "took more room than the statement itself and broke it over two
+      "rows, for something that is read now and then. What stays is what
+      "the line is about: the names, what they hold, where the value was
+      "made, and the inputs it read.
 
       "the inputs it read: no derivation under them, so they are named
       "here and not drawn as lines of their own
