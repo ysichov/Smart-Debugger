@@ -543,6 +543,13 @@ CLASS zcl_smd_value_origin DEFINITION
                 "! the names it tried, in the order it tried them
                 ev_chain TYPE string.
 
+    METHODS replayed_value
+      IMPORTING i_id    TYPE i
+                i_var   TYPE string
+                i_step  TYPE i
+      EXPORTING ev_value TYPE string
+                ev_chain TYPE string.
+
     "! The alternatives of one value node, written as { a | b when c }.
     METHODS branches_of
       IMPORTING i_id           TYPE i
@@ -1633,7 +1640,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           WHILE tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'TABLE'
              OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'CORRESPONDING'
              OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'FIELDS'
-             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'OF'.
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'OF'
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = '@'.
             ADD 1 TO lv_at.
           ENDWHILE.
           DATA(lv_target) = tok( it_tok = ls_stmt-toks i_index = lv_at ).
@@ -2896,6 +2904,17 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                    IMPORTING ev_value = DATA(lv_value)
                              ev_known = DATA(lv_known)
                              ev_chain = DATA(lv_chain) ).
+      IF lv_known = abap_false.
+        replayed_value( EXPORTING i_id    = i_id
+                                  i_var   = lv_name
+                                  i_step  = lv_step
+                        IMPORTING ev_value = lv_value
+                                  ev_chain = DATA(lv_replay) ).
+        IF lv_replay IS NOT INITIAL.
+          lv_known = abap_true.
+          lv_chain = lv_replay.
+        ENDIF.
+      ENDIF.
       APPEND VALUE #( name  = lv_name
                       value = lv_value
                       known = lv_known
@@ -2905,6 +2924,92 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ENDWHILE.
 
     rs_query = zcl_smd_sql=>parse( it_tok = lt_tok it_val = lt_val ).
+
+  ENDMETHOD.
+
+
+  METHOD replayed_value.
+
+    CLEAR: ev_value, ev_chain.
+    READ TABLE mt_point INTO DATA(ls_point)
+      WITH KEY parent = i_id kind = c_kind_value var = i_var.
+    CHECK sy-subrc = 0.
+
+    "Only follow an unambiguous chain of value transfers.
+    WHILE ls_point-kind <> c_kind_select.
+      CASE ls_point-kind.
+        WHEN c_kind_value OR c_kind_call OR c_kind_param.
+        WHEN c_kind_calc.
+          CHECK lines( ls_point-pieces ) = 1
+            AND ls_point-pieces[ 1 ]-chain IS NOT INITIAL
+            AND ls_point-pieces[ 1 ]-text IS INITIAL.
+        WHEN OTHERS.
+          RETURN.
+      ENDCASE.
+
+      DATA(lv_parent) = ls_point-id.
+      CLEAR ls_point.
+      LOOP AT mt_point INTO DATA(ls_child) WHERE parent = lv_parent.
+        IF ls_point-id > 0.
+          RETURN.
+        ENDIF.
+        ls_point = ls_child.
+      ENDLOOP.
+      CHECK ls_point-id > 0.
+    ENDWHILE.
+
+    LOOP AT mt_point TRANSPORTING NO FIELDS WHERE parent = ls_point-id
+      AND ( kind = c_kind_cond OR kind = c_kind_loop ).
+      RETURN.
+    ENDLOOP.
+
+    READ TABLE mt_read INTO DATA(ls_read) WITH KEY id = ls_point-id.
+    CHECK sy-subrc = 0 AND tok( it_tok = ls_read-toks i_index = 2 ) = 'SINGLE'.
+    DATA(lv_into) = find_tok( it_tok = ls_read-toks i_kw = 'INTO' ).
+    CHECK lv_into > 0.
+    CHECK tok( it_tok = ls_read-toks i_index = lv_into + 1 ) = 'CORRESPONDING'.
+    DATA(lv_target) = lv_into + 4.
+    DATA(lv_name) = tok( it_tok = ls_read-toks i_index = lv_target ).
+    IF lv_name = '@'.
+      lv_name = tok( it_tok = ls_read-toks i_index = lv_target + 1 ).
+    ENDIF.
+    REPLACE FIRST OCCURRENCE OF '@' IN lv_name WITH ''.
+    CHECK ls_point-var CP |{ lv_name }-*|.
+    DATA(lv_column) = substring( val = ls_point-var off = strlen( lv_name ) + 1 ).
+
+    DATA(ls_query) = select_query( i_id = ls_point-id i_step = i_step ).
+    CHECK ls_query-ok = abap_true AND lines( ls_query-tables ) = 1.
+    IF tok( it_tok = ls_read-toks i_index = 3 ) <> '*'.
+      READ TABLE ls_query-sel TRANSPORTING NO FIELDS WITH KEY table_line = lv_column.
+      CHECK sy-subrc = 0.
+    ENDIF.
+    LOOP AT ls_query-conds TRANSPORTING NO FIELDS WHERE known = abap_false.
+      RETURN.
+    ENDLOOP.
+
+    DATA(lr_tab) = zcl_smd_sql=>row_table( CHANGING cs_query = ls_query ).
+    CHECK ls_query-ok = abap_true AND lr_tab IS BOUND.
+    DATA(lv_where) = zcl_smd_sql=>where_of( it_cond = ls_query-conds
+                                           i_extra = ls_query-extra ).
+    zcl_smd_sql=>read( EXPORTING is_query = ls_query
+                                 i_where  = lv_where
+                                 i_rows   = 2
+                       IMPORTING ev_count = DATA(lv_count)
+                                 ev_error = DATA(lv_error)
+                       CHANGING  cr_tab   = lr_tab ).
+    CHECK lv_error IS INITIAL AND lv_count = 1.
+    FIELD-SYMBOLS <lt_rows> TYPE STANDARD TABLE.
+    ASSIGN lr_tab->* TO <lt_rows>.
+    READ TABLE <lt_rows> ASSIGNING FIELD-SYMBOL(<ls_row>) INDEX 1.
+    CHECK sy-subrc = 0.
+    ASSIGN COMPONENT lv_column OF STRUCTURE <ls_row> TO FIELD-SYMBOL(<lv_value>).
+    CHECK sy-subrc = 0.
+    TRY.
+        ev_value = <lv_value>.
+        ev_chain = |{ i_var } from replay of { ls_point-var } (SELECT line { ls_point-line })|.
+      CATCH cx_sy_conversion_error.
+        CLEAR ev_value.
+    ENDTRY.
 
   ENDMETHOD.
 
