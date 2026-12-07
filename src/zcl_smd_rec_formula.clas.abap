@@ -479,10 +479,13 @@ CLASS zcl_smd_rec_formula DEFINITION
     "! One node of the formula pane and everything under it.
     DATA mo_fold TYPE REF TO zcl_smd_formula_fold.
 
+    TYPES tt_open_nodes TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+
     METHODS pane_node
       IMPORTING i_id           TYPE i
                 i_root         TYPE abap_bool DEFAULT abap_false
                 it_reads       TYPE tt_read_preview
+                it_open        TYPE tt_open_nodes
       RETURNING VALUE(rv_html) TYPE string.
 
     METHODS plain_text
@@ -1416,7 +1419,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     DO 20 TIMES.
       DATA(ls_int) = int( rv_id ).
-      IF lines( ls_int-children ) <> 1.
+      IF ls_int-node-sql_read = abap_true OR lines( ls_int-children ) <> 1.
         EXIT.
       ENDIF.
       DATA(lv_only) = ls_int-children[ 1 ].
@@ -2249,15 +2252,20 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     DATA(lv_children) = ``.
     LOOP AT mt_shown INTO DATA(ls_child) WHERE parent = i_id.
-      lv_children = |{ lv_children }{ pane_node( i_id = ls_child-id it_reads = it_reads ) }|.
+      lv_children = |{ lv_children }{ pane_node( i_id = ls_child-id
+                                               it_reads = it_reads
+                                               it_open = it_open ) }|.
     ENDLOOP.
     READ TABLE it_reads INTO DATA(ls_read) WITH TABLE KEY stop = ls_node-stop.
     DATA(lv_rows) = COND string( WHEN sy-subrc = 0 AND ls_node-sql_read = abap_true
                                  THEN ls_read-html ).
 
     IF lv_children IS NOT INITIAL.
+      DATA(lv_open) = COND string( WHEN i_root = abap_true
+                                  OR line_exists( it_open[ table_line = i_id ] )
+                                  THEN ` open` ).
       rv_html = |<details class="formula-node" data-level="{ ls_node-level }"|
-        && |{ COND string( WHEN i_root = abap_true THEN ` open` ELSE `` ) }>|
+        && |{ lv_open }>|
         && |<summary>{ lv_caption }</summary>|
         && |<div class="formula-children">{ lv_rows }{ lv_children }</div></details>|.
     ELSE.
@@ -2298,8 +2306,31 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                 && |its statements are shown by line.</p>|.
     ENDIF.
 
+    DATA lt_open TYPE tt_open_nodes.
+    DATA lt_stops TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+    LOOP AT mt_shown INTO DATA(ls_sql) WHERE sql_read = abap_true.
+      INSERT ls_sql-stop INTO TABLE lt_stops.
+      DATA(lv_node) = ls_sql-id.
+      WHILE lv_node > 0.
+        INSERT lv_node INTO TABLE lt_open.
+        IF sy-subrc <> 0.
+          EXIT.
+        ENDIF.
+        READ TABLE mt_shown INTO DATA(ls_ancestor) WITH KEY id = lv_node.
+        IF sy-subrc <> 0.
+          EXIT.
+        ENDIF.
+        lv_node = ls_ancestor-parent.
+      ENDWHILE.
+    ENDLOOP.
+
+    DATA(lv_selects) = COND string(
+      WHEN lt_stops IS INITIAL THEN `No recorded SELECT in this derivation`
+      ELSE |Recorded SELECT statements: { lines( lt_stops ) }| ).
     rv_html = |<p class="edge">{ esc( lv_head ) }</p>{ lv_missing }|
-           && |{ pane_node( i_id = mv_root i_root = abap_true it_reads = it_reads ) }|.
+           && |<p class="edge">{ esc( lv_selects ) }</p>|
+           && |{ pane_node( i_id = mv_root i_root = abap_true
+                            it_reads = it_reads it_open = lt_open ) }|.
 
   ENDMETHOD.
 
