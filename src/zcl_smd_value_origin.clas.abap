@@ -2946,6 +2946,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     CHECK sy-subrc = 0.
 
     "Only follow an unambiguous chain of value transfers.
+    DATA(lv_bindings) = i_var.
     WHILE ls_point-kind <> c_kind_select.
       DATA(lv_location) = |{ ls_point-var } in { ls_point-uname }|.
       IF ls_point-line > 0.
@@ -2967,6 +2968,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       ENDCASE.
 
       DATA(lv_parent) = ls_point-id.
+      DATA(lv_parameter) = xsdbool( ls_point-kind = c_kind_param ).
       CLEAR ls_point.
       LOOP AT mt_point INTO DATA(ls_child) WHERE parent = lv_parent.
         IF ls_point-id > 0.
@@ -2978,6 +2980,18 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       IF ls_point-id = 0.
         ev_reason = |no preceding value for { lv_location }|.
         RETURN.
+      ENDIF.
+      "A parameter edge follows the actual invocation used by the trace.
+      "In a nested replay the enclosing call nodes may belong to a different
+      "invocation, because the trace already stepped back into the caller.
+      IF lv_parameter = abap_true AND ls_point-kind = c_kind_value.
+        lv_bindings = |{ lv_bindings } > { ls_point-var }|.
+        IF value_known( i_var = ls_point-var i_step = i_step ) = abap_true.
+          ev_value = value_at( i_var = ls_point-var i_step = i_step ).
+          ev_chain = lv_bindings.
+          CLEAR ev_reason.
+          RETURN.
+        ENDIF.
       ENDIF.
     ENDWHILE.
 
