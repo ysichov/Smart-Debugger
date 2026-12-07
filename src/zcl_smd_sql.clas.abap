@@ -65,6 +65,7 @@ CLASS zcl_smd_sql DEFINITION
              "the columns the statement itself asks for, as the result
              "structure names them. Empty when it reads them all
              sel    TYPE string_table,
+             select_all TYPE abap_bool,
              filter_cols TYPE string_table,
              conds  TYPE tt_cond,
              "the part of the WHERE that is not one column against one
@@ -419,6 +420,8 @@ CLASS zcl_smd_sql IMPLEMENTATION.
       ENDIF.
       IF lv_tok = '*' OR lv_tok CS '(' OR lv_tok CS '@' OR lv_tok = 'AS'
         OR lv_tok = 'UP' OR lv_tok = 'TO' OR lv_tok = 'ROWS'.
+        rs_query-select_all = xsdbool( lv_tok = '*' AND lv_i = lv_from
+                                      AND rs_query-sel IS INITIAL ).
         CLEAR rs_query-sel.
         EXIT.
       ENDIF.

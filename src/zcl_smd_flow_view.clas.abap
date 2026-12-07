@@ -85,6 +85,7 @@ CLASS zcl_smd_flow_view DEFINITION
     TYPES: BEGIN OF ts_rows,
              id   TYPE i,
              html TYPE string,
+             complete TYPE abap_bool,
            END OF ts_rows.
 
     "The derivation the kept rows belong to: another variable, another
@@ -151,7 +152,7 @@ CLASS zcl_smd_flow_view DEFINITION
     METHODS rows_html
       IMPORTING i_id           TYPE i
                 i_indent       TYPE i
-      RETURNING VALUE(rv_html) TYPE string.
+      RETURNING VALUE(rs_rows) TYPE ts_rows.
 
     METHODS jump
       IMPORTING i_include TYPE program
@@ -741,12 +742,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
           AND ls_point-var IS NOT INITIAL.
           lv_label = |{ lv_label } = { escape( ls_point-text ) }|.
         ENDIF.
-        "where it stands goes in the hover, without the line: the row is
-        "about the value, and the click opens the place itself. A row that
-        "carries several fields takes the statement there too
+        "Show the full SELECT even when the row has room for only part of it.
         DATA(lv_hover) = COND string(
-          WHEN lv_vars IS NOT INITIAL
-          THEN |{ condense( ls_point-text ) } - { ls_point-uname }|
+          WHEN ls_point-kind = zcl_smd_value_origin=>c_kind_select
+          THEN condense( ls_point-text )
           ELSE ls_point-uname ).
         IF lv_hover IS NOT INITIAL.
           lv_at = | title="{ escape( lv_hover ) }"|.
@@ -755,25 +754,22 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
           lv_label = |{ lv_label } <span class="ln">step { ls_point-step }</span>|.
         ENDIF.
       ENDIF.
-      IF ls_point-note IS NOT INITIAL.
+      DATA(ls_rows) = COND ts_rows(
+        WHEN ls_point-kind = zcl_smd_value_origin=>c_kind_select
+        THEN rows_html( i_id = ls_point-id i_indent = lv_indent + 14 ) ).
+      IF ls_point-note IS NOT INITIAL AND ls_rows-complete = abap_false.
         lv_label = |{ lv_label } <span class="ext">{ escape( ls_point-note ) }</span>|.
       ENDIF.
       rv_html = rv_html
         && |<div class="row" style="margin-left:{ lv_indent }px">|
         && |<a class="{ lv_kcls }"{ lv_at } href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|.
-      "the rows of a read are the one thing the source cannot say - they
-      "can be read again, and that is offered where the warning stands
       IF ls_point-kind = zcl_smd_value_origin=>c_kind_select.
         rv_html = rv_html
           && | <a class="k-db" title="read it again, with the values of the |
           && |recording in its WHERE" href="sapevent:SMDFSQL_{ ls_point-id }">|
           && |[rows]</a>|.
       ENDIF.
-      rv_html = rv_html && |</div>|.
-      IF ls_point-kind = zcl_smd_value_origin=>c_kind_select.
-        rv_html = rv_html && rows_html( i_id     = ls_point-id
-                                        i_indent = lv_indent + 14 ).
-      ENDIF.
+      rv_html = rv_html && |</div>| && ls_rows-html.
     ENDLOOP.
 
   ENDMETHOD.
@@ -944,10 +940,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |ul.expression-where,ol.expression-steps\{margin:2px 0 2px 18px;padding:0\}|
       && |table.rows\{border-collapse:collapse;font:11px Consolas,monospace;|
       && |margin:2px 0 4px 0\}|
-      && |table.rows th\{text-align:left;color:#1a7f37;border-bottom:1px solid #ccc;|
+      && |table.rows th\{text-align:left;color:#444;border-bottom:1px solid #ccc;|
       && |padding:1px 6px;font-weight:normal\}|
       && |table.rows td\{padding:1px 6px;border-bottom:1px solid #eee;|
       && |white-space:nowrap\}|
+      && |table.rows .selected\{color:#1a7f37\}|
       && |table.log\{border-collapse:collapse;font:11px Consolas,monospace\}|
       && |table.log th\{text-align:left;color:#666;border-bottom:1px solid #ccc;|
       && |padding:1px 6px\}|
@@ -1053,12 +1050,12 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     FIELD-SYMBOLS: <lt_tab> TYPE STANDARD TABLE,
                    <lv_any> TYPE any.
 
-    READ TABLE mt_rows INTO DATA(ls_kept) WITH KEY id = i_id.
+    READ TABLE mt_rows INTO rs_rows WITH KEY id = i_id.
     IF sy-subrc = 0.
-      rv_html = ls_kept-html.
       RETURN.
     ENDIF.
 
+    rs_rows-id = i_id.
     DATA(lv_html) = ``.
 
     "the panel draws a few rows, so it reads a few - one more than it
@@ -1072,8 +1069,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF lv_error IS NOT INITIAL.
       lv_html = |<div class="row" style="margin-left:{ i_indent }px">|
              && |<span class="ext">{ escape( lv_error ) }</span></div>|.
-      APPEND VALUE #( id = i_id html = lv_html ) TO mt_rows.
-      rv_html = lv_html.
+      rs_rows-html = lv_html.
+      APPEND rs_rows TO mt_rows.
       RETURN.
     ENDIF.
 
@@ -1087,8 +1084,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF <lt_tab> IS INITIAL.
       lv_html = |<div class="row" style="margin-left:{ i_indent }px">|
              && |<span class="note">no row answers this read now</span></div>|.
-      APPEND VALUE #( id = i_id html = lv_html ) TO mt_rows.
-      rv_html = lv_html.
+      rs_rows-html = lv_html.
+      APPEND rs_rows TO mt_rows.
       RETURN.
     ENDIF.
 
@@ -1127,8 +1124,13 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     lv_html = lv_html && |<table class="rows"><tr>|.
+    DATA lt_selected TYPE string_table.
+    lt_selected = COND #( WHEN ls_query-select_all = abap_true THEN lt_col
+                          ELSE ls_query-sel ).
     LOOP AT lt_col INTO DATA(lv_col).
-      lv_html = lv_html && |<th>{ escape( lv_col ) }</th>|.
+      DATA(lv_cell_attr) = COND string( WHEN line_exists( lt_selected[ table_line = lv_col ] )
+                                       THEN ` class="selected"` ).
+      lv_html = lv_html && |<th{ lv_cell_attr }>{ escape( lv_col ) }</th>|.
     ENDLOOP.
     lv_html = lv_html && |</tr>|.
 
@@ -1147,7 +1149,9 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
               lv_text = `?`.
           ENDTRY.
         ENDIF.
-        lv_html = lv_html && |<td>{ escape( lv_text ) }</td>|.
+        lv_cell_attr = COND string( WHEN line_exists( lt_selected[ table_line = lv_col ] )
+                                    THEN ` class="selected"` ).
+        lv_html = lv_html && |<td{ lv_cell_attr }>{ escape( lv_text ) }</td>|.
       ENDLOOP.
       lv_html = lv_html && |</tr>|.
     ENDLOOP.
@@ -1160,8 +1164,9 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
     lv_html = lv_html && |</div>|.
 
-    APPEND VALUE #( id = i_id html = lv_html ) TO mt_rows.
-    rv_html = lv_html.
+    rs_rows-html = lv_html.
+    rs_rows-complete = xsdbool( lv_open IS INITIAL ).
+    APPEND rs_rows TO mt_rows.
 
   ENDMETHOD.
 
