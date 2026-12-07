@@ -101,11 +101,12 @@ START-OF-SELECTION.
   ENDIF.
 
   LOOP AT <lt_tab> ASSIGNING FIELD-SYMBOL(<ls_row>).
-    NEW-LINE.
+    DATA(lv_row) = ``.
     LOOP AT lt_show INTO lv_col.
       ASSIGN COMPONENT lv_col OF STRUCTURE <ls_row> TO <lv_any>.
       IF sy-subrc = 0.
-        WRITE: <lv_any>, '|'.
+        lv_row = |{ lv_row }{ <lv_any> }| && ` | `.
       ENDIF.
     ENDLOOP.
+    WRITE / lv_row.
   ENDLOOP.

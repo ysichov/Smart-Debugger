@@ -185,8 +185,9 @@ CLASS zcl_smd_value_origin DEFINITION
     "The tokens of one SELECT the walk met, kept so the read can be
     "taken apart again when the user asks for its rows.
     TYPES: BEGIN OF ts_read,
-             id   TYPE i,
-             toks TYPE tt_tok,
+             id     TYPE i,
+             toks   TYPE tt_tok,
+             column TYPE string,
            END OF ts_read.
 
     TYPES: BEGIN OF ts_stmt_cache,
@@ -275,6 +276,7 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING is_stmt  TYPE ts_stmt
                 is_unit  TYPE zcl_smd_flow_model=>ts_unit
                 i_var    TYPE string
+                i_target TYPE string
                 i_parent TYPE i
                 i_level  TYPE i
                 i_left   TYPE i
@@ -1204,12 +1206,17 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD add_select.
 
     DATA(lt_tok) = is_stmt-toks.
+    DATA(lv_into) = find_tok( it_tok = lt_tok i_kw = 'INTO' ).
 
     "the statement itself is kept: the rows it read are not in the source,
     "and the only way to see them is to read them again
     READ TABLE mt_read TRANSPORTING NO FIELDS WITH KEY id = i_parent.
     IF sy-subrc <> 0.
-      APPEND VALUE #( id = i_parent toks = lt_tok ) TO mt_read.
+      DATA(lv_column) = COND string(
+        WHEN lv_into > 0 AND i_target IS NOT INITIAL AND i_var CP |{ i_target }-*|
+          AND tok( it_tok = lt_tok i_index = lv_into + 1 ) = 'CORRESPONDING'
+        THEN substring( val = i_var off = strlen( i_target ) + 1 ) ).
+      APPEND VALUE #( id = i_parent toks = lt_tok column = lv_column ) TO mt_read.
     ENDIF.
 
     "the tables it reads
@@ -1257,9 +1264,6 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       APPEND ls_src TO mt_source.
     ENDIF.
 
-
-    "the host variables it is given - everything the WHERE rests on
-    DATA(lv_into) = find_tok( it_tok = lt_tok i_kw = 'INTO' ).
 
     "where the target of the INTO stands. It need not follow the keyword
     "at once - INTO CORRESPONDING FIELDS OF @rs_context - and everything
@@ -1567,6 +1571,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
              stmt     TYPE ts_stmt,
              kind     TYPE string,
              part     TYPE string,
+             target   TYPE string,
              expr     TYPE tt_tok,
              compound TYPE abap_bool,
              clear    TYPE abap_bool,
@@ -1655,6 +1660,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           ENDIF.
           IF covers( i_base = lv_target i_name = i_var ) = abap_true.
             ls_cand-kind = c_kind_select.
+            ls_cand-target = lv_target.
             lv_hit = abap_true.
           ENDIF.
         ENDIF.
@@ -1848,6 +1854,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           add_select( is_stmt  = ls_cand-stmt
                       is_unit  = is_unit
                       i_var    = i_var
+                      i_target = ls_cand-target
                       i_parent = lv_node
                       i_level  = i_level + 2
                       i_left   = i_left
@@ -2968,18 +2975,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ENDLOOP.
 
     READ TABLE mt_read INTO DATA(ls_read) WITH KEY id = ls_point-id.
-    CHECK sy-subrc = 0 AND tok( it_tok = ls_read-toks i_index = 2 ) = 'SINGLE'.
-    DATA(lv_into) = find_tok( it_tok = ls_read-toks i_kw = 'INTO' ).
-    CHECK lv_into > 0.
-    CHECK tok( it_tok = ls_read-toks i_index = lv_into + 1 ) = 'CORRESPONDING'.
-    DATA(lv_target) = lv_into + 4.
-    DATA(lv_name) = tok( it_tok = ls_read-toks i_index = lv_target ).
-    IF lv_name = '@'.
-      lv_name = tok( it_tok = ls_read-toks i_index = lv_target + 1 ).
-    ENDIF.
-    REPLACE FIRST OCCURRENCE OF '@' IN lv_name WITH ''.
-    CHECK ls_point-var CP |{ lv_name }-*|.
-    DATA(lv_column) = substring( val = ls_point-var off = strlen( lv_name ) + 1 ).
+    CHECK sy-subrc = 0 AND ls_read-column IS NOT INITIAL
+      AND tok( it_tok = ls_read-toks i_index = 2 ) = 'SINGLE'.
+    DATA(lv_column) = ls_read-column.
 
     DATA(ls_query) = select_query( i_id = ls_point-id i_step = i_step ).
     CHECK ls_query-ok = abap_true AND lines( ls_query-tables ) = 1.
