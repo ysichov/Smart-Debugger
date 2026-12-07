@@ -170,7 +170,8 @@ recording off and the label becomes `History OFF`).
 |---|---|
 | `Visualization OFF/ON` | When ON, the source view follows execution line by line during long runs (light refresh only — variables and trees are not rebuilt on every step) |
 | `Clear vars` | Remove all selected variables / watchpoints |
-| `AI`, `AI Log` | See [AI assistant](#ai-assistant-optional). Hidden when no AI configuration is present |
+| `AI Run`, `AI Log` | See [AI assistant](#ai-assistant-optional). Hidden when no AI configuration is present |
+| `Export` | Write the whole recorded context to a file on the frontend — see [Exporting the context](#exporting-the-context) |
 | `Debug` | Activate the internal `BREAK-POINT`s of the debugger script itself — for developing Smart Debugger, not for debugging your program |
 | `Info` (globe icon) | Opens the documentation links in a browser |
 
@@ -331,16 +332,71 @@ So you get code coverage across all stack levels, from a normal debugging sessio
 
 ## AI assistant (optional)
 
-The `AI` button opens a panel where an LLM analyses the current step, the stack, the variables and the
-change history and proposes the most likely cause of the bug. It can set its own guard break-point and
-drive the debugger, and every call and action is written to a log (`AI Log`).
+`AI Run` opens a panel where an LLM is given the recorded run and the source together and names the
+most likely cause of the bug. Every call and every action it takes is written to a log (`AI Log`).
 
 - Requires the separate **ABAP-AI-Code** project, which supplies the LLM client and the tool factory,
   and writes the provider/model/API-key configuration that Smart Debugger reads at start-up.
-- Without that configuration the `AI` button is **not displayed** at all.
+- Without that configuration the `AI Run` button is **not displayed** at all.
 - The tool contract used by the agent is documented in [`TOOLS/set_breakpoint.md`](TOOLS/set_breakpoint.md).
 
+### The recording is the evidence, not a round of stepping
+
+The agent does not step its way towards the bug. Because the debugger has already recorded every step
+and every variable change, the whole run goes into the prompt at once, next to the source, and the
+first instruction the agent is given is to read it:
+
+> MANDATORY FIRST ACTION: analyze Variable history against the source before proposing any breakpoint
+> or step. If the history proves the defect, report it as confirmed immediately; do not set a
+> breakpoint.
+
+So a defect the recording already proves is answered in one call, with the step and the values that
+show it, instead of a loop of break-point-and-look-again. Stepping is what is left for the cases the
+recording does not cover.
+
+What one prompt carries:
+
+| Part | What goes in |
+|---|---|
+| Task | the question you typed |
+| Position | current step and history step, program / include / line / event of the current stack |
+| Source | every include loaded in the viewer, with real line numbers; `set_source_window` narrows it to one include and a line range when the whole source is too much |
+| Steps | the last 50 recorded steps - stack level, program, include, line, event |
+| State | current variables, their short value, type and path |
+| Variable history | every recorded change, each tagged with its step, stack level and the program / include / line it was made at |
+| Selected variables | the names you picked in the variables tree, if any |
+
+Nothing of the state or the history is cut: a run trimmed to a row count loses exactly the change
+that proves the defect. The limit is the model's own context window, so a long run is narrowed while
+it is recorded - `Only Z`, a smaller `Depth`, `Vars History OFF` for the parts you do not care about -
+and not on the way into the prompt.
+
+A finding has to be backed by the recording: `validate_evidence` accepts it when the variable history
+holds it, otherwise it looks for the named variable and value in the last tool result or in a live
+read. With no evidence behind it the finding is not reported as confirmed.
+
+Besides reporting, the agent can `step_debugger`, `read_variable`, `set_source_window` and
+`set_breakpoint`; before it drives the run it sets a guard break-point on the last line of the current
+include, so the program cannot run away from it, and its own break-points are cleared afterwards.
+
 This part is the youngest and least finished piece of the project.
+
+---
+
+## Exporting the context
+
+`Export` writes everything the debugger has recorded to a file on the frontend: the current step and
+stack, the source of every include in the viewer with its real line numbers, all recorded steps, the
+variables as they stand, and the whole change history - each entry tagged with the step, the stack
+level and the program / include / line it was made at. The file is Markdown (UTF-8), the name is
+offered as `smd_context_<date>_<time>.md`, and nothing in it is truncated.
+
+The button does not need the AI configuration and is shown even when the `AI Run` button is not. Use
+it to read a run outside the debugger, to attach it to a ticket, or to hand the same context to a
+model other than the one behind the AI panel.
+
+For one table alone - the step list or the change history - the `Steps` and `History` ALVs export
+themselves the usual way, through the standard ALV list export.
 
 ---
 

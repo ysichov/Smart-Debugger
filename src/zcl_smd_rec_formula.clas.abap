@@ -2371,10 +2371,23 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_child = int( lv_child ).
       CHECK ls_child-node-outside = abap_false.
       CHECK mo_stmt->tail( ls_child-node-var ) = lv_tail.
-      "a name the statement itself reads is no carrier
-      READ TABLE ls_int-rhs TRANSPORTING NO FIELDS
-        WITH KEY chain = ls_child-node-var.
-      CHECK sy-subrc <> 0.
+      "a name the statement itself reads is no carrier. The node carries
+      "the name of the routine it was read in, which for a value handed
+      "on as a parameter is not the name the statement spells - so the
+      "component decides, not the whole name: without this
+      "CS_CONTEXT-AMOUNT = CS_CONTEXT-AMOUNT + CS_CONTEXT-TAX_AMOUNT was
+      "read as the same value passed on, and MADE walked past every
+      "statement that built the amount up down to the first one.
+      DATA(lv_reads) = abap_false.
+      LOOP AT ls_int-rhs INTO DATA(ls_piece).
+        CHECK ls_piece-chain IS NOT INITIAL.
+        IF ls_piece-chain = ls_child-node-var
+          OR mo_stmt->tail( ls_piece-chain ) = lv_tail.
+          lv_reads = abap_true.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+      CHECK lv_reads = abap_false.
       rv_id = lv_child.
       RETURN.
     ENDLOOP.
@@ -2819,13 +2832,14 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           && |<a class="k-db" href="sapevent:SMDFSQL_{ ls_draw-stop }">[rows]</a>|.
       ELSE.
         "the line says where the value was made; the statement itself is
-        "on the hover, and a double-click opens it in the code
+        "on the hover, and the place is a link into the code - the same
+        "sapevent anchor every other jump of this panel is made of
         DATA(lv_stmt_title) = esc( condense( ls_draw-text ) ).
         REPLACE ALL OCCURRENCES OF '"' IN lv_stmt_title WITH '&quot;'.
         DATA(ls_src) = int( ls_draw-id ).
-        lv_caption = |{ lv_caption } <span class="src" title="{ lv_stmt_title }"|
-          && | ondblclick="location.href='sapevent:SMDFGO_{ ls_src-node-include }_|
-          && |{ ls_src-node-line }_{ ls_src-node-stop }'">{ where( ls_draw-id ) }</span>|.
+        lv_caption = |{ lv_caption } <a class="src" title="{ lv_stmt_title }"|
+          && | href="sapevent:SMDFGO_{ ls_src-node-include }_|
+          && |{ ls_src-node-line }_{ ls_src-node-stop }">{ where( ls_draw-id ) }</a>|.
       ENDIF.
       "What the name held before it ran is on the hover of the name it
       "belongs to - one name, one place, one earlier value. On the line it

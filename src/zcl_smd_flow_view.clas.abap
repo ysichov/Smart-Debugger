@@ -976,7 +976,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |.pt\{color:#0b57d0;text-decoration:none\}|
       && |.pt:hover\{text-decoration:underline\}|
       && |.edge\{color:#888;font-size:11px\}|
-      && |.src\{color:#888;font-size:11px;cursor:pointer\}|
+      && |.src\{color:#888;font-size:11px;text-decoration:none\}|
+      && |.src:hover\{text-decoration:underline\}|
       && |.rf-value\{color:#1a7f37\}|
       && |.rf-empty\{background:#fde8e8;border-radius:2px\}|
       && |.rf-assigned\{color:#1a7f37;font-weight:bold\}|

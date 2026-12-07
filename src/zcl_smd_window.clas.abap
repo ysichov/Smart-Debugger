@@ -221,6 +221,11 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       set_ai_text IMPORTING io_text TYPE REF TO cl_gui_textedit i_text TYPE string,
       set_ai_result IMPORTING i_text TYPE string,
       show_ai_log,
+      "! Writes the whole recorded context - position, source, steps,
+      "! variables and the change history - to a file on the frontend, so
+      "! that it can be read outside the debugger or handed to a model
+      "! other than the one behind the AI panel. Nothing is cut short.
+      export_context,
       create_code_viewer,
       show_stack.
 
@@ -621,6 +626,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'SETTINGS' icon = CONV #( icon_tools ) quickinfo = 'Recording and engine settings' text = 'Settings' )
      ( function = 'AI' icon = CONV #( icon_wizard ) quickinfo = 'AI debugger agent' text = 'AI' )
      ( function = 'AI_LOG' icon = CONV #( icon_list ) quickinfo = 'AI call/action log' text = 'AI Log' )
+     ( function = 'EXPCTX' icon = CONV #( icon_export ) quickinfo = 'Export the whole debug context - source, steps, variables, change history - to a file' text = 'Export' )
      ( butn_type = 3  )
      ( function = 'F5' icon = CONV #( icon_debugger_step_into ) quickinfo = 'Step into' text = 'Step into' )
      ( function = 'F6' icon = CONV #( icon_debugger_step_over ) quickinfo = 'Step over' text = 'Step over' )
@@ -1007,6 +1013,119 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD export_context.
+
+    DATA lt_text TYPE string_table.
+    DATA lv_name TYPE string.
+    DATA lv_path TYPE string.
+    DATA lv_full TYPE string.
+    DATA lv_action TYPE i.
+
+    CHECK mo_debugger IS BOUND.
+
+    APPEND `# Smart Debugger context` TO lt_text.
+    APPEND |Exported { sy-datum DATE = ISO } { sy-uzeit TIME = ISO } | &&
+           |by { sy-uname } from { sy-sysid }/{ sy-mandt }| TO lt_text.
+    APPEND `` TO lt_text.
+    APPEND |Current step: { mo_debugger->m_step }, | &&
+           |history step: { mo_debugger->m_hist_step }| TO lt_text.
+    APPEND |Current stack: program={ mo_debugger->ms_stack-program } | &&
+           |include={ mo_debugger->ms_stack-include } | &&
+           |line={ mo_debugger->ms_stack-line } | &&
+           |event={ mo_debugger->ms_stack-eventtype } | &&
+           |{ mo_debugger->ms_stack-eventname }| TO lt_text.
+
+    "the source as the viewer has it, with the line numbers the steps and
+    "the history point at
+    APPEND `` TO lt_text.
+    APPEND `## Source code with real line numbers` TO lt_text.
+    LOOP AT mt_source INTO DATA(ls_source).
+      APPEND |--- include={ ls_source-include } ---| TO lt_text.
+      IF ls_source-source IS INITIAL.
+        APPEND `source unavailable` TO lt_text.
+        CONTINUE.
+      ENDIF.
+      LOOP AT ls_source-source->lines INTO DATA(lv_source_line).
+        APPEND |{ sy-tabix }: { lv_source_line }| TO lt_text.
+      ENDLOOP.
+    ENDLOOP.
+
+    APPEND `` TO lt_text.
+    APPEND `## Steps` TO lt_text.
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
+      APPEND |#{ ls_step-step } stack={ ls_step-stacklevel } | &&
+             |{ ls_step-program }/{ ls_step-include }:{ ls_step-line } | &&
+             |{ ls_step-eventtype } { ls_step-eventname }| TO lt_text.
+    ENDLOOP.
+
+    APPEND `` TO lt_text.
+    APPEND `## Current variables/state` TO lt_text.
+    LOOP AT mo_debugger->mt_state INTO DATA(ls_state).
+      APPEND |{ ls_state-leaf } { ls_state-name } = { ls_state-short } | &&
+             |type={ ls_state-type } path={ ls_state-path }| TO lt_text.
+    ENDLOOP.
+
+    APPEND `` TO lt_text.
+    APPEND `## Variable history` TO lt_text.
+    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
+      DATA(lv_where) = ``.
+      READ TABLE mo_debugger->mt_steps INTO DATA(ls_hist_step)
+        WITH KEY step = ls_hist-step.
+      IF sy-subrc = 0.
+        lv_where = | line={ ls_hist_step-line } program={ ls_hist_step-program }| &&
+                   | include={ ls_hist_step-include }|.
+      ENDIF.
+      APPEND |step={ ls_hist-step } stack={ ls_hist-stack }{ lv_where } | &&
+             |{ ls_hist-leaf } { ls_hist-name } = { ls_hist-short } | &&
+             |type={ ls_hist-type } path={ ls_hist-path }| TO lt_text.
+    ENDLOOP.
+
+    IF mo_debugger->mt_selected_var IS NOT INITIAL.
+      APPEND `` TO lt_text.
+      APPEND `## Selected variables` TO lt_text.
+      LOOP AT mo_debugger->mt_selected_var INTO DATA(ls_selected).
+        APPEND ls_selected-name TO lt_text.
+      ENDLOOP.
+    ENDIF.
+
+    cl_gui_frontend_services=>file_save_dialog(
+      EXPORTING
+        window_title         = 'Export debug context'
+        default_extension    = 'md'
+        default_file_name    = |smd_context_{ sy-datum }_{ sy-uzeit }.md|
+        file_filter          = 'Markdown (*.md)|*.md|Text (*.txt)|*.txt|All (*.*)|*.*'
+      CHANGING
+        filename             = lv_name
+        path                 = lv_path
+        fullpath             = lv_full
+        user_action          = lv_action
+      EXCEPTIONS
+        OTHERS               = 1 ).
+    IF sy-subrc <> 0
+      OR lv_action <> cl_gui_frontend_services=>action_ok
+      OR lv_full IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    cl_gui_frontend_services=>gui_download(
+      EXPORTING
+        filename = lv_full
+        filetype = 'ASC'
+        codepage = '4110'
+        write_bom = abap_true
+      CHANGING
+        data_tab = lt_text
+      EXCEPTIONS
+        OTHERS   = 1 ).
+    IF sy-subrc <> 0.
+      MESSAGE |Could not write { lv_full }| TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    MESSAGE |Debug context written to { lv_full }| TYPE 'S'.
+
+  ENDMETHOD.
+
   METHOD set_ai_result.
 
     DATA(lv_html) = zcl_smd_markdown_html=>to_html( i_text ).
@@ -1346,6 +1465,10 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
       WHEN 'AI_LOG'.
         show_ai_log( ).
+        RETURN.
+
+      WHEN 'EXPCTX'.
+        export_context( ).
         RETURN.
 
       WHEN 'SETTINGS'.

@@ -300,14 +300,7 @@ METHOD build_prompt.
       append_line( EXPORTING i_line = `` CHANGING ct_lines = lt_lines ).
       append_line( EXPORTING i_line = `Current variables/state:` CHANGING ct_lines = lt_lines ).
 
-      DATA lv_state_count TYPE i.
       LOOP AT mo_debugger->mt_state INTO DATA(ls_state).
-        ADD 1 TO lv_state_count.
-        IF lv_state_count > 120.
-          append_line( EXPORTING i_line = `... state truncated ...` CHANGING ct_lines = lt_lines ).
-          EXIT.
-        ENDIF.
-
         append_line(
           EXPORTING
             i_line = |{ ls_state-leaf } { ls_state-name } = { ls_state-short } type={ ls_state-type } path={ ls_state-path }|
@@ -318,14 +311,10 @@ METHOD build_prompt.
       append_line( EXPORTING i_line = `` CHANGING ct_lines = lt_lines ).
       append_line( EXPORTING i_line = `Variable history:` CHANGING ct_lines = lt_lines ).
 
-      DATA lv_hist_count TYPE i.
+      "the whole change history goes in: it is the evidence the agent is
+      "told to read first, and a run cut off at a row count loses exactly
+      "the change that proves the defect
       LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
-        ADD 1 TO lv_hist_count.
-        IF lv_hist_count > 120.
-          append_line( EXPORTING i_line = `... variable history truncated ...` CHANGING ct_lines = lt_lines ).
-          EXIT.
-        ENDIF.
-
         DATA(lv_hist_line) = ``.
         DATA(lv_hist_program) = ``.
         DATA(lv_hist_include) = ``.
