@@ -2940,9 +2940,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       CASE ls_point-kind.
         WHEN c_kind_value OR c_kind_call OR c_kind_param.
         WHEN c_kind_calc.
-          CHECK lines( ls_point-pieces ) = 1
-            AND ls_point-pieces[ 1 ]-chain IS NOT INITIAL
-            AND ls_point-pieces[ 1 ]-text IS INITIAL.
+          IF lines( ls_point-pieces ) <> 1
+            OR ls_point-pieces[ 1 ]-chain IS INITIAL
+            OR ls_point-pieces[ 1 ]-text IS NOT INITIAL.
+            RETURN.
+          ENDIF.
         WHEN OTHERS.
           RETURN.
       ENDCASE.
@@ -2955,7 +2957,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         ENDIF.
         ls_point = ls_child.
       ENDLOOP.
-      CHECK ls_point-id > 0.
+      IF ls_point-id = 0.
+        RETURN.
+      ENDIF.
     ENDWHILE.
 
     LOOP AT mt_point TRANSPORTING NO FIELDS WHERE parent = ls_point-id
