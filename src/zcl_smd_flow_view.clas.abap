@@ -1077,19 +1077,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    "the columns the statement itself asks for; a read of everything is
-    "cut down to what still fits on a line
-    DATA lt_col TYPE string_table.
-    IF ls_query-sel IS NOT INITIAL.
-      lt_col = ls_query-sel.
-    ELSE.
-      LOOP AT ls_query-fields INTO DATA(ls_field).
-        IF sy-tabix > 8.
-          EXIT.
-        ENDIF.
-        APPEND ls_field-comp TO lt_col.
-      ENDLOOP.
-    ENDIF.
+    DATA(lt_col) = zcl_smd_sql=>preview_columns( ls_query ).
 
     ASSIGN lr_tab->* TO <lt_tab>.
     IF <lt_tab> IS NOT ASSIGNED OR lt_col IS INITIAL.

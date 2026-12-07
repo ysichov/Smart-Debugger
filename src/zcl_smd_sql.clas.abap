@@ -65,6 +65,7 @@ CLASS zcl_smd_sql DEFINITION
              "the columns the statement itself asks for, as the result
              "structure names them. Empty when it reads them all
              sel    TYPE string_table,
+             filter_cols TYPE string_table,
              conds  TYPE tt_cond,
              "the part of the WHERE that is not one column against one
              "value - kept word for word and always ANDed in
@@ -81,6 +82,11 @@ CLASS zcl_smd_sql DEFINITION
       IMPORTING it_tok          TYPE string_table
                 it_val          TYPE tt_val OPTIONAL
       RETURNING VALUE(rs_query) TYPE ts_query.
+
+    "! Columns to show in the row preview, including the WHERE fields.
+    CLASS-METHODS preview_columns
+      IMPORTING is_query TYPE ts_query
+      RETURNING VALUE(rt_columns) TYPE string_table.
 
     "! What the name stands for in the dictionary, blank when nothing.
     CLASS-METHODS kind_of
@@ -478,7 +484,16 @@ CLASS zcl_smd_sql IMPLEMENTATION.
             lv_j = lv_skip + 1.
             CONTINUE.
           ENDIF.
-          lv_text = |{ lv_text } { lt_rest[ lv_j ] }|.
+          lv_col = lt_rest[ lv_j ].
+          READ TABLE rs_query-fields INTO ls_field WITH KEY sql = lv_col.
+          IF sy-subrc <> 0 AND lv_col NS '~'.
+            READ TABLE rs_query-fields INTO ls_field
+              WITH KEY sql = |{ rs_query-alias }~{ lv_col }|.
+          ENDIF.
+          IF sy-subrc = 0.
+            APPEND ls_field-comp TO rs_query-filter_cols.
+          ENDIF.
+          lv_text = |{ lv_text } { lv_col }|.
           lv_j = lv_j + 1.
         ENDWHILE.
         rs_query-extra = condense( lv_text ).
@@ -531,12 +546,30 @@ CLASS zcl_smd_sql IMPLEMENTATION.
           ENDIF.
           ls_cond-comp = ls_field-comp.
           APPEND ls_cond TO rs_query-conds.
+          APPEND ls_cond-comp TO rs_query-filter_cols.
           lv_j = lv_skip + 1.
         ENDWHILE.
       ENDIF.
     ENDIF.
 
     rs_query-ok = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD preview_columns.
+
+    rt_columns = is_query-sel.
+    IF rt_columns IS INITIAL.
+      LOOP AT is_query-fields INTO DATA(ls_field) TO 8.
+        APPEND ls_field-comp TO rt_columns.
+      ENDLOOP.
+    ENDIF.
+    LOOP AT is_query-filter_cols INTO DATA(lv_column).
+      IF NOT line_exists( rt_columns[ table_line = lv_column ] ).
+        APPEND lv_column TO rt_columns.
+      ENDIF.
+    ENDLOOP.
 
   ENDMETHOD.
 

@@ -88,17 +88,7 @@ START-OF-SELECTION.
   ASSIGN lr_tab->* TO <lt_tab>.
   CHECK <lt_tab> IS ASSIGNED.
 
-  DATA lt_show TYPE string_table.
-  IF ls_query-sel IS NOT INITIAL.
-    lt_show = ls_query-sel.
-  ELSE.
-    LOOP AT ls_query-fields INTO DATA(ls_field).
-      IF sy-tabix > 6.
-        EXIT.
-      ENDIF.
-      APPEND ls_field-comp TO lt_show.
-    ENDLOOP.
-  ENDIF.
+  DATA(lt_show) = zcl_smd_sql=>preview_columns( ls_query ).
 
   LOOP AT <lt_tab> ASSIGNING FIELD-SYMBOL(<ls_row>).
     DATA(lv_row) = ``.
