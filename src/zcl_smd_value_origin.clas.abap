@@ -538,6 +538,8 @@ CLASS zcl_smd_value_origin DEFINITION
     METHODS bound_actual
       IMPORTING i_id             TYPE i
                 i_var            TYPE string
+      EXPORTING "! what it found on the way, for the panel to show
+                ev_note          TYPE string
       RETURNING VALUE(rv_actual) TYPE string.
 
     METHODS bound_value
@@ -2958,7 +2960,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       IF lv_next IS INITIAL AND i_id > 0.
         "the walk may not have written the binding down - the call over
         "the read still says what it passed
-        lv_next = bound_actual( i_id = i_id i_var = lv_var ).
+        lv_next = bound_actual( EXPORTING i_id    = i_id
+                                          i_var   = lv_var
+                                IMPORTING ev_note = DATA(lv_note) ).
+        IF lv_note IS NOT INITIAL.
+          ev_chain = |{ ev_chain } [{ lv_note }]|.
+        ENDIF.
       ENDIF.
 
       IF lv_next IS INITIAL OR lv_next = lv_var.
@@ -3009,12 +3016,14 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
   METHOD bound_actual.
 
+    CLEAR ev_note.
     DATA(lv_id) = i_id.
 
     DO 16 TIMES.
 
       READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = lv_id.
       IF sy-subrc <> 0.
+        ev_note = |no node { lv_id }|.
         RETURN.
       ENDIF.
 
@@ -3022,7 +3031,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         AND ls_point-include IS NOT INITIAL.
         DATA(lt_bind) = mo_stmt->at( i_include = ls_point-include
                                      i_line    = ls_point-line )-binds.
+        ev_note = |call { ls_point-line }|.
         LOOP AT lt_bind INTO DATA(ls_bind).
+          ev_note = |{ ev_note } { ls_bind-formal }={ ls_bind-actual }|.
           CHECK ls_bind-actual IS NOT INITIAL.
           DATA(lv_formal) = to_upper( condense( ls_bind-formal ) ).
           IF lv_formal = i_var.
@@ -3039,6 +3050,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       ENDIF.
 
       IF ls_point-parent = 0.
+        IF ev_note IS INITIAL.
+          ev_note = `no call over the read`.
+        ENDIF.
         RETURN.
       ENDIF.
       lv_id = ls_point-parent.
