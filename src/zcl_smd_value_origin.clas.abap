@@ -532,9 +532,20 @@ CLASS zcl_smd_value_origin DEFINITION
     "! What a name the read is given held, following the bindings the
     "! walk already made: a formal parameter the recording has no value
     "! for is the actual it was given, and that one may have one.
+    "! What the call above the read gave that name: the nearest call
+    "! node over I_ID carries the statement, and the statement says which
+    "! actual stands behind the formal. Empty when none does.
+    METHODS bound_actual
+      IMPORTING i_id             TYPE i
+                i_var            TYPE string
+      RETURNING VALUE(rv_actual) TYPE string.
+
     METHODS bound_value
       IMPORTING i_var    TYPE string
                 i_step   TYPE i
+                "! the read the name is given to, so the call above it
+                "! can be asked what it was given
+                i_id     TYPE i OPTIONAL
       EXPORTING ev_value TYPE string
                 ev_known TYPE abap_bool
                 "! the names it tried, in the order it tried them
@@ -2889,6 +2900,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       CHECK sy-subrc <> 0.
       bound_value( EXPORTING i_var    = lv_name
                              i_step   = lv_step
+                             i_id     = i_id
                    IMPORTING ev_value = DATA(lv_value)
                              ev_known = DATA(lv_known)
                              ev_chain = DATA(lv_chain) ).
@@ -2943,6 +2955,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         EXIT.
       ENDLOOP.
 
+      IF lv_next IS INITIAL AND i_id > 0.
+        "the walk may not have written the binding down - the call over
+        "the read still says what it passed
+        lv_next = bound_actual( i_id = i_id i_var = lv_var ).
+      ENDIF.
+
       IF lv_next IS INITIAL OR lv_next = lv_var.
         RETURN.
       ENDIF.
@@ -2985,6 +3003,47 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ELSEIF lv_after > 0.
       rv_step = lv_after.
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD bound_actual.
+
+    DATA(lv_id) = i_id.
+
+    DO 16 TIMES.
+
+      READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = lv_id.
+      IF sy-subrc <> 0.
+        RETURN.
+      ENDIF.
+
+      IF ls_point-kind = c_kind_call AND ls_point-line > 0
+        AND ls_point-include IS NOT INITIAL.
+        DATA(lt_bind) = mo_stmt->at( i_include = ls_point-include
+                                     i_line    = ls_point-line )-binds.
+        LOOP AT lt_bind INTO DATA(ls_bind).
+          CHECK ls_bind-actual IS NOT INITIAL.
+          DATA(lv_formal) = to_upper( condense( ls_bind-formal ) ).
+          IF lv_formal = i_var.
+            rv_actual = to_upper( condense( ls_bind-actual ) ).
+            RETURN.
+          ENDIF.
+          "a component of a structure the call was given keeps its tail
+          IF covers( i_base = lv_formal i_name = i_var ) = abap_true.
+            rv_actual = to_upper( condense( ls_bind-actual ) )
+                     && substring( val = i_var off = strlen( lv_formal ) ).
+            RETURN.
+          ENDIF.
+        ENDLOOP.
+      ENDIF.
+
+      IF ls_point-parent = 0.
+        RETURN.
+      ENDIF.
+      lv_id = ls_point-parent.
+
+    ENDDO.
 
   ENDMETHOD.
 
