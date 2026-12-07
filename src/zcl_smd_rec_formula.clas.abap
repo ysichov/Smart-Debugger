@@ -1446,9 +1446,25 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_head) = mo_stmt->head( i_name ).
 
     IF ls_int-node-parameter = abap_true AND ls_stmt IS NOT INITIAL.
+      DATA(lv_carry) = ``.
+      DATA(lv_pmode) = ``.
       READ TABLE ls_stmt-binds INTO DATA(ls_bind) WITH KEY formal = lv_head.
       IF sy-subrc = 0.
-        DATA(lv_carry) = ls_bind-actual.
+        lv_carry = ls_bind-actual.
+        lv_pmode = ls_bind-mode.
+      ELSEIF ls_stmt-call = abap_true AND lines( ls_stmt-reads ) = 1.
+        "A positional argument binds no name to read: the statement text
+        "does not carry the routine's own parameter name, so BINDS holds
+        "nothing for it - GET_SHIPMENT( IV_SCENARIO ) says what is handed
+        "over, not what it is called inside. With a single operand there is
+        "no question which one that is. With two or more the statement
+        "alone cannot say which formal takes which, and the walk leaves
+        "the step as it stands.
+        lv_carry = ls_stmt-reads[ 1 ].
+        lv_pmode = `EXPORTING`.
+      ENDIF.
+
+      IF lv_carry IS NOT INITIAL.
         IF lv_part IS NOT INITIAL AND lv_carry NS '-'.
           lv_carry = |{ lv_carry }-{ lv_part }|.
         ENDIF.
@@ -1469,7 +1485,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         "MODE is the caller's side of the call, so the routine writes the
         "parameter for all of them but EXPORTING.
         DATA(lv_bound) = lv_upto + 1.
-        IF mv_values = abap_true AND ls_bind-mode <> 'EXPORTING'
+        IF mv_values = abap_true AND lv_pmode <> 'EXPORTING'
           AND known_in_act( i_name   = i_name
                             i_index  = lv_seen
                             i_before = lv_bound ) = abap_true.
@@ -2653,6 +2669,20 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_point) = xsdbool( ls_node-repeat = abap_true
                            OR ls_draw-repeat = abap_true ).
 
+    "The derivation stands written out above, under the statement that
+    "read the value first: once is enough. The line says the name, what it
+    "holds and that the working is above - the statement belongs to the
+    "line that carries the working, and printing it again is the longest
+    "part of a line whose whole content is "not here". The note goes by the
+    "line as drawn, so a folded pair carries it when its partner is the one
+    "whose answer was settled earlier.
+    IF lv_point = abap_true.
+      rv_html = |<div class="formula-leaf" data-level="{ ls_node-level }">|
+        && |{ lv_caption } <span class="ext">derived above, not written |
+        && |out again</span></div>|.
+      RETURN.
+    ENDIF.
+
     IF ls_draw-outside = abap_true OR ls_node-halt IS NOT INITIAL.
       DATA(lv_why) = ``.
       IF ls_node-halt = `above`.
@@ -2703,7 +2733,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
       "one read, one table: the rows stand under the line the read first
       "appears on, and every other line that rests on it says so
-      IF ls_draw-sql_read = abap_true AND lv_point = abap_false.
+      IF ls_draw-sql_read = abap_true.
         READ TABLE it_reads INTO DATA(ls_read) WITH TABLE KEY stop = ls_draw-stop.
         IF sy-subrc = 0.
           INSERT ls_draw-stop INTO TABLE mt_card.
@@ -2716,17 +2746,6 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ENDIF.
 
       lv_caption = |{ lv_caption }</span>|.
-    ENDIF.
-
-    "the same derivation stands written out above, under the statement
-    "that read the value first: once is enough. The note belongs to the
-    "line as drawn, so a folded pair says it when its partner is the
-    "one whose answer was settled earlier.
-    IF lv_point = abap_true.
-      rv_html = |<div class="formula-leaf" data-level="{ ls_node-level }">|
-        && |{ lv_caption } <span class="ext">derived above, not written |
-        && |out again</span></div>|.
-      RETURN.
     ENDIF.
 
     DATA(lv_children) = ``.
