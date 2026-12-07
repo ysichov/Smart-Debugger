@@ -2922,6 +2922,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     CLEAR: ev_value, ev_known, ev_chain.
 
     DATA lt_seen TYPE string_table.
+    DATA lv_note TYPE string.
     DATA(lv_var) = to_upper( condense( i_var ) ).
 
     DO 8 TIMES.
@@ -2960,9 +2961,10 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       IF lv_next IS INITIAL AND i_id > 0.
         "the walk may not have written the binding down - the call over
         "the read still says what it passed
+        CLEAR lv_note.
         lv_next = bound_actual( EXPORTING i_id    = i_id
                                           i_var   = lv_var
-                                IMPORTING ev_note = DATA(lv_note) ).
+                                IMPORTING ev_note = lv_note ).
         IF lv_note IS NOT INITIAL.
           ev_chain = |{ ev_chain } [{ lv_note }]|.
         ENDIF.
