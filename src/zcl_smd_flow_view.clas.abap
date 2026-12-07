@@ -622,7 +622,16 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ELSEIF mv_recerr IS NOT INITIAL.
         rv_html = |<p class="note">{ escape( mv_recerr ) }</p>|.
       ELSEIF mo_rec IS BOUND.
-        rv_html = mo_rec->formula_pane( ).
+        DATA lt_reads TYPE zcl_smd_rec_formula=>tt_read_preview.
+        DATA(lt_nodes) = mo_rec->nodes( ).
+        LOOP AT lt_nodes INTO DATA(ls_node) WHERE sql_read = abap_true.
+          IF line_exists( lt_reads[ stop = ls_node-stop ] ).
+            CONTINUE.
+          ENDIF.
+          DATA(ls_preview) = rows_html( i_id = ls_node-stop i_indent = 14 ).
+          INSERT VALUE #( stop = ls_node-stop html = ls_preview-html ) INTO TABLE lt_reads.
+        ENDLOOP.
+        rv_html = mo_rec->formula_pane( it_reads = lt_reads ).
       ENDIF.
       RETURN.
     ENDIF.
@@ -1008,16 +1017,25 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     CLEAR: es_query, er_tab, ev_error.
 
-    IF mo_origin IS NOT BOUND.
+    IF mv_source = zcl_smd_flow_model=>c_src_history AND mo_rec IS BOUND.
+      es_query = mo_rec->select_query( i_id ).
+    ELSEIF mo_origin IS BOUND AND mv_source <> zcl_smd_flow_model=>c_src_history.
+      es_query = mo_origin->select_query( i_id   = i_id
+                                          i_step = mo_debugger->m_hist_step ).
+    ELSE.
       ev_error = `the derivation is not built`.
       RETURN.
     ENDIF.
-
-    es_query = mo_origin->select_query( i_id   = i_id
-                                        i_step = mo_debugger->m_hist_step ).
     IF es_query-ok = abap_false.
       ev_error = es_query-err.
       RETURN.
+    ENDIF.
+
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      LOOP AT es_query-conds INTO DATA(ls_missing) WHERE known = abap_false.
+        ev_error = |Database replay needs the recorded value of { ls_missing-host }|.
+        RETURN.
+      ENDLOOP.
     ENDIF.
 
     LOOP AT es_query-tables INTO DATA(lv_tab).
@@ -1090,6 +1108,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     lv_html = |<div style="margin-left:{ i_indent }px">|.
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      lv_html = lv_html && |<div class="row"><span class="note">|
+        && |Database replay using recorded inputs</span></div>|.
+    ENDIF.
 
     "a condition the recording had no value for was left out: without
     "saying so the rows would look like the ones the program read

@@ -2886,26 +2886,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     "of the step the user is looking at
     DATA(lv_step) = read_step( i_id = i_id i_upto = i_step ).
 
-    DATA(lv_i) = 1.
-    WHILE lv_i <= lines( lt_tok ).
-      DATA(lv_name) = to_upper( condense( lt_tok[ lv_i ] ) ).
-      IF lv_name = '@'.
-        lv_i = lv_i + 1.
-        IF lv_i > lines( lt_tok ).
-          EXIT.
-        ENDIF.
-        lv_name = to_upper( condense( lt_tok[ lv_i ] ) ).
-      ELSEIF lv_name CS '@'.
-        REPLACE ALL OCCURRENCES OF '@' IN lv_name WITH ``.
-      ELSE.
-        lv_i = lv_i + 1.
-        CONTINUE.
-      ENDIF.
-      lv_i = lv_i + 1.
-      CHECK lv_name IS NOT INITIAL.
-      CHECK lv_name(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_<'.
-      READ TABLE lt_val TRANSPORTING NO FIELDS WITH KEY name = lv_name.
-      CHECK sy-subrc <> 0.
+    LOOP AT zcl_smd_sql=>where_hosts( lt_tok ) INTO DATA(lv_name).
       bound_value( EXPORTING i_var    = lv_name
                              i_step   = lv_step
                              i_id     = i_id
@@ -2930,7 +2911,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                       value = lv_value
                       known = lv_known
                       chain = |{ lv_chain } @{ lv_step }| ) TO lt_val.
-    ENDWHILE.
+    ENDLOOP.
 
     rs_query = zcl_smd_sql=>parse( it_tok = lt_tok it_val = lt_val ).
 

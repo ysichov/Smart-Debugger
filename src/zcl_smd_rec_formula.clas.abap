@@ -54,8 +54,15 @@ CLASS zcl_smd_rec_formula DEFINITION
              passed    TYPE abap_bool,
              subrc     TYPE string,
              has_rhs   TYPE abap_bool,
+             sql_read  TYPE abap_bool,
            END OF ts_node,
            tt_node TYPE STANDARD TABLE OF ts_node WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ts_read_preview,
+             stop TYPE i,
+             html TYPE string,
+           END OF ts_read_preview,
+           tt_read_preview TYPE HASHED TABLE OF ts_read_preview WITH UNIQUE KEY stop.
 
     "! One decision of the walk, as VERTEX's Log pane shows them: where it
     "! came from, where it went, which recorded stop it chose and why.
@@ -100,7 +107,13 @@ CLASS zcl_smd_rec_formula DEFINITION
     "! "From the run - each value, the statement that set it, and what that
     "! statement read": the tree as HTML.
     METHODS formula_pane
+      IMPORTING it_reads TYPE tt_read_preview OPTIONAL
       RETURNING VALUE(rv_html) TYPE string.
+
+    "! Replay the SELECT with the host values at its recorded stop.
+    METHODS select_query
+      IMPORTING i_stop TYPE i
+      RETURNING VALUE(rs_query) TYPE zcl_smd_sql=>ts_query.
 
     "! The formula itself: the last statement with the values it read, what
     "! each computed name stands for, the result, the values it started from,
@@ -469,6 +482,7 @@ CLASS zcl_smd_rec_formula DEFINITION
     METHODS pane_node
       IMPORTING i_id           TYPE i
                 i_root         TYPE abap_bool DEFAULT abap_false
+                it_reads       TYPE tt_read_preview
       RETURNING VALUE(rv_html) TYPE string.
 
     METHODS plain_text
@@ -1220,6 +1234,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_int-node-text      = |parameter of { ls_int-node-text }|.
       note( i_why = |set on entering the routine: a parameter| ).
     ENDIF.
+    ls_int-node-sql_read = xsdbool( ls_stmt-kw = 'SELECT'
+                                   AND ls_int-node-parameter = abap_false ).
 
     APPEND ls_int TO mt_int.
 
@@ -2159,6 +2175,33 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD select_query.
+
+    DATA(ls_stmt) = stmt_at( i_stop ).
+    IF ls_stmt-kw <> 'SELECT'.
+      rs_query-err = `no SELECT at this recorded stop`.
+      RETURN.
+    ENDIF.
+
+    DATA lt_tokens TYPE string_table.
+    LOOP AT ls_stmt-toks INTO DATA(ls_token).
+      APPEND ls_token-str TO lt_tokens.
+    ENDLOOP.
+
+    DATA lt_values TYPE zcl_smd_sql=>tt_val.
+    LOOP AT zcl_smd_sql=>where_hosts( lt_tokens ) INTO DATA(lv_host).
+      hist_row( EXPORTING i_name = lv_host i_index = i_stop
+                IMPORTING er_ref = DATA(lr_value) ).
+      APPEND VALUE #( name  = lv_host
+                      value = shown( lr_value )
+                      known = xsdbool( lr_value IS BOUND )
+                      chain = |{ lv_host } @stop { i_stop }| ) TO lt_values.
+    ENDLOOP.
+    rs_query = zcl_smd_sql=>parse( it_tok = lt_tokens it_val = lt_values ).
+
+  ENDMETHOD.
+
+
   METHOD pane_node.
 
     DATA(ls_int) = int( i_id ).
@@ -2188,8 +2231,15 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                                 THEN where( i_id )
                                 ELSE `not written in the record` ) ) }</span>|.
     ELSE.
-      lv_caption = |{ lv_caption } <code>{ esc( ls_node-text ) }</code>|
-        && | <span class="edge">{ esc( where( i_id ) ) }|.
+      IF ls_node-sql_read = abap_true.
+        DATA(lv_sql_title) = esc( ls_node-text ).
+        REPLACE ALL OCCURRENCES OF '"' IN lv_sql_title WITH '&quot;'.
+        lv_caption = |{ lv_caption } <span class="k-sql" title="{ lv_sql_title }">SELECT</span> |
+          && |<a class="k-db" href="sapevent:SMDFSQL_{ ls_node-stop }">[rows]</a>|.
+      ELSE.
+        lv_caption = |{ lv_caption } <code>{ esc( ls_node-text ) }</code>|.
+      ENDIF.
+      lv_caption = |{ lv_caption } <span class="edge">{ esc( where( i_id ) ) }|.
       IF mv_show = abap_true AND ls_node-before IS NOT INITIAL.
         lv_caption = |{ lv_caption } &#183; before this assignment: |
           && |{ esc( ls_node-before ) }|.
@@ -2199,17 +2249,20 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     DATA(lv_children) = ``.
     LOOP AT mt_shown INTO DATA(ls_child) WHERE parent = i_id.
-      lv_children = |{ lv_children }{ pane_node( ls_child-id ) }|.
+      lv_children = |{ lv_children }{ pane_node( i_id = ls_child-id it_reads = it_reads ) }|.
     ENDLOOP.
+    READ TABLE it_reads INTO DATA(ls_read) WITH TABLE KEY stop = ls_node-stop.
+    DATA(lv_rows) = COND string( WHEN sy-subrc = 0 AND ls_node-sql_read = abap_true
+                                 THEN ls_read-html ).
 
     IF lv_children IS NOT INITIAL.
       rv_html = |<details class="formula-node" data-level="{ ls_node-level }"|
         && |{ COND string( WHEN i_root = abap_true THEN ` open` ELSE `` ) }>|
         && |<summary>{ lv_caption }</summary>|
-        && |<div class="formula-children">{ lv_children }</div></details>|.
+        && |<div class="formula-children">{ lv_rows }{ lv_children }</div></details>|.
     ELSE.
       rv_html = |<div class="formula-leaf" data-level="{ ls_node-level }">|
-        && |{ lv_caption }</div>|.
+        && |{ lv_caption }{ lv_rows }</div>|.
     ENDIF.
 
   ENDMETHOD.
@@ -2246,7 +2299,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ENDIF.
 
     rv_html = |<p class="edge">{ esc( lv_head ) }</p>{ lv_missing }|
-           && |{ pane_node( i_id = mv_root i_root = abap_true ) }|.
+           && |{ pane_node( i_id = mv_root i_root = abap_true it_reads = it_reads ) }|.
 
   ENDMETHOD.
 

@@ -84,6 +84,11 @@ CLASS zcl_smd_sql DEFINITION
                 it_val          TYPE tt_val OPTIONAL
       RETURNING VALUE(rs_query) TYPE ts_query.
 
+    "! The distinct host variables of the WHERE clause, in source order.
+    CLASS-METHODS where_hosts
+      IMPORTING it_tok TYPE string_table
+      RETURNING VALUE(rt_names) TYPE string_table.
+
     "! Columns to show in the row preview, including the WHERE fields.
     CLASS-METHODS preview_columns
       IMPORTING is_query TYPE ts_query
@@ -556,6 +561,32 @@ CLASS zcl_smd_sql IMPLEMENTATION.
     ENDIF.
 
     rs_query-ok = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD where_hosts.
+
+    DATA(lv_index) = 1.
+    WHILE lv_index <= lines( it_tok ).
+      IF tok( it_tok = it_tok i_index = lv_index ) = 'WHERE'.
+        EXIT.
+      ENDIF.
+      ADD 1 TO lv_index.
+    ENDWHILE.
+
+    ADD 1 TO lv_index.
+    WHILE lv_index <= lines( it_tok ).
+      IF is_clause( tok( it_tok = it_tok i_index = lv_index ) ) = abap_true.
+        EXIT.
+      ENDIF.
+      DATA(lv_host) = host_of( EXPORTING it_tok = it_tok i_index = lv_index
+                              IMPORTING ev_next = DATA(lv_next) ).
+      lv_index = lv_next + 1.
+      IF lv_host IS NOT INITIAL AND NOT line_exists( rt_names[ table_line = lv_host ] ).
+        APPEND lv_host TO rt_names.
+      ENDIF.
+    ENDWHILE.
 
   ENDMETHOD.
 
