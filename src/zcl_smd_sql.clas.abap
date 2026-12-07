@@ -567,6 +567,7 @@ CLASS zcl_smd_sql IMPLEMENTATION.
 
   METHOD where_hosts.
 
+    DATA lv_next TYPE i.
     DATA(lv_index) = 1.
     WHILE lv_index <= lines( it_tok ).
       IF tok( it_tok = it_tok i_index = lv_index ) = 'WHERE'.
@@ -581,7 +582,7 @@ CLASS zcl_smd_sql IMPLEMENTATION.
         EXIT.
       ENDIF.
       DATA(lv_host) = host_of( EXPORTING it_tok = it_tok i_index = lv_index
-                              IMPORTING ev_next = DATA(lv_next) ).
+                              IMPORTING ev_next = lv_next ).
       lv_index = lv_next + 1.
       IF lv_host IS NOT INITIAL AND NOT line_exists( rt_names[ table_line = lv_host ] ).
         APPEND lv_host TO rt_names.
