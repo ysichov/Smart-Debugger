@@ -2382,11 +2382,17 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       "CS_CONTEXT-AMOUNT = CS_CONTEXT-AMOUNT + CS_CONTEXT-TAX_AMOUNT was
       "read as the same value passed on, and MADE walked past every
       "statement that built the amount up down to the first one.
+      "READ_NAME is no test here. A structure copied whole is read under
+      "the structure's name, and the child is the component of it that
+      "carries the value: RS_RESULT = LS_CONTEXT hands the value on, it
+      "does not compute it, and LS_CONTEXT-AMOUNT is where MADE has to go
+      "on. Matched against the operand, that copy ended the walk and the
+      "formula said LS_RESULT-AMOUNT = LS_CONTEXT with the sum that made
+      "it one fold further down.
       DATA(lv_reads) = abap_false.
       LOOP AT ls_int-rhs INTO DATA(ls_piece).
         CHECK ls_piece-chain IS NOT INITIAL.
-        IF ls_piece-chain = ls_child-read_name
-          OR ls_piece-chain = ls_child-node-var
+        IF ls_piece-chain = ls_child-node-var
           OR mo_stmt->tail( ls_piece-chain ) = lv_tail.
           lv_reads = abap_true.
           EXIT.
