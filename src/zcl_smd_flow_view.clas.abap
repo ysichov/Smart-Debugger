@@ -327,8 +327,9 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     pick_vars( ).
 
-    IF mv_var IS NOT INITIAL
-      AND ( mv_bse = abap_true OR mv_view <> c_view_flow ).
+    "the slice is computed whenever a variable is chosen: with BSE on it
+    "filters the tree, with BSE off it only colours it
+    IF mv_var IS NOT INITIAL.
       IF mv_source = zcl_smd_flow_model=>c_src_history.
         "the recorded run makes the value; the source only says how
         IF mo_rec IS NOT BOUND.
@@ -587,6 +588,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       IF mv_bse = abap_true AND ls_node-bse = abap_false.
         CONTINUE.
       ENDIF.
+      "with the filter off the slice is still worth seeing: the rows the
+      "chosen variable rests on are marked instead of being kept alone
+      DATA(lv_rowcls) = COND string( WHEN mv_bse = abap_false
+                                       AND ls_node-bse = abap_true
+                                     THEN ' bse' ).
 
       DATA(lv_indent) = ls_node-level * 14.
       DATA(lv_class) = SWITCH string( ls_node-kind
@@ -631,7 +637,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ENDIF.
 
       rv_html = rv_html
-        && |<div class="row" style="margin-left:{ lv_indent }px">|
+        && |<div class="row{ lv_rowcls }" style="margin-left:{ lv_indent }px">|
         && lv_fold
         && |<a class="{ lv_class }" href="sapevent:SMDFNODE_{ ls_node-id }">{ lv_label }</a>|
         && lv_pick
@@ -950,6 +956,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |.stmt\{color:#444\}|
       && |.ln\{color:#999\}|
       && |.ext\{color:#b00\}|
+      && |.row.bse\{background:#fff3bf\}|
       && |.k-val\{color:#000;font-weight:bold\}|
       && |.k-calc\{color:#444\}|
       && |.k-sql\{color:#1a7f37\}|
