@@ -63,6 +63,14 @@ CLASS zcl_smd_rec_formula DEFINITION
              repeat    TYPE abap_bool,
              "an identical line stands under the same parent already
              hidden    TYPE abap_bool,
+             "the node that already holds this node's answer. The record is
+             "fixed, so who last wrote a name before a given stop has one
+             "answer; it is walked out once and pointed at from here on.
+             same_as   TYPE i,
+             "the walk stopped at this line, and why: the same question is
+             "being answered higher up this path, or the budget ran out.
+             "Neither means the record never wrote the name.
+             halt      TYPE string,
            END OF ts_node,
            tt_node TYPE STANDARD TABLE OF ts_node WITH EMPTY KEY.
 
@@ -179,6 +187,11 @@ CLASS zcl_smd_rec_formula DEFINITION
              also TYPE i,
            END OF ts_also.
 
+    TYPES: BEGIN OF ts_memo,
+             key TYPE string,
+             id  TYPE i,
+           END OF ts_memo.
+
     CONSTANTS c_max_node TYPE i VALUE 400.
 
     DATA: mo_model    TYPE REF TO zcl_smd_flow_model,
@@ -192,6 +205,10 @@ CLASS zcl_smd_rec_formula DEFINITION
           mv_values   TYPE abap_bool,
           mv_count    TYPE i,
           mt_said     TYPE string_table,
+          "every question the walk has settled: the name, the stop it was
+          "asked at, and what the caller forced - against the node holding
+          "the answer
+          mt_memo     TYPE HASHED TABLE OF ts_memo WITH UNIQUE KEY key,
           "the stops whose rows are drawn already: one read, one table
           mt_card     TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line,
           "the names that gave way to another line, by that line
@@ -334,6 +351,14 @@ CLASS zcl_smd_rec_formula DEFINITION
                 i_forced_made   TYPE i DEFAULT 0
                 i_forced_value  TYPE string OPTIONAL
       RETURNING VALUE(rv_id)    TYPE i.
+
+    "! Keeps the answer to a question the walk has settled, so the next
+    "! reader of the same name at the same stop is pointed at it instead of
+    "! walking the same ground again. A question already there is left as
+    "! it stands - the first answer is the one every later reader shares.
+    METHODS memo
+      IMPORTING i_key TYPE string
+                i_id  TYPE i.
 
     "! A node that leads to the same code as its only child says nothing the
     "! child does not, and gives way to it.
@@ -1230,6 +1255,43 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ls_int-node-var   = i_name.
     ls_int-node-value = value_at( i_name = i_name i_index = lv_upto ).
 
+    "The recording is fixed: which statement last wrote this name before this
+    "stop has one answer, and a value the caller forced is part of the
+    "question. Asked a second time, the walk does not go over the same
+    "ground - it takes the answer and says where it stands. Without this the
+    "same derivation came out once per reader, and whichever reader arrived
+    "after the node budget was spent was told the record never wrote the
+    "name at all.
+    DATA(lv_memo) = |{ to_upper( i_name ) }~@~{ lv_upto }|
+                 && |~@~{ i_forced_made }~@~{ i_forced_value }|.
+    READ TABLE mt_memo INTO DATA(ls_memo) WITH TABLE KEY key = lv_memo.
+    IF sy-subrc = 0.
+      DATA(ls_was) = int( ls_memo-id ).
+      ls_int-rhs                = ls_was-rhs.
+      ls_int-node-value         = ls_was-node-value.
+      ls_int-node-before        = ls_was-node-before.
+      ls_int-node-text          = ls_was-node-text.
+      ls_int-node-include       = ls_was-node-include.
+      ls_int-node-line          = ls_was-node-line.
+      ls_int-node-location      = ls_was-node-location.
+      ls_int-node-stop          = ls_was-node-stop.
+      ls_int-node-seen          = ls_was-node-seen.
+      ls_int-node-subrc         = ls_was-node-subrc.
+      ls_int-node-has_rhs       = ls_was-node-has_rhs.
+      ls_int-node-parameter     = ls_was-node-parameter.
+      ls_int-node-sql_read      = ls_was-node-sql_read.
+      ls_int-node-outside       = ls_was-node-outside.
+      ls_int-node-same_as       = ls_memo-id.
+      "a name the record never wrote has nothing written out under it
+      "anywhere, so there is nothing to point the reader at
+      ls_int-node-repeat        = xsdbool( ls_was-node-outside = abap_false ).
+      APPEND ls_int TO mt_int.
+      note( i_why = |asked before: the answer is node { ls_memo-id }| ).
+      mv_logvar = lv_caller.
+      mv_loglev = lv_calllev.
+      RETURN.
+    ENDIF.
+
     DATA(lv_made) = 0.
     DATA(lv_seen) = 0.
     DATA(lv_after) = 0.
@@ -1252,20 +1314,42 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "the guard is the name at a stop, not the name: X = X + Y reads the X of
     "an earlier stop, which is derived too
     DATA(lv_guard) = |{ to_upper( i_name ) }@{ lv_made }|.
+    DATA(lv_halt) = ``.
     IF lv_found = abap_true.
       READ TABLE it_walked TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
       IF sy-subrc = 0.
-        lv_found = abap_false.
+        lv_halt = `above`.
       ENDIF.
     ENDIF.
+    IF mv_count > c_max_node.
+      lv_halt = `budget`.
+    ENDIF.
 
-    IF lv_found = abap_false OR mv_count > c_max_node.
-      ls_int-node-outside = abap_true.
-      ls_int-node-text    = i_name.
+    "Three different things, and only the first is the recording speaking:
+    "the name was never written up to this stop; the same question is being
+    "answered higher up this very path; the walk has spent its budget. They
+    "were one flag, and the pane called all three "not changed in the
+    "record" - true of the first alone.
+    IF lv_found = abap_false OR lv_halt IS NOT INITIAL.
+      ls_int-node-text = i_name.
+      DATA(lv_why) = `not changed in the record`.
+      IF lv_halt = `budget`.
+        lv_why = |stopped: { c_max_node } nodes reached|.
+      ELSEIF lv_halt = `above`.
+        lv_why = `being derived above on this path`.
+      ENDIF.
+      IF lv_halt IS INITIAL.
+        ls_int-node-outside = abap_true.
+      ELSE.
+        ls_int-node-halt = lv_halt.
+      ENDIF.
       APPEND ls_int TO mt_int.
-      note( i_why = COND string( WHEN mv_count > c_max_node
-                                 THEN |stopped: { c_max_node } nodes reached|
-                                 ELSE |not changed in the record| ) ).
+      note( i_why = lv_why ).
+      "a budget stop and a path stop are where the walk stood at the time,
+      "not what the recording says: they are nobody else's answer
+      IF lv_halt IS INITIAL.
+        memo( i_key = lv_memo i_id = rv_id ).
+      ENDIF.
       mv_logvar = lv_caller.
       mv_loglev = lv_calllev.
       RETURN.
@@ -1406,6 +1490,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                            i_level   = i_level + 1
                            it_walked = lt_path ).
         mark_child( i_parent = rv_id i_child = lv_child i_passed = abap_true ).
+        memo( i_key = lv_memo i_id = rv_id ).
         mv_logvar = lv_caller.
         mv_loglev = lv_calllev.
         RETURN.
@@ -1415,6 +1500,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "--- what the statement read. A whole structure copied carries the
     "--- component the value is: LS_CONTEXT-AMOUNT is read.
     IF ls_stmt IS INITIAL.
+      memo( i_key = lv_memo i_id = rv_id ).
       mv_logvar = lv_caller.
       mv_loglev = lv_calllev.
       RETURN.
@@ -1450,8 +1536,16 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       mv_loglev = i_level.
     ENDLOOP.
 
+    memo( i_key = lv_memo i_id = rv_id ).
     mv_logvar = lv_caller.
     mv_loglev = lv_calllev.
+
+  ENDMETHOD.
+
+
+  METHOD memo.
+
+    INSERT VALUE ts_memo( key = i_key id = i_id ) INTO TABLE mt_memo.
 
   ENDMETHOD.
 
@@ -1497,7 +1591,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
              |{ ls_node-var }~@~{ ls_draw-var }~@~{ ls_draw-value }|
           && |~@~{ ls_draw-text }~@~{ ls_draw-before }~@~{ ls_draw-include }|
           && |~@~{ ls_draw-line }~@~{ ls_draw-stop }~@~{ ls_draw-outside }|
-          && |~@~{ ls_draw-pending }|.
+          && |~@~{ ls_draw-pending }~@~{ ls_node-same_as }~@~{ ls_node-halt }|.
 
       "and what stands written out under it
       DATA(lv_kids) = ``.
@@ -1745,7 +1839,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   METHOD build.
 
     CLEAR: ev_error, mt_int, mt_shown, mt_said, mv_root, mv_count,
-           mt_log, mv_logvar, mv_loglev, mt_also, mt_input.
+           mt_log, mv_logvar, mv_loglev, mt_also, mt_input, mt_memo.
 
     DATA(lv_var) = to_upper( condense( i_var ) ).
     IF lv_var IS INITIAL.
@@ -2012,8 +2106,10 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     CLEAR mt_later.
 
     "only a write of a value counts: a structure filled with the field empty
-    "does not set it
-    LOOP AT mt_shown INTO DATA(ls_node) WHERE outside = abap_false.
+    "does not set it. A line the walk halted at names no statement of its
+    "own, so it writes nothing.
+    LOOP AT mt_shown INTO DATA(ls_node)
+      WHERE outside = abap_false AND halt IS INITIAL.
       CHECK is_empty( ls_node-value ) = abap_false.
 
       DATA(lt_key) = VALUE string_table( ( to_upper( ls_node-var ) ) ).
@@ -2547,11 +2643,18 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     DATA(lv_rows) = ``.
 
-    IF ls_draw-outside = abap_true.
-      lv_caption = |{ lv_caption } <span class="edge">|
-        && |{ COND string( WHEN mv_show = abap_true
-                           THEN where( ls_draw-id )
-                           ELSE `not written in the record` ) }</span>|.
+    IF ls_draw-outside = abap_true OR ls_node-halt IS NOT INITIAL.
+      DATA(lv_why) = ``.
+      IF ls_node-halt = `above`.
+        lv_why = `being derived above this line`.
+      ELSEIF ls_node-halt IS NOT INITIAL.
+        lv_why = |walk stopped here: { c_max_node } nodes|.
+      ELSEIF mv_show = abap_true.
+        lv_why = where( ls_draw-id ).
+      ELSE.
+        lv_why = `not written in the record`.
+      ENDIF.
+      lv_caption = |{ lv_caption } <span class="edge">{ lv_why }</span>|.
     ELSE.
       IF ls_draw-sql_read = abap_true.
         DATA(lv_sql_title) = esc( ls_draw-text ).
@@ -2606,8 +2709,10 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ENDIF.
 
     "the same derivation stands written out above, under the statement
-    "that read the value first: once is enough
-    IF ls_node-repeat = abap_true.
+    "that read the value first: once is enough. The note belongs to the
+    "line as drawn, so a folded pair says it when its partner is the
+    "one whose answer was settled earlier.
+    IF ls_node-repeat = abap_true OR ls_draw-repeat = abap_true.
       rv_html = |<div class="formula-leaf" data-level="{ ls_node-level }">|
         && |{ lv_caption } <span class="ext">derived above, not written |
         && |out again</span>{ lv_rows }</div>|.
@@ -2721,9 +2826,12 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    "--- every statement that contributed, in the order it ran
+    "--- every statement that contributed, in the order it ran. A line the
+    "--- walk halted at stands for a question answered elsewhere, and that
+    "--- answer is in this list already.
     DATA lt_change TYPE tt_node.
-    LOOP AT mt_shown INTO DATA(ls_node) WHERE outside = abap_false.
+    LOOP AT mt_shown INTO DATA(ls_node)
+      WHERE outside = abap_false AND halt IS INITIAL.
       READ TABLE lt_change TRANSPORTING NO FIELDS
         WITH KEY stop = ls_node-stop var = ls_node-var.
       IF sy-subrc <> 0.
