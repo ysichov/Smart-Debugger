@@ -1488,6 +1488,31 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
+        "A value handed on and not touched is one step, not two: the name
+        "inside the routine and the argument stand for the same value, made
+        "by the same statement. So the walk answers with the argument's
+        "derivation and leaves no node of its own for the formal name.
+        "KEPT did this before, but only for the first reader and only when
+        "some line above happened to carry the same statement; a reader
+        "whose answer came from the memo was never collapsed at all,
+        "because a line that points at an answer has no child to give way
+        "to. One name per value here, and every reader gets the same shape.
+        IF mv_values = abap_true
+          AND value_known( i_name = lv_carry i_index = lv_made ) = abap_true
+          AND value_at( i_name = lv_carry i_index = lv_made ) = ls_int-node-value.
+          note( i_why = |handed on as { to_lower( lv_carry ) }, not touched: |
+                     && |one step| ).
+          DELETE mt_int WHERE node-id = rv_id.
+          rv_id = derive( i_name    = lv_carry
+                          i_upto    = lv_made
+                          i_level   = i_level
+                          it_walked = lt_path ).
+          memo( i_key = lv_memo i_id = rv_id ).
+          mv_logvar = lv_caller.
+          mv_loglev = lv_calllev.
+          RETURN.
+        ENDIF.
+
         lv_child = derive( i_name    = lv_carry
                            i_upto    = lv_made
                            i_level   = i_level + 1
