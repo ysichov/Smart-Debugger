@@ -1115,6 +1115,23 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       lv_open = COND string( WHEN lv_open IS INITIAL THEN lv_said
                              ELSE |{ lv_open }, { lv_said }| ).
     ENDLOOP.
+    "and what every condition did become, so a value that is there but
+    "empty is not mistaken for one that was never found
+    DATA(lv_all) = ``.
+    LOOP AT ls_query-conds INTO DATA(ls_any).
+      DATA(lv_one) = |{ ls_any-sql } { to_lower( ls_any-opt ) } '{ ls_any-low }'|
+                  && | { COND string( WHEN ls_any-known = abap_true
+                                      THEN `known` ELSE `unknown` ) }|
+                  && | ({ ls_any-chain })|.
+      lv_all = COND string( WHEN lv_all IS INITIAL THEN lv_one
+                            ELSE |{ lv_all }, { lv_one }| ).
+    ENDLOOP.
+    IF lv_all IS NOT INITIAL.
+      lv_html = lv_html
+        && |<div class="row"><span class="note">where: { escape( lv_all ) }|
+        && |</span></div>|.
+    ENDIF.
+
     IF lv_open IS NOT INITIAL.
       lv_html = lv_html
         && |<div class="row"><span class="ext">no value in the recording, |
