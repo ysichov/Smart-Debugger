@@ -2958,6 +2958,14 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         EXIT.
       ENDLOOP.
 
+      IF lv_next IS INITIAL.
+        DATA(lv_params) = 0.
+        LOOP AT mt_point TRANSPORTING NO FIELDS WHERE kind = c_kind_param.
+          lv_params = lv_params + 1.
+        ENDLOOP.
+        ev_chain = |{ ev_chain } [P{ lv_params } id{ i_id }]|.
+      ENDIF.
+
       IF lv_next IS INITIAL AND i_id > 0.
         "the walk may not have written the binding down - the call over
         "the read still says what it passed
@@ -3021,19 +3029,25 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     CLEAR ev_note.
     DATA(lv_id) = i_id.
 
+    "nothing found is a result too - the note says what was walked, so
+    "the panel can tell a missing call from a call without that name
+    ev_note = `up:`.
+
     DO 16 TIMES.
 
       READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = lv_id.
       IF sy-subrc <> 0.
-        ev_note = |no node { lv_id }|.
+        ev_note = |{ ev_note } no node { lv_id }|.
         RETURN.
       ENDIF.
+
+      ev_note = |{ ev_note } { ls_point-id }{ ls_point-kind }|.
 
       IF ls_point-kind = c_kind_call AND ls_point-line > 0
         AND ls_point-include IS NOT INITIAL.
         DATA(lt_bind) = mo_stmt->at( i_include = ls_point-include
                                      i_line    = ls_point-line )-binds.
-        ev_note = |call { ls_point-line }|.
+        ev_note = |{ ev_note }(line { ls_point-line }|.
         LOOP AT lt_bind INTO DATA(ls_bind).
           ev_note = |{ ev_note } { ls_bind-formal }={ ls_bind-actual }|.
           CHECK ls_bind-actual IS NOT INITIAL.
@@ -3049,12 +3063,10 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
             RETURN.
           ENDIF.
         ENDLOOP.
+        ev_note = |{ ev_note })|.
       ENDIF.
 
       IF ls_point-parent = 0.
-        IF ev_note IS INITIAL.
-          ev_note = `no call over the read`.
-        ENDIF.
         RETURN.
       ENDIF.
       lv_id = ls_point-parent.
