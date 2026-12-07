@@ -536,7 +536,9 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING i_var    TYPE string
                 i_step   TYPE i
       EXPORTING ev_value TYPE string
-                ev_known TYPE abap_bool.
+                ev_known TYPE abap_bool
+                "! the names it tried, in the order it tried them
+                ev_chain TYPE string.
 
     "! The alternatives of one value node, written as { a | b when c }.
     METHODS branches_of
@@ -2888,10 +2890,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       bound_value( EXPORTING i_var    = lv_name
                              i_step   = lv_step
                    IMPORTING ev_value = DATA(lv_value)
-                             ev_known = DATA(lv_known) ).
+                             ev_known = DATA(lv_known)
+                             ev_chain = DATA(lv_chain) ).
       APPEND VALUE #( name  = lv_name
                       value = lv_value
-                      known = lv_known ) TO lt_val.
+                      known = lv_known
+                      chain = |{ lv_chain } @{ lv_step }| ) TO lt_val.
     ENDWHILE.
 
     rs_query = zcl_smd_sql=>parse( it_tok = lt_tok it_val = lt_val ).
@@ -2901,12 +2905,15 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
   METHOD bound_value.
 
-    CLEAR: ev_value, ev_known.
+    CLEAR: ev_value, ev_known, ev_chain.
 
     DATA lt_seen TYPE string_table.
     DATA(lv_var) = to_upper( condense( i_var ) ).
 
     DO 8 TIMES.
+
+      ev_chain = COND string( WHEN ev_chain IS INITIAL THEN lv_var
+                              ELSE |{ ev_chain } > { lv_var }| ).
 
       IF value_known( i_var = lv_var i_step = i_step ) = abap_true.
         ev_value = value_at( i_var = lv_var i_step = i_step ).
@@ -2926,9 +2933,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       DATA(lv_next) = ``.
       LOOP AT mt_point INTO DATA(ls_point)
         WHERE kind = c_kind_param AND text CS ` = `.
-        CHECK to_upper( condense( ls_point-var ) ) = lv_var.
         SPLIT ls_point-text AT ` = ` INTO DATA(lv_left) DATA(lv_right).
         CHECK lv_right IS NOT INITIAL.
+        "the node is the one of this name, whether the name stands in its
+        "own field or only on the left of what the node reads
+        CHECK to_upper( condense( ls_point-var ) ) = lv_var
+           OR to_upper( condense( lv_left ) ) = lv_var.
         lv_next = to_upper( condense( lv_right ) ).
         EXIT.
       ENDLOOP.

@@ -29,6 +29,8 @@ CLASS zcl_smd_sql DEFINITION
              name  TYPE string,
              value TYPE string,
              known TYPE abap_bool,
+             "the names the walk followed to look the value up
+             chain TYPE string,
            END OF ts_val,
            tt_val TYPE STANDARD TABLE OF ts_val WITH EMPTY KEY.
 
@@ -49,6 +51,7 @@ CLASS zcl_smd_sql DEFINITION
              low   TYPE string,
              high  TYPE string,
              host  TYPE string,   " the host variable it came from
+             chain TYPE string,   " the names the value was looked up under
              known TYPE abap_bool, " its value was in the recording
            END OF ts_cond,
            tt_cond TYPE STANDARD TABLE OF ts_cond WITH EMPTY KEY.
@@ -135,6 +138,7 @@ CLASS zcl_smd_sql DEFINITION
       IMPORTING it_val          TYPE tt_val
                 i_name          TYPE string
       EXPORTING ev_known        TYPE abap_bool
+                ev_chain        TYPE string
       RETURNING VALUE(rv_value) TYPE string.
 
     "! The comparison written as a select-option code, empty when the
@@ -227,11 +231,12 @@ CLASS zcl_smd_sql IMPLEMENTATION.
 
   METHOD val_of.
 
-    CLEAR ev_known.
+    CLEAR: ev_known, ev_chain.
     READ TABLE it_val INTO DATA(ls_val) WITH KEY name = to_upper( i_name ).
     IF sy-subrc = 0.
       rv_value = ls_val-value.
       ev_known = ls_val-known.
+      ev_chain = ls_val-chain.
     ENDIF.
 
   ENDMETHOD.
@@ -506,7 +511,8 @@ CLASS zcl_smd_sql IMPLEMENTATION.
           ls_cond-host = lv_host.
           ls_cond-low  = val_of( EXPORTING it_val   = it_val
                                            i_name   = lv_host
-                                 IMPORTING ev_known = ls_cond-known ).
+                                 IMPORTING ev_known = ls_cond-known
+                                           ev_chain = ls_cond-chain ).
           ls_cond-sql  = lv_col.
           "the column of the condition carries the alias of its table in a
           "join, and nothing in front of it in a plain read

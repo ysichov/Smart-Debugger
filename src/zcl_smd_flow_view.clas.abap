@@ -1108,15 +1108,17 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     "a condition the recording had no value for was left out: without
     "saying so the rows would look like the ones the program read
-    DATA(lv_open) = 0.
-    LOOP AT ls_query-conds TRANSPORTING NO FIELDS WHERE known = abap_false.
-      lv_open = lv_open + 1.
+    DATA(lv_open) = ``.
+    LOOP AT ls_query-conds INTO DATA(ls_open) WHERE known = abap_false.
+      DATA(lv_said) = |{ ls_open-sql } { to_lower( ls_open-opt ) } | &&
+                      |{ ls_open-host } ({ ls_open-chain })|.
+      lv_open = COND string( WHEN lv_open IS INITIAL THEN lv_said
+                             ELSE |{ lv_open }, { lv_said }| ).
     ENDLOOP.
-    IF lv_open > 0.
+    IF lv_open IS NOT INITIAL.
       lv_html = lv_html
-        && |<div class="row"><span class="ext">{ lv_open } condition(s) of |
-        && |the WHERE had no value in the recording and are not in this |
-        && |read</span></div>|.
+        && |<div class="row"><span class="ext">no value in the recording, |
+        && |left out of this read: { escape( lv_open ) }</span></div>|.
     ENDIF.
 
     lv_html = lv_html && |<table class="rows"><tr>|.
