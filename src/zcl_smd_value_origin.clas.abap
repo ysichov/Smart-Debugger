@@ -520,6 +520,24 @@ CLASS zcl_smd_value_origin DEFINITION
                 i_step          TYPE i
       RETURNING VALUE(rv_value) TYPE string.
 
+    "! The step of the recording at which the read at node I_ID ran: the
+    "! last time that line was reached up to I_UPTO, so the values its
+    "! WHERE is given are the ones it saw. Zero when the recording never
+    "! reached it, and then I_UPTO stands.
+    METHODS read_step
+      IMPORTING i_id           TYPE i
+                i_upto         TYPE i
+      RETURNING VALUE(rv_step) TYPE i.
+
+    "! What a name the read is given held, following the bindings the
+    "! walk already made: a formal parameter the recording has no value
+    "! for is the actual it was given, and that one may have one.
+    METHODS bound_value
+      IMPORTING i_var    TYPE string
+                i_step   TYPE i
+      EXPORTING ev_value TYPE string
+                ev_known TYPE abap_bool.
+
     "! The alternatives of one value node, written as { a | b when c }.
     METHODS branches_of
       IMPORTING i_id           TYPE i
@@ -2843,6 +2861,10 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       APPEND ls_tok-str TO lt_tok.
     ENDLOOP.
 
+    "the values the read was given are the ones of the moment it ran, not
+    "of the step the user is looking at
+    DATA(lv_step) = read_step( i_id = i_id i_upto = i_step ).
+
     DATA(lv_i) = 1.
     WHILE lv_i <= lines( lt_tok ).
       DATA(lv_name) = to_upper( condense( lt_tok[ lv_i ] ) ).
@@ -2863,13 +2885,96 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       CHECK lv_name(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_<'.
       READ TABLE lt_val TRANSPORTING NO FIELDS WITH KEY name = lv_name.
       CHECK sy-subrc <> 0.
+      bound_value( EXPORTING i_var    = lv_name
+                             i_step   = lv_step
+                   IMPORTING ev_value = DATA(lv_value)
+                             ev_known = DATA(lv_known) ).
       APPEND VALUE #( name  = lv_name
-                      value = value_at( i_var = lv_name i_step = i_step )
-                      known = value_known( i_var = lv_name i_step = i_step ) )
-        TO lt_val.
+                      value = lv_value
+                      known = lv_known ) TO lt_val.
     ENDWHILE.
 
     rs_query = zcl_smd_sql=>parse( it_tok = lt_tok it_val = lt_val ).
+
+  ENDMETHOD.
+
+
+  METHOD bound_value.
+
+    CLEAR: ev_value, ev_known.
+
+    DATA lt_seen TYPE string_table.
+    DATA(lv_var) = to_upper( condense( i_var ) ).
+
+    DO 8 TIMES.
+
+      IF value_known( i_var = lv_var i_step = i_step ) = abap_true.
+        ev_value = value_at( i_var = lv_var i_step = i_step ).
+        ev_known = abap_true.
+        RETURN.
+      ENDIF.
+
+      READ TABLE lt_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_var.
+      IF sy-subrc = 0.
+        RETURN.
+      ENDIF.
+      APPEND lv_var TO lt_seen.
+
+      "the walk has already bound the name to what the call gave it: the
+      "parameter node reads "formal = actual", and the actual is a name of
+      "the caller, which the recording may well hold
+      DATA(lv_next) = ``.
+      LOOP AT mt_point INTO DATA(ls_point)
+        WHERE kind = c_kind_param AND text CS ` = `.
+        CHECK to_upper( condense( ls_point-var ) ) = lv_var.
+        SPLIT ls_point-text AT ` = ` INTO DATA(lv_left) DATA(lv_right).
+        CHECK lv_right IS NOT INITIAL.
+        lv_next = to_upper( condense( lv_right ) ).
+        EXIT.
+      ENDLOOP.
+
+      IF lv_next IS INITIAL OR lv_next = lv_var.
+        RETURN.
+      ENDIF.
+      lv_var = lv_next.
+
+    ENDDO.
+
+  ENDMETHOD.
+
+
+  METHOD read_step.
+
+    rv_step = i_upto.
+
+    CHECK mo_debugger IS BOUND AND mo_debugger->mt_steps IS NOT INITIAL.
+
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    CHECK sy-subrc = 0 AND ls_point-line > 0 AND ls_point-include IS NOT INITIAL.
+
+    "the line may have run many times - the one that counts is the last
+    "before the moment the panel is showing, and failing that the first
+    "after it, which is the only run of it the recording has
+    DATA(lv_after) = 0.
+    DATA(lv_found) = 0.
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step)
+      WHERE include = ls_point-include AND line = ls_point-line.
+      IF i_upto > 0 AND ls_step-step > i_upto.
+        IF lv_after = 0.
+          lv_after = ls_step-step.
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+      IF ls_step-step > lv_found.
+        lv_found = ls_step-step.
+      ENDIF.
+    ENDLOOP.
+
+    IF lv_found > 0.
+      rv_step = lv_found.
+    ELSEIF lv_after > 0.
+      rv_step = lv_after.
+    ENDIF.
 
   ENDMETHOD.
 
