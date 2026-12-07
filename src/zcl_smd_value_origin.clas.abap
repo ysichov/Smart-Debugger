@@ -2909,7 +2909,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       APPEND VALUE #( name  = lv_name
                       value = lv_value
                       known = lv_known
-                      chain = |{ lv_chain } @{ lv_step }| ) TO lt_val.
+                      "c3 marks this build: a line without it was drawn by
+                      "an older copy of the class than the one being read
+                      chain = |c3 { lv_chain } @{ lv_step }| ) TO lt_val.
     ENDWHILE.
 
     rs_query = zcl_smd_sql=>parse( it_tok = lt_tok it_val = lt_val ).
