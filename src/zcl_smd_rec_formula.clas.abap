@@ -1448,6 +1448,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     IF ls_int-node-parameter = abap_true AND ls_stmt IS NOT INITIAL.
       DATA(lv_carry) = ``.
       DATA(lv_pmode) = ``.
+      DATA(lv_guess) = abap_false.
       READ TABLE ls_stmt-binds INTO DATA(ls_bind) WITH KEY formal = lv_head.
       IF sy-subrc = 0.
         lv_carry = ls_bind-actual.
@@ -1456,19 +1457,37 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         "A positional argument binds no name to read: the statement text
         "does not carry the routine's own parameter name, so BINDS holds
         "nothing for it - GET_SHIPMENT( IV_SCENARIO ) says what is handed
-        "over, not what it is called inside. With a single operand there is
-        "no question which one that is. With two or more the statement
-        "alone cannot say which formal takes which, and the walk leaves
-        "the step as it stands.
+        "over, not what it is called inside. The single operand is the only
+        "thing the statement hands over, but the text does not say which
+        "formal takes it, so the name is a guess until the record bears it
+        "out below. With two or more operands the statement cannot say even
+        "that much, and the walk leaves the step as it stands.
         lv_carry = ls_stmt-reads[ 1 ].
         lv_pmode = `EXPORTING`.
+        lv_guess = abap_true.
+      ENDIF.
+
+      IF lv_carry IS NOT INITIAL AND lv_part IS NOT INITIAL AND lv_carry NS '-'.
+        lv_carry = |{ lv_carry }-{ lv_part }|.
+      ENDIF.
+
+      "A guessed name has to be borne out by the record. A parameter brought
+      "in by a positional argument holds what the argument held, so a value
+      "that differs says the guess is wrong: the routine takes the operand
+      "into some other parameter and this name was filled from elsewhere.
+      "A name the record does not carry at all - LV_SCENARIO-TAX_AMOUNT, a
+      "component of a field that has none - says the same thing. Then the
+      "name stays as the routine has it and the step stands as it was.
+      IF lv_guess = abap_true
+        AND ( mv_values = abap_false
+           OR value_known( i_name = lv_carry i_index = lv_made ) = abap_false
+           OR value_at( i_name = lv_carry i_index = lv_made ) <> ls_int-node-value ).
+        note( i_why = |the only operand is { to_lower( lv_carry ) }, but that |
+                   && |is not what came in here: left as the routine has it| ).
+        CLEAR lv_carry.
       ENDIF.
 
       IF lv_carry IS NOT INITIAL.
-        IF lv_part IS NOT INITIAL AND lv_carry NS '-'.
-          lv_carry = |{ lv_carry }-{ lv_part }|.
-        ENDIF.
-
         "The node showed the value the parameter came in with - 0 for a tax
         "the routine had worked out before the statement that reads it. The
         "written value is recorded under the parameter's own name, but the
@@ -1566,6 +1585,29 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           lv_name = lv_part_of.
         ENDIF.
       ENDIF.
+      "The value came back from the call on this line and the walk went in
+      "after it: an argument of that call is an input through the call, and
+      "the step inside that used it is the one that says which step that
+      "was. Read here as well, it draws a second and coarser line to the
+      "same place - the scenario named under every call that carried it,
+      "beside the SELECT whose WHERE read it. Where the walk could not
+      "follow the value inside, the arguments are all there is: they stay.
+      DATA(lv_passed) = abap_false.
+      IF lv_bok = abap_true AND ls_stmt-call = abap_true.
+        READ TABLE ls_stmt-binds TRANSPORTING NO FIELDS WITH KEY actual = lv_read.
+        IF sy-subrc = 0.
+          lv_passed = abap_true.
+        ELSEIF ls_stmt-binds IS INITIAL AND lines( ls_stmt-reads ) = 1.
+          "nothing is named, so the one operand is the one argument
+          lv_passed = abap_true.
+        ENDIF.
+      ENDIF.
+      IF lv_passed = abap_true.
+        note( i_why = |{ to_lower( lv_read ) } goes into the call: the step |
+                   && |inside that used it carries it| ).
+        CONTINUE.
+      ENDIF.
+
       IF known( i_name = lv_name i_index = lv_made ) = abap_false.
         note( i_why = |reads { to_lower( lv_name ) }, which the record |
                    && |says nothing about| ).
@@ -2669,6 +2711,21 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_point) = xsdbool( ls_node-repeat = abap_true
                            OR ls_draw-repeat = abap_true ).
 
+    "The rows of one read are drawn once, under the line it first appears
+    "on. This line reaches the same read at the same stop, for another of
+    "the columns it filled: one stop is one execution of one statement, so
+    "the statement and the place it stands at are character for character
+    "the line above's, and the only thing this line has of its own is the
+    "name and what it holds. The card is claimed by the first line drawn,
+    "so a claim already made is what says the rows are above.
+    DATA(lv_above) = abap_false.
+    IF ls_draw-sql_read = abap_true.
+      READ TABLE it_reads TRANSPORTING NO FIELDS WITH TABLE KEY stop = ls_draw-stop.
+      IF sy-subrc = 0 AND line_exists( mt_card[ table_line = ls_draw-stop ] ).
+        lv_above = abap_true.
+      ENDIF.
+    ENDIF.
+
     "The derivation stands written out above, under the statement that
     "read the value first: once is enough. The line says the name, what it
     "holds and that the working is above - the statement belongs to the
@@ -2695,6 +2752,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         lv_why = `not written in the record`.
       ENDIF.
       lv_caption = |{ lv_caption } <span class="edge">{ lv_why }</span>|.
+    ELSEIF lv_above = abap_true.
+      lv_caption = |{ lv_caption } <span class="ext">rows above</span>|.
     ELSE.
       IF ls_draw-sql_read = abap_true.
         DATA(lv_sql_title) = esc( ls_draw-text ).
@@ -2732,16 +2791,13 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ENDIF.
 
       "one read, one table: the rows stand under the line the read first
-      "appears on, and every other line that rests on it says so
+      "appears on, and this is that line - a line reaching a read already
+      "drawn took the branch above and never gets here.
       IF ls_draw-sql_read = abap_true.
         READ TABLE it_reads INTO DATA(ls_read) WITH TABLE KEY stop = ls_draw-stop.
         IF sy-subrc = 0.
           INSERT ls_draw-stop INTO TABLE mt_card.
-          IF sy-subrc = 0.
-            lv_rows = ls_read-html.
-          ELSE.
-            lv_caption = |{ lv_caption } &#183; rows above|.
-          ENDIF.
+          lv_rows = ls_read-html.
         ENDIF.
       ENDIF.
 
