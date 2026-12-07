@@ -164,13 +164,16 @@ CLASS zcl_smd_rec_formula DEFINITION
 
     " One signature per shown node: what the line prints of itself, and
     " what is written out under it. Two nodes with the same SIGN say the
-    " same thing about the same value; two with the same KIDS rest on the
-    " same derivation, whatever they are called. MT_SHOWN is in pre-order,
-    " so one pass backwards has every child ready before its parent.
+    " same thing about the same value. AKIDS names what a line rests on by
+    " the node that answers it, which is one and the same whether a child
+    " is walked out in place or points at the answer - so names one
+    " statement filled stay one line however the walk reached them.
+    " MT_SHOWN is in pre-order, so one pass backwards has every child ready
+    " before its parent.
     TYPES: BEGIN OF ts_sign,
-             id   TYPE i,
-             sign TYPE string,
-             kids TYPE string,
+             id    TYPE i,
+             sign  TYPE string,
+             akids TYPE string,
            END OF ts_sign,
            tt_sign TYPE HASHED TABLE OF ts_sign WITH UNIQUE KEY id.
 
@@ -382,14 +385,14 @@ CLASS zcl_smd_rec_formula DEFINITION
     METHODS signs
       RETURNING VALUE(rt_sign) TYPE tt_sign.
 
-    "! Marks what the pane is not to write out twice: a line whose
-    "! derivation stands written out above, a line an identical one under
-    "! the same parent carries anyway, and the further names of one
-    "! statement, which go on its first line.
+    "! Marks what the pane is not to write out twice: a line an identical
+    "! one under the same parent carries anyway, and the further names of
+    "! one statement, which go on its first line. A line whose derivation
+    "! is written out elsewhere is not guessed at here - DERIVE says so
+    "! outright, in SAME_AS.
     METHODS mark_twins
       IMPORTING i_id    TYPE i
-                it_sign TYPE tt_sign
-      CHANGING  ct_sign TYPE string_table.
+                it_sign TYPE tt_sign.
 
     "! The children a line is drawn with: those of the partner it carries,
     "! which made the value, and then what its own statement read beside
@@ -1593,19 +1596,27 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           && |~@~{ ls_draw-line }~@~{ ls_draw-stop }~@~{ ls_draw-outside }|
           && |~@~{ ls_draw-pending }~@~{ ls_node-same_as }~@~{ ls_node-halt }|.
 
-      "and what stands written out under it
+      "and what stands written out under it, and what it rests on named by
+      "the node that holds the answer
       DATA(lv_kids) = ``.
+      DATA(lv_akids) = ``.
       DATA(lt_kid) = kids( ls_node-id ).
       LOOP AT lt_kid INTO DATA(lv_kid).
         READ TABLE rt_sign INTO DATA(ls_kid) WITH TABLE KEY id = lv_kid.
         IF sy-subrc = 0.
           lv_kids = |{ lv_kids }~#~{ ls_kid-sign }|.
         ENDIF.
+        READ TABLE mt_shown INTO DATA(ls_under) WITH KEY id = lv_kid.
+        IF sy-subrc = 0.
+          lv_akids = |{ lv_akids }~#~|
+            && |{ COND i( WHEN ls_under-same_as > 0
+                          THEN ls_under-same_as ELSE ls_under-id ) }|.
+        ENDIF.
       ENDLOOP.
 
-      INSERT VALUE ts_sign( id   = ls_node-id
-                            sign = |{ lv_own }{ lv_kids }|
-                            kids = lv_kids ) INTO TABLE rt_sign.
+      INSERT VALUE ts_sign( id    = ls_node-id
+                            sign  = |{ lv_own }{ lv_kids }|
+                            akids = lv_akids ) INTO TABLE rt_sign.
       SUBTRACT 1 FROM lv_i.
     ENDWHILE.
 
@@ -1662,35 +1673,12 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     DATA(lt_kid) = kids( i_id ).
 
-    "a line writes out under it only what carries a derivation of its own:
-    "an input the record never changed is named on the line itself
-    DATA(lv_deep) = abap_false.
-    LOOP AT lt_kid INTO DATA(lv_one).
-      READ TABLE mt_shown INTO DATA(ls_one) WITH KEY id = lv_one.
-      IF sy-subrc = 0 AND ls_one-outside = abap_false.
-        lv_deep = abap_true.
-        EXIT.
-      ENDIF.
-    ENDLOOP.
-
-    IF lv_deep = abap_true.
-      "what this line rests on is written out above already - under
-      "whichever name got there first. The line keeps its head and says
-      "so. Only a line that has something under it is worth the note: for
-      "a leaf it would be noise.
-      READ TABLE it_sign INTO DATA(ls_sign) WITH TABLE KEY id = i_id.
-      READ TABLE ct_sign TRANSPORTING NO FIELDS
-        WITH KEY table_line = ls_sign-kids.
-      IF sy-subrc = 0.
-        READ TABLE mt_shown ASSIGNING FIELD-SYMBOL(<ls_me>) WITH KEY id = i_id.
-        IF sy-subrc = 0.
-          <ls_me>-repeat = abap_true.
-        ENDIF.
-        RETURN.
-      ENDIF.
-      APPEND ls_sign-kids TO ct_sign.
-    ENDIF.
-
+    "A line used to be called a repeat when what it rested on had been
+    "written out above, whatever its own statement was. That reads two
+    "lines standing on one unchanged input as the same step, and it marked
+    "every one of them, the first included, so the note pointed at nothing.
+    "DERIVE now answers each question once and says which node holds the
+    "answer, so there is nothing left to guess here.
     DATA lt_here TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
     DATA lt_stmt TYPE HASHED TABLE OF ts_twin WITH UNIQUE KEY key.
 
@@ -1722,7 +1710,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       "that nothing is lost with the lines that give way.
       IF ls_draw-stop > 0.
         DATA(lv_key) = |{ ls_draw-include }~@~{ ls_draw-line }|
-                    && |~@~{ ls_draw-stop }~@~{ ls_draw-text }~@~{ ls_kid-kids }|.
+                    && |~@~{ ls_draw-stop }~@~{ ls_draw-text }~@~{ ls_kid-akids }|.
         READ TABLE lt_stmt INTO DATA(ls_stmt) WITH TABLE KEY key = lv_key.
         IF sy-subrc = 0.
           hide( lv_kid ).
@@ -1732,9 +1720,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         INSERT VALUE ts_twin( key = lv_key id = lv_kid ) INTO TABLE lt_stmt.
       ENDIF.
 
-      mark_twins( EXPORTING i_id    = lv_kid
-                            it_sign = it_sign
-                  CHANGING  ct_sign = ct_sign ).
+      mark_twins( i_id = lv_kid it_sign = it_sign ).
     ENDLOOP.
 
   ENDMETHOD.
@@ -1875,17 +1861,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
             i_parent = 0
             it_above = lt_above ).
 
-    "Every statement that reads a value has the walk derive it afresh, so
-    "the same derivation comes out once per reader. The second one is the
-    "first over again: it is drawn as its head alone, the way the static
-    "analysis does it.
+    "An identical line under one parent, and the further names of a single
+    "statement, are still only visible once the tree is shrunk.
     READ TABLE mt_shown INTO DATA(ls_top) INDEX 1.
     IF sy-subrc = 0.
-      DATA(lt_sign) = signs( ).
-      DATA lt_seen TYPE string_table.
-      mark_twins( EXPORTING i_id    = ls_top-id
-                            it_sign = lt_sign
-                  CHANGING  ct_sign = lt_seen ).
+      mark_twins( i_id = ls_top-id it_sign = signs( ) ).
     ENDIF.
 
   ENDMETHOD.
@@ -2643,6 +2623,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     DATA(lv_rows) = ``.
 
+    "this line points at the node that holds its answer: the derivation
+    "stands there, and so do the rows of a read it rests on
+    DATA(lv_point) = xsdbool( ls_node-repeat = abap_true
+                           OR ls_draw-repeat = abap_true ).
+
     IF ls_draw-outside = abap_true OR ls_node-halt IS NOT INITIAL.
       DATA(lv_why) = ``.
       IF ls_node-halt = `above`.
@@ -2693,7 +2678,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
       "one read, one table: the rows stand under the line the read first
       "appears on, and every other line that rests on it says so
-      IF ls_draw-sql_read = abap_true.
+      IF ls_draw-sql_read = abap_true AND lv_point = abap_false.
         READ TABLE it_reads INTO DATA(ls_read) WITH TABLE KEY stop = ls_draw-stop.
         IF sy-subrc = 0.
           INSERT ls_draw-stop INTO TABLE mt_card.
@@ -2712,10 +2697,10 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "that read the value first: once is enough. The note belongs to the
     "line as drawn, so a folded pair says it when its partner is the
     "one whose answer was settled earlier.
-    IF ls_node-repeat = abap_true OR ls_draw-repeat = abap_true.
+    IF lv_point = abap_true.
       rv_html = |<div class="formula-leaf" data-level="{ ls_node-level }">|
         && |{ lv_caption } <span class="ext">derived above, not written |
-        && |out again</span>{ lv_rows }</div>|.
+        && |out again</span></div>|.
       RETURN.
     ENDIF.
 
