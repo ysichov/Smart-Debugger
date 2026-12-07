@@ -221,6 +221,14 @@ CLASS zcl_smd_value_origin DEFINITION
            END OF ts_sign,
            tt_sign TYPE HASHED TABLE OF ts_sign WITH UNIQUE KEY id.
 
+    " The statement one child of a node stands for, note left out: two
+    " children with the same one are the same step of the derivation,
+    " reached twice under the one node.
+    TYPES: BEGIN OF ts_twin,
+             key TYPE string,
+             id  TYPE i,
+           END OF ts_twin.
+
     TYPES: BEGIN OF ts_frame,
              callee TYPE zcl_smd_flow_model=>ts_unit,
              caller TYPE zcl_smd_flow_model=>ts_unit,
@@ -792,7 +800,40 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     APPEND ls_point TO ct_point.
 
+    "The same statement is reached twice under one node - by the value it
+    "writes and by the row it reads, say. It is one step of the derivation
+    "either way, so it keeps the one line and both notes go on it. Only a
+    "second one that adds nothing of its own gives way: a leaf, or a
+    "subtree that is the first one over again.
+    DATA lt_twin TYPE HASHED TABLE OF ts_twin WITH UNIQUE KEY key.
+
     LOOP AT mt_point INTO DATA(ls_child) WHERE parent = i_id.
+
+      DATA(lv_key) = |{ ls_child-kind }~@~{ ls_child-var }~@~{ ls_child-part }|
+                  && |~@~{ ls_child-value }~@~{ ls_child-text }~@~{ ls_child-uname }|
+                  && |~@~{ ls_child-include }~@~{ ls_child-line }~@~{ ls_child-step }|.
+      READ TABLE lt_twin INTO DATA(ls_twin) WITH TABLE KEY key = lv_key.
+      IF sy-subrc <> 0.
+        INSERT VALUE ts_twin( key = lv_key id = ls_child-id ) INTO TABLE lt_twin.
+      ELSE.
+        READ TABLE mt_point TRANSPORTING NO FIELDS WITH KEY parent = ls_child-id.
+        DATA(lv_leaf) = xsdbool( sy-subrc <> 0 ).
+        READ TABLE it_sign INTO DATA(ls_mine) WITH TABLE KEY id = ls_child-id.
+        READ TABLE it_sign INTO DATA(ls_first) WITH TABLE KEY id = ls_twin-id.
+        IF lv_leaf = abap_true OR ls_mine-sign = ls_first-sign.
+          READ TABLE ct_point ASSIGNING FIELD-SYMBOL(<ls_kept>)
+            WITH KEY id = ls_twin-id.
+          IF sy-subrc = 0 AND ls_child-note IS NOT INITIAL
+            AND <ls_kept>-note NS ls_child-note.
+            <ls_kept>-note = COND string(
+              WHEN <ls_kept>-note IS INITIAL
+              THEN ls_child-note
+              ELSE |{ <ls_kept>-note }, { ls_child-note }| ).
+          ENDIF.
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+
       emit_points( EXPORTING i_id     = ls_child-id
                              it_sign  = it_sign
                    CHANGING  ct_sign  = ct_sign

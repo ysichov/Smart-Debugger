@@ -162,6 +162,17 @@ CLASS zcl_smd_flow_view DEFINITION
       IMPORTING i_text         TYPE string
       RETURNING VALUE(rv_text) TYPE string.
 
+    "! The statement without the name the line already carries in front of
+    "! it: a line about CS_CONTEXT-AMOUNT whose statement reads
+    "! CS_CONTEXT-AMOUNT = CS_CONTEXT-AMOUNT + X says that name once, not
+    "! twice over. Only the name the statement itself assigns is dropped -
+    "! where the line is about a component of it, the whole left-hand side
+    "! is what tells how the component got there, and it stays.
+    CLASS-METHODS without_target
+      IMPORTING i_target       TYPE string
+                i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
     "! One entry of a choice: the action its pick sends, the word it
     "! carries, and what it means spelled out - the word has to stay
     "! short, so the rest goes in the hover.
@@ -242,6 +253,31 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     REPLACE ALL OCCURRENCES OF '<' IN rv_text WITH '&lt;'.
     REPLACE ALL OCCURRENCES OF '>' IN rv_text WITH '&gt;'.
     REPLACE ALL OCCURRENCES OF '"' IN rv_text WITH '&quot;'.
+
+  ENDMETHOD.
+
+
+  METHOD without_target.
+
+    rv_text = i_text.
+
+    DATA(lv_at) = find( val = rv_text sub = '=' ).
+    IF lv_at < 1 OR lv_at + 1 >= strlen( rv_text ).
+      RETURN.
+    ENDIF.
+
+    DATA(lv_lhs) = to_upper( condense( substring( val = rv_text len = lv_at ) ) ).
+    "an inline declaration names the same target: DATA(LV_X) is LV_X
+    IF lv_lhs CP 'DATA(*)' OR lv_lhs CP 'FINAL(*)' OR lv_lhs CP '@DATA(*)'.
+      lv_lhs = substring( val = lv_lhs
+                          off = find( val = lv_lhs sub = '(' ) + 1 ).
+      lv_lhs = substring( val = lv_lhs len = strlen( lv_lhs ) - 1 ).
+    ENDIF.
+    IF lv_lhs <> to_upper( condense( i_target ) ).
+      RETURN.
+    ENDIF.
+
+    rv_text = condense( substring( val = rv_text off = lv_at + 1 ) ).
 
   ENDMETHOD.
 
@@ -749,7 +785,9 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
           AND ls_point-kind <> zcl_smd_value_origin=>c_kind_cond
           AND ls_point-kind <> zcl_smd_value_origin=>c_kind_loop
           AND ls_point-var IS NOT INITIAL.
-          lv_label = |{ lv_label } = { escape( ls_point-text ) }|.
+          lv_label = |{ lv_label } = { escape( without_target(
+                           i_target = |{ ls_point-var }{ ls_point-part }|
+                           i_text   = ls_point-text ) ) }|.
         ENDIF.
         "Show the full SELECT even when the row has room for only part of it.
         DATA(lv_hover) = COND string(
@@ -1108,10 +1146,6 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     lv_html = |<div style="margin-left:{ i_indent }px">|.
-    IF mv_source = zcl_smd_flow_model=>c_src_history.
-      lv_html = lv_html && |<div class="row"><span class="note">|
-        && |Database replay using recorded inputs</span></div>|.
-    ENDIF.
 
     "a condition the recording had no value for was left out: without
     "saying so the rows would look like the ones the program read
@@ -1126,9 +1160,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     "empty is not mistaken for one that was never found
     DATA(lv_all) = ``.
     LOOP AT ls_query-conds INTO DATA(ls_any).
+      "a condition the recording had no value for is named on its own line
+      "right below; writing "known" on all the others only says that again
       DATA(lv_one) = |{ ls_any-sql } { to_lower( ls_any-opt ) } '{ ls_any-low }'|
-                  && | { COND string( WHEN ls_any-known = abap_true
-                                      THEN `known` ELSE `unknown` ) }|
+                  && |{ COND string( WHEN ls_any-known = abap_false
+                                     THEN ` unknown` ) }|
                   && | ({ ls_any-chain })|.
       lv_all = COND string( WHEN lv_all IS INITIAL THEN lv_one
                             ELSE |{ lv_all }, { lv_one }| ).
