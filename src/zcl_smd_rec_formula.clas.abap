@@ -154,11 +154,13 @@ CLASS zcl_smd_rec_formula DEFINITION
            tt_step TYPE STANDARD TABLE OF ts_step WITH EMPTY KEY.
 
     " The derivation while it is built: children are kept by id, in the
-    " order they were added.
+    " order they were added. A child keeps the operand spelling from its
+    " parent even when its derivation uses a different name in the caller.
     TYPES: BEGIN OF ts_int,
-             node     TYPE ts_node,
-             rhs      TYPE zcl_smd_stmt=>tt_piece,
-             children TYPE int4_table,
+             node      TYPE ts_node,
+             rhs       TYPE zcl_smd_stmt=>tt_piece,
+             children  TYPE int4_table,
+             read_name TYPE string,
            END OF ts_int,
            tt_int TYPE STANDARD TABLE OF ts_int WITH EMPTY KEY.
 
@@ -609,10 +611,11 @@ CLASS zcl_smd_rec_formula DEFINITION
 
     "! Hangs a node under its parent, keeping the order it was added in.
     METHODS mark_child
-      IMPORTING i_parent   TYPE i
-                i_child    TYPE i
-                i_returned TYPE abap_bool DEFAULT abap_false
-                i_passed   TYPE abap_bool DEFAULT abap_false.
+      IMPORTING i_parent    TYPE i
+                i_child     TYPE i
+                i_returned  TYPE abap_bool DEFAULT abap_false
+                i_passed    TYPE abap_bool DEFAULT abap_false
+                i_read_name TYPE string OPTIONAL.
 
 ENDCLASS.
 
@@ -1661,7 +1664,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                          i_upto    = lv_made
                          i_level   = i_level + 1
                          it_walked = lt_path ).
-      mark_child( i_parent = rv_id i_child = lv_child ).
+      mark_child( i_parent = rv_id i_child = lv_child i_read_name = lv_read ).
       mv_logvar = to_lower( i_name ).
       mv_loglev = i_level.
     ENDLOOP.
@@ -1693,6 +1696,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     <ls_child>-node-parent   = i_parent.
     <ls_child>-node-returned = i_returned.
     <ls_child>-node-passed   = i_passed.
+    <ls_child>-read_name     = i_read_name.
 
   ENDMETHOD.
 
@@ -2381,7 +2385,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       DATA(lv_reads) = abap_false.
       LOOP AT ls_int-rhs INTO DATA(ls_piece).
         CHECK ls_piece-chain IS NOT INITIAL.
-        IF ls_piece-chain = ls_child-node-var
+        IF ls_piece-chain = ls_child-read_name
+          OR ls_piece-chain = ls_child-node-var
           OR mo_stmt->tail( ls_piece-chain ) = lv_tail.
           lv_reads = abap_true.
           EXIT.
@@ -2410,7 +2415,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         EXIT.
       ENDIF.
       APPEND rv_id TO lt_seen.
-      DATA(lv_next) = carrier_of( rv_id ).
+      "A repeated node has no children of its own.
+      DATA(lv_next) = ls_int-node-same_as.
+      IF lv_next = 0.
+        lv_next = carrier_of( rv_id ).
+      ENDIF.
       IF lv_next = 0.
         EXIT.
       ENDIF.
@@ -2430,7 +2439,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(ls_int) = int( i_id ).
     LOOP AT ls_int-children INTO DATA(lv_child).
       DATA(ls_child) = int( lv_child ).
-      IF ls_child-node-var = i_chain.
+      IF ls_child-read_name = i_chain.
         rv_id = lv_child.
         RETURN.
       ENDIF.
