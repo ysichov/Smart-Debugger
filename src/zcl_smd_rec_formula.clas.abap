@@ -1473,18 +1473,43 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
       "A guessed name has to be borne out by the record. A parameter brought
       "in by a positional argument holds what the argument held, so a value
-      "that differs says the guess is wrong: the routine takes the operand
-      "into some other parameter and this name was filled from elsewhere.
-      "A name the record does not carry at all - LV_SCENARIO-TAX_AMOUNT, a
-      "component of a field that has none - says the same thing. Then the
-      "name stays as the routine has it and the step stands as it was.
+      "that differs says the guess is wrong: the one operand of the call is
+      "not this name. A name the record does not carry at all -
+      "LV_SCENARIO-TAX_AMOUNT, a component of a field that has none - says
+      "the same thing.
       IF lv_guess = abap_true
         AND ( mv_values = abap_false
            OR value_known( i_name = lv_carry i_index = lv_made ) = abap_false
            OR value_at( i_name = lv_carry i_index = lv_made ) <> ls_int-node-value ).
         note( i_why = |the only operand is { to_lower( lv_carry ) }, but that |
-                   && |is not what came in here: left as the routine has it| ).
+                   && |is not what came in here| ).
         CLEAR lv_carry.
+      ENDIF.
+
+      "Nothing the call passes can be put against this name: either the
+      "arguments are named and this one is not among them, or the only
+      "operand there is holds something else. So the call brought no value
+      "in for it - the name came into scope inside the routine, and the row
+      "the record holds for it is that, not a write. What the call reads
+      "besides is no source for it either: following those derives the
+      "value from a statement that never touched the name, and a tax read
+      "before the tax step had run came out of the scenario that way.
+      "Where a statement can pass several operands with no name on them -
+      "PERFORM USING - which of them is this name cannot be told from the
+      "text, and the walk goes on as it did.
+      IF lv_carry IS INITIAL
+        AND ( ls_stmt-binds IS NOT INITIAL OR lv_guess = abap_true ).
+        READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_came>)
+             WITH KEY node-id = rv_id.
+        IF sy-subrc = 0.
+          <ls_came>-node-outside = abap_true.
+        ENDIF.
+        note( i_why = |the call brings nothing in for { to_lower( i_name ) }: |
+                   && |it came into scope here and the record holds no write| ).
+        memo( i_key = lv_memo i_id = rv_id ).
+        mv_logvar = lv_caller.
+        mv_loglev = lv_calllev.
+        RETURN.
       ENDIF.
 
       IF lv_carry IS NOT INITIAL.
