@@ -490,7 +490,15 @@ CLASS zcl_smd_rec_formula DEFINITION
     METHODS link
       IMPORTING i_id           TYPE i
                 i_label        TYPE string
+                i_note         TYPE string OPTIONAL
       RETURNING VALUE(rv_html) TYPE string.
+
+    "! What the name held before the statement ran, for the hover of that
+    "! name - empty where the recording carries no values, or the name had
+    "! none before.
+    METHODS before_of
+      IMPORTING i_before       TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
 
     METHODS equals
       IMPORTING i_id           TYPE i
@@ -2162,10 +2170,24 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    DATA(lv_title) = |Open the statement that set it: { where( i_id ) }|.
+    IF i_note IS NOT INITIAL.
+      lv_title = |{ lv_title } &#183; { i_note }|.
+    ENDIF.
+    "the title is an attribute: a quote of a value would end it early
+    REPLACE ALL OCCURRENCES OF '"' IN lv_title WITH '&quot;'.
+
     rv_html = |<a class="pt" href="sapevent:SMDFGO_{ ls_int-node-include }_|
-           && |{ ls_int-node-line }_{ ls_int-node-stop }" title="|
-           && |Open the statement that set it: { where( i_id ) }">|
+           && |{ ls_int-node-line }_{ ls_int-node-stop }" title="{ lv_title }">|
            && |{ i_label }</a>|.
+
+  ENDMETHOD.
+
+
+  METHOD before_of.
+
+    CHECK mv_show = abap_true AND i_before IS NOT INITIAL.
+    rv_text = |before this assignment: { esc( i_before ) }|.
 
   ENDMETHOD.
 
@@ -2694,8 +2716,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_alias) = ``.
     IF ls_draw-id <> i_id.
       lv_alias = |{ link( i_id    = i_id
-                          i_label = |<b>{ esc( ls_node-var ) }</b>| ) }|
-              && | <span class="edge">({ where( i_id ) })</span>|
+                          i_label = |<b>{ esc( ls_node-var ) }</b>|
+                          i_note  = before_of( ls_node-before ) ) }|
               && | <span class="edge">&#8801;</span> |.
     ENDIF.
 
@@ -2704,26 +2726,25 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                                   ELSE esc( ls_draw-value ) ).
 
     DATA(lv_caption) = |<span class="formula-expression">{ lv_alias }|
-      && |{ link( i_id = ls_draw-id i_label = |<b>{ esc( ls_draw-var ) }</b>| ) }|.
+      && |{ link( i_id    = ls_draw-id
+                  i_label = |<b>{ esc( ls_draw-var ) }</b>|
+                  i_note  = before_of( ls_draw-before ) ) }|.
     IF mv_show = abap_true.
       lv_caption = |{ lv_caption } { equals( ls_draw-id ) } { lv_value }|.
     ENDIF.
 
     "the other names this one statement set, on the line with it
-    DATA(lv_one_before) = abap_true.
     LOOP AT mt_also INTO DATA(ls_also) WHERE id = i_id.
       DATA(ls_more) = drawn( ls_also-also ).
       lv_caption = |{ lv_caption }, |
-        && |{ link( i_id = ls_more-id i_label = |<b>{ esc( ls_more-var ) }</b>| ) }|.
+        && |{ link( i_id    = ls_more-id
+                    i_label = |<b>{ esc( ls_more-var ) }</b>|
+                    i_note  = before_of( ls_more-before ) ) }|.
       IF mv_show = abap_true.
         lv_caption = |{ lv_caption } { equals( ls_more-id ) } |
           && |{ COND string( WHEN ls_more-pending = abap_true
                              THEN `not computed yet`
                              ELSE esc( ls_more-value ) ) }|.
-      ENDIF.
-      "one value before the statement ran cannot stand for several names
-      IF ls_more-before <> ls_draw-before.
-        lv_one_before = abap_false.
       ENDIF.
     ENDLOOP.
 
@@ -2788,12 +2809,12 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ELSE.
         lv_caption = |{ lv_caption } <code>{ esc( ls_draw-text ) }</code>|.
       ENDIF.
-      lv_caption = |{ lv_caption } <span class="edge">{ where( ls_draw-id ) }|.
-      IF mv_show = abap_true AND ls_draw-before IS NOT INITIAL
-        AND lv_one_before = abap_true.
-        lv_caption = |{ lv_caption } &#183; before this assignment: |
-          && |{ esc( ls_draw-before ) }|.
-      ENDIF.
+      "Where the statement stands, and what the name held before it ran,
+      "are on the hover of the name they belong to - one name, one place,
+      "one earlier value. On the line they took more room than the
+      "statement itself and broke it over two rows, for something that is
+      "read now and then. What stays is what the line is about: the names,
+      "what they hold, the statement, and the inputs it read.
 
       "the inputs it read: no derivation under them, so they are named
       "here and not drawn as lines of their own
@@ -2808,11 +2829,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                                  ELSE |{ lv_inputs }, { lv_named }| ).
       ENDLOOP.
       IF lv_inputs IS NOT INITIAL.
-        lv_caption = |{ lv_caption } &#183; |
+        lv_caption = |{ lv_caption } <span class="edge">|
           && |{ COND string( WHEN mv_show = abap_true
                              THEN `unchanged in the record: `
                              ELSE `not written in the record: ` ) }|
-          && |{ lv_inputs }|.
+          && |{ lv_inputs }</span>|.
       ENDIF.
 
       "one read, one table: the rows stand under the line the read first
@@ -2825,8 +2846,6 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           lv_rows = ls_read-html.
         ENDIF.
       ENDIF.
-
-      lv_caption = |{ lv_caption }</span>|.
     ENDIF.
 
     DATA(lv_children) = ``.

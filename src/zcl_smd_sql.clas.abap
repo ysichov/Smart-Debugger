@@ -145,6 +145,14 @@ CLASS zcl_smd_sql DEFINITION
       EXPORTING ev_next        TYPE i
       RETURNING VALUE(rv_name) TYPE string.
 
+    "! The value a literal token stands for - a character literal without
+    "! its quotes, a number as it is written. EV_YES tells a literal from a
+    "! name, so that an empty literal is not read as none.
+    CLASS-METHODS lit_of
+      IMPORTING i_tok           TYPE string
+      EXPORTING ev_yes          TYPE abap_bool
+      RETURNING VALUE(rv_value) TYPE string.
+
     "! The value of a host variable over the recording.
     CLASS-METHODS val_of
       IMPORTING it_val          TYPE tt_val
@@ -236,6 +244,38 @@ CLASS zcl_smd_sql IMPLEMENTATION.
     ELSEIF lv_tok CS '@'.
       rv_name = lv_tok.
       REPLACE ALL OCCURRENCES OF '@' IN rv_name WITH ``.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD lit_of.
+
+    CLEAR: ev_yes, rv_value.
+    DATA(lv_tok) = condense( i_tok ).
+    DATA(lv_len) = strlen( lv_tok ).
+    CHECK lv_len > 0.
+
+    "a character literal carries its value between quotes, and a quote of
+    "the value itself is written twice. PART_OF puts the quotes back the
+    "way the database wants them, so what is kept here is the value.
+    IF lv_len >= 2 AND lv_tok(1) = `'`
+      AND substring( val = lv_tok off = lv_len - 1 len = 1 ) = `'`.
+      rv_value = substring( val = lv_tok off = 1 len = lv_len - 2 ).
+      REPLACE ALL OCCURRENCES OF `''` IN rv_value WITH `'`.
+      "PART_OF reads an empty LOW as no condition at all, and a condition
+      "quietly dropped reads the table wider than the program read it. An
+      "empty literal is left to the caller to refuse out loud.
+      ev_yes = xsdbool( rv_value IS NOT INITIAL ).
+      RETURN.
+    ENDIF.
+
+    "a whole number stands for itself
+    IF lv_tok CO '0123456789'
+      OR ( lv_len > 1 AND lv_tok(1) = '-'
+           AND substring( val = lv_tok off = 1 ) CO '0123456789' ).
+      ev_yes = abap_true.
+      rv_value = lv_tok.
     ENDIF.
 
   ENDMETHOD.
@@ -525,17 +565,35 @@ CLASS zcl_smd_sql IMPLEMENTATION.
           lv_host = host_of( EXPORTING it_tok  = lt_rest
                                        i_index = lv_j + 2
                              IMPORTING ev_next = lv_skip ).
+          DATA(lv_lit) = ``.
+          DATA(lv_is_lit) = abap_false.
           IF lv_host IS INITIAL.
-            rs_query-err = |{ lv_col } { lv_op } { lt_rest[ lv_j + 2 ] } does not |
-                        && |compare a column with a value of the program|.
-            RETURN.
+            "A literal needs no recording: its value stands in the
+            "statement. The token is taken from IT_TOK and not from the
+            "upper-cased LT_REST, so 'Clean' is not read again as 'CLEAN'.
+            "What is left then is a column against a column, which the
+            "selector cannot carry - and dropping the one condition would
+            "read the table wider than the program read it.
+            READ TABLE it_tok INTO DATA(lv_raw) INDEX lv_where + lv_j + 2.
+            lv_lit = lit_of( EXPORTING i_tok  = lv_raw
+                             IMPORTING ev_yes = lv_is_lit ).
+            IF lv_is_lit = abap_false.
+              rs_query-err = |{ lv_col } { lv_op } { lt_rest[ lv_j + 2 ] } does not |
+                          && |compare a column with a value of the program|.
+              RETURN.
+            ENDIF.
           ENDIF.
           ls_cond-sign = 'I'.
           ls_cond-host = lv_host.
-          ls_cond-low  = val_of( EXPORTING it_val   = it_val
-                                           i_name   = lv_host
-                                 IMPORTING ev_known = ls_cond-known
-                                           ev_chain = ls_cond-chain ).
+          IF lv_is_lit = abap_true.
+            ls_cond-low   = lv_lit.
+            ls_cond-known = abap_true.
+          ELSE.
+            ls_cond-low  = val_of( EXPORTING it_val   = it_val
+                                             i_name   = lv_host
+                                   IMPORTING ev_known = ls_cond-known
+                                             ev_chain = ls_cond-chain ).
+          ENDIF.
           ls_cond-sql  = lv_col.
           "the column of the condition carries the alias of its table in a
           "join, and nothing in front of it in a plain read

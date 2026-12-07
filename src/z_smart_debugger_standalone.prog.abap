@@ -22,6 +22,8 @@ CLASS zcl_smd_value_origin DEFINITION DEFERRED.
 CLASS zcl_smd_text_viewer DEFINITION DEFERRED.
 CLASS zcl_smd_table_viewer DEFINITION DEFERRED.
 CLASS zcl_smd_stmt DEFINITION DEFERRED.
+CLASS zcl_smd_sql_viewer DEFINITION DEFERRED.
+CLASS zcl_smd_sql DEFINITION DEFERRED.
 CLASS zcl_smd_source_parser DEFINITION DEFERRED.
 CLASS zcl_smd_settings DEFINITION DEFERRED.
 CLASS zcl_smd_sel_opt DEFINITION DEFERRED.
@@ -696,6 +698,10 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
                c_code_narrow TYPE i VALUE 46,
                c_hits_width  TYPE i VALUE 16.
 
+    "the least the variables column is given back: enough to see it and
+    "to drag it wider, whatever the other columns have taken meanwhile
+    CONSTANTS c_vars_min TYPE i VALUE 10.
+
 ENDCLASS.
 CLASS zcl_smd_code_scheme DEFINITION
   FINAL
@@ -1276,6 +1282,13 @@ CLASS zcl_smd_flow_model DEFINITION
     METHODS has_history
       RETURNING VALUE(rv_yes) TYPE abap_bool.
 
+    "! The deepest call nesting there is to show: of the recording, when
+    "! the tree comes from one, and otherwise of the call graph of the
+    "! program, walked whole. It is what the depth to draw with is chosen
+    "! from, so the choice is the program's own instead of a fixed nine.
+    METHODS max_depth
+      RETURNING VALUE(rv_depth) TYPE i.
+
     "! Parsed source of an include, parsing it on first use.
     METHODS source
       IMPORTING i_include     TYPE program
@@ -1345,6 +1358,11 @@ CLASS zcl_smd_flow_model DEFINITION
 
   PRIVATE SECTION.
 
+    " The statements that change the course of the run without changing a
+    " value. Nothing is assigned, so the calculation filter of the logic
+    " view would drop them - and they are exactly what that view is about.
+    CONSTANTS c_flow TYPE string VALUE ' RETURN EXIT CONTINUE CHECK STOP LEAVE REJECT RAISE '.
+
     TYPES: BEGIN OF ts_impl,
              intf   TYPE string,
              class  TYPE string,
@@ -1367,7 +1385,22 @@ CLASS zcl_smd_flow_model DEFINITION
           mt_nodes    TYPE tt_node,
           mv_id       TYPE i,
           mv_mode     TYPE string,
-          mv_source   TYPE string.
+          mv_source   TYPE string,
+          "the deepest call nesting the recording holds, counted as the
+          "history tree is built
+          mv_reached  TYPE i,
+          "how deep the call graph of the program goes, found by walking
+          "it whole. It does not depend on the depth the tree is drawn
+          "with, so it is walked once and kept until the calls change
+          mv_full     TYPE i.
+
+    "! The deepest chain of calls under one routine, the whole call graph
+    "! walked. IT_PATH holds the routines already entered, so recursion
+    "! ends where it closes instead of running forever.
+    METHODS probe_depth
+      IMPORTING is_unit         TYPE ts_unit
+                it_path         TYPE string_table
+      RETURNING VALUE(rv_depth) TYPE i.
 
     METHODS add_node
       IMPORTING i_parent     TYPE i
@@ -1454,15 +1487,201 @@ CLASS zcl_smd_flow_model DEFINITION
                 i_line         TYPE i
       RETURNING VALUE(rv_text) TYPE string.
 
+    "! True when a block holds a statement of its own between its opening
+    "! and its closing line. The lines a multi-line statement runs over
+    "! carry no word, so they do not make a block non-empty.
+    METHODS has_body
+      IMPORTING it_outline   TYPE zcl_smd_code_scheme=>tt_line
+                i_from       TYPE i
+                i_to         TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
     METHODS unit_key
       IMPORTING is_unit       TYPE ts_unit
       RETURNING VALUE(rv_key) TYPE string.
+
+ENDCLASS.
+CLASS zcl_smd_sql DEFINITION
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    "What a name of the FROM clause stands for in the dictionary.
+    TYPES tv_kind TYPE c LENGTH 1.
+
+    CONSTANTS: c_kind_table TYPE tv_kind VALUE 'T',
+               c_kind_view  TYPE tv_kind VALUE 'V',
+               c_kind_cds   TYPE tv_kind VALUE 'C'.
+
+    "! How many rows one replay brings back at most.
+    CONSTANTS c_max_rows TYPE i VALUE 500.
+
+    "A host variable and what it held in the recording.
+    TYPES: BEGIN OF ts_val,
+             name  TYPE string,
+             value TYPE string,
+             known TYPE abap_bool,
+             "the names the walk followed to look the value up
+             chain TYPE string,
+           END OF ts_val,
+           tt_val TYPE STANDARD TABLE OF ts_val WITH EMPTY KEY.
+
+    "One column of the result: the name it carries in the result
+    "structure, and how the database is asked for it.
+    TYPES: BEGIN OF ts_field,
+             comp TYPE string,
+             sql  TYPE string,
+           END OF ts_field,
+           tt_field TYPE STANDARD TABLE OF ts_field WITH EMPTY KEY.
+
+    "One condition of the WHERE, as the selector shows it.
+    TYPES: BEGIN OF ts_cond,
+             comp  TYPE string,   " the column in the result structure
+             sql   TYPE string,   " alias~field, as the database knows it
+             sign  TYPE string,   " I or E, as a select-option has it
+             opt   TYPE string,   " EQ, NE, GT, GE, LT, LE, BT, CP, LK
+             low   TYPE string,
+             high  TYPE string,
+             host  TYPE string,   " the host variable it came from
+             chain TYPE string,   " the names the value was looked up under
+             known TYPE abap_bool, " its value was in the recording
+           END OF ts_cond,
+           tt_cond TYPE STANDARD TABLE OF ts_cond WITH EMPTY KEY.
+
+    "One read, taken apart.
+    TYPES: BEGIN OF ts_query,
+             from   TYPE string,        " the FROM clause, join and all
+             tables TYPE string_table,  " the tables it names
+             alias  TYPE string,        " the alias of the first table
+             fields TYPE tt_field,
+             "the columns the statement itself asks for, as the result
+             "structure names them. Empty when it reads them all
+             sel    TYPE string_table,
+             select_all TYPE abap_bool,
+             filter_cols TYPE string_table,
+             conds  TYPE tt_cond,
+             "the part of the WHERE that is not one column against one
+             "value - kept word for word and always ANDed in
+             extra  TYPE string,
+             ok     TYPE abap_bool,
+             err    TYPE string,
+           END OF ts_query.
+
+    "! Takes one SELECT apart. IT_TOK is the statement as the scanner read
+    "! it, one token per row; IT_VAL the values of the host variables.
+    "! A read that cannot be replayed comes back with OK = false and ERR
+    "! saying why - nothing is guessed in its place.
+    CLASS-METHODS parse
+      IMPORTING it_tok          TYPE string_table
+                it_val          TYPE tt_val OPTIONAL
+      RETURNING VALUE(rs_query) TYPE ts_query.
+
+    "! The distinct host variables of the WHERE clause, in source order.
+    CLASS-METHODS where_hosts
+      IMPORTING it_tok TYPE string_table
+      RETURNING VALUE(rt_names) TYPE string_table.
+
+    "! Columns to show in the row preview, including the WHERE fields.
+    CLASS-METHODS preview_columns
+      IMPORTING is_query TYPE ts_query
+      RETURNING VALUE(rt_columns) TYPE string_table.
+
+    "! What the name stands for in the dictionary, blank when nothing.
+    CLASS-METHODS kind_of
+      IMPORTING i_name         TYPE tabname
+      RETURNING VALUE(rv_kind) TYPE tv_kind.
+
+    "! The result structure of the query and its column list. Fills
+    "! CS_QUERY-FIELDS; clears OK and sets ERR when a table is unknown.
+    CLASS-METHODS row_table
+      CHANGING  cs_query      TYPE ts_query
+      RETURNING VALUE(rr_tab) TYPE REF TO data.
+
+    "! The conditions written as one WHERE, the extra part ANDed in.
+    CLASS-METHODS where_of
+      IMPORTING it_cond         TYPE tt_cond
+                i_extra         TYPE string OPTIONAL
+      RETURNING VALUE(rv_where) TYPE string.
+
+    "! Runs the read. EV_ERROR carries what the database said; it is not
+    "! swallowed and the table is left as it was.
+    CLASS-METHODS read
+      IMPORTING is_query TYPE ts_query
+                i_where  TYPE string
+                i_rows   TYPE i DEFAULT c_max_rows
+      EXPORTING ev_count TYPE i
+                ev_error TYPE string
+      CHANGING  cr_tab   TYPE REF TO data.
+
+  PRIVATE SECTION.
+
+    CONSTANTS c_clause TYPE string
+      VALUE ' WHERE INTO UP GROUP ORDER HAVING FOR APPENDING BYPASSING CLIENT CONNECTION '.
+
+    "! The token at I_INDEX, in upper case, empty beyond the end.
+    CLASS-METHODS tok
+      IMPORTING it_tok        TYPE string_table
+                i_index       TYPE i
+      RETURNING VALUE(rv_tok) TYPE string.
+
+    "! True when the token opens a clause of its own - that is where the
+    "! FROM and the WHERE end.
+    CLASS-METHODS is_clause
+      IMPORTING i_tok         TYPE string
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! The host variable a token stands for, empty when it is none.
+    CLASS-METHODS host_of
+      IMPORTING it_tok         TYPE string_table
+                i_index        TYPE i
+      EXPORTING ev_next        TYPE i
+      RETURNING VALUE(rv_name) TYPE string.
+
+    "! The value of a host variable over the recording.
+    CLASS-METHODS val_of
+      IMPORTING it_val          TYPE tt_val
+                i_name          TYPE string
+      EXPORTING ev_known        TYPE abap_bool
+                ev_chain        TYPE string
+      RETURNING VALUE(rv_value) TYPE string.
+
+    "! The comparison written as a select-option code, empty when the
+    "! operator is none this class can carry.
+    CLASS-METHODS opt_of
+      IMPORTING i_tok         TYPE string
+      RETURNING VALUE(rv_opt) TYPE string.
+
+    "! A component name for ALIAS~FIELD that is unique in the result.
+    CLASS-METHODS comp_name
+      IMPORTING it_field       TYPE tt_field
+                i_alias        TYPE string
+                i_field        TYPE string
+                i_single       TYPE abap_bool
+      RETURNING VALUE(rv_name) TYPE string.
+
+    "! One condition written out, empty when it carries no value.
+    CLASS-METHODS part_of
+      IMPORTING is_cond        TYPE ts_cond
+      RETURNING VALUE(rv_part) TYPE string.
+
+    "! An ABAP pattern as the database spells it.
+    CLASS-METHODS like_of
+      IMPORTING i_value        TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! A value as the database wants to read it in a dynamic WHERE.
+    CLASS-METHODS quoted
+      IMPORTING i_value         TYPE string
+      RETURNING VALUE(rv_text)  TYPE string.
 
 ENDCLASS.
 CLASS zcl_smd_flow_view DEFINITION
   CREATE PUBLIC.
 
   PUBLIC SECTION.
+
+    "how many rows of a read the panel draws under its line
+    CONSTANTS c_rows_shown TYPE i VALUE 5.
 
     CONSTANTS: c_view_flow    TYPE string VALUE 'FLOW',
                c_view_deriv   TYPE string VALUE 'DERIV',
@@ -1509,12 +1728,30 @@ CLASS zcl_smd_flow_view DEFINITION
           "! would put the first pick back and the entry could not stick.
           mv_off      TYPE abap_bool,
           mv_visible  TYPE abap_bool,
+          "! Mode, source and depth of the tree the fold set belongs to.
+          mv_shape    TYPE string,
           "! The variables marked in the tree: what the list offers.
           mt_vars     TYPE string_table,
           "! The same set as the previous refresh saw it. A name that was
           "! not in it is a fresh click, and that is what the user wants.
           mt_picked   TYPE string_table,
+          "! The nodes whose children are folded away. Node ids come from
+          "! the build, so the set is dropped whenever the tree is built
+          "! differently - the ids of the old tree mean nothing in the new.
+          mt_fold     TYPE STANDARD TABLE OF i WITH EMPTY KEY,
           mt_nodes    TYPE zcl_smd_flow_model=>tt_node.
+
+    "What the rows under a read look like, once they have been read.
+    TYPES: BEGIN OF ts_rows,
+             id   TYPE i,
+             html TYPE string,
+             complete TYPE abap_bool,
+           END OF ts_rows.
+
+    "The derivation the kept rows belong to: another variable, another
+    "shape or another step of the recording makes them someone else's.
+    DATA: mv_read_key TYPE string,
+          mt_rows     TYPE STANDARD TABLE OF ts_rows WITH EMPTY KEY.
 
     METHODS render.
 
@@ -1555,6 +1792,28 @@ CLASS zcl_smd_flow_view DEFINITION
     METHODS goto_node
       IMPORTING i_id TYPE i.
 
+    "! Reads the database again for the read at that node and opens its
+    "! rows in a window of their own.
+    METHODS run_read
+      IMPORTING i_id TYPE i.
+
+    "! Takes the read at that node apart and runs it once.
+    METHODS build_read
+      IMPORTING i_id     TYPE i
+                i_rows   TYPE i DEFAULT zcl_smd_sql=>c_max_rows
+      EXPORTING es_query TYPE zcl_smd_sql=>ts_query
+                er_tab   TYPE REF TO data
+                ev_error TYPE string.
+
+    "! The first rows of that read, drawn under its line - the one thing
+    "! the source cannot say. Read once per derivation and kept, so a
+    "! redraw does not go to the database again; a read that cannot be
+    "! replayed puts its reason there instead.
+    METHODS rows_html
+      IMPORTING i_id           TYPE i
+                i_indent       TYPE i
+      RETURNING VALUE(rs_rows) TYPE ts_rows.
+
     METHODS jump
       IMPORTING i_include TYPE program
                 i_line    TYPE i.
@@ -1563,10 +1822,33 @@ CLASS zcl_smd_flow_view DEFINITION
       IMPORTING i_text         TYPE string
       RETURNING VALUE(rv_text) TYPE string.
 
-    CLASS-METHODS tab
-      IMPORTING i_active       TYPE abap_bool
-                i_action       TYPE string
+    "! The statement without the name the line already carries in front of
+    "! it: a line about CS_CONTEXT-AMOUNT whose statement reads
+    "! CS_CONTEXT-AMOUNT = CS_CONTEXT-AMOUNT + X says that name once, not
+    "! twice over. Only the name the statement itself assigns is dropped -
+    "! where the line is about a component of it, the whole left-hand side
+    "! is what tells how the component got there, and it stays.
+    CLASS-METHODS without_target
+      IMPORTING i_target       TYPE string
                 i_text         TYPE string
+      RETURNING VALUE(rv_text) TYPE string.
+
+    "! One entry of a choice: the action its pick sends, the word it
+    "! carries, and what it means spelled out - the word has to stay
+    "! short, so the rest goes in the hover.
+    TYPES: BEGIN OF ts_option,
+             action TYPE string,
+             text   TYPE string,
+             hint   TYPE string,
+             active TYPE abap_bool,
+           END OF ts_option,
+           tt_option TYPE STANDARD TABLE OF ts_option WITH EMPTY KEY.
+
+    "! One choice of the panel as a list box. The chosen entry stands in
+    "! the closed box, so a choice takes the room of one word instead of
+    "! one per entry.
+    CLASS-METHODS choice
+      IMPORTING it_option      TYPE tt_option
       RETURNING VALUE(rv_html) TYPE string.
 
 ENDCLASS.
@@ -1910,8 +2192,31 @@ CLASS zcl_smd_rec_formula DEFINITION
              passed    TYPE abap_bool,
              subrc     TYPE string,
              has_rhs   TYPE abap_bool,
+             sql_read  TYPE abap_bool,
+             "the child this line is drawn together with: a value a call
+             "carried has the caller's name and the name the routine made
+             "it under, and that is one step, not two
+             fold_id   TYPE i,
+             "its derivation is written out above, under another reader
+             repeat    TYPE abap_bool,
+             "an identical line stands under the same parent already
+             hidden    TYPE abap_bool,
+             "the node that already holds this node's answer. The record is
+             "fixed, so who last wrote a name before a given stop has one
+             "answer; it is walked out once and pointed at from here on.
+             same_as   TYPE i,
+             "the walk stopped at this line, and why: the same question is
+             "being answered higher up this path, or the budget ran out.
+             "Neither means the record never wrote the name.
+             halt      TYPE string,
            END OF ts_node,
            tt_node TYPE STANDARD TABLE OF ts_node WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ts_read_preview,
+             stop TYPE i,
+             html TYPE string,
+           END OF ts_read_preview,
+           tt_read_preview TYPE HASHED TABLE OF ts_read_preview WITH UNIQUE KEY stop.
 
     "! One decision of the walk, as VERTEX's Log pane shows them: where it
     "! came from, where it went, which recorded stop it chose and why.
@@ -1956,7 +2261,13 @@ CLASS zcl_smd_rec_formula DEFINITION
     "! "From the run - each value, the statement that set it, and what that
     "! statement read": the tree as HTML.
     METHODS formula_pane
+      IMPORTING it_reads TYPE tt_read_preview OPTIONAL
       RETURNING VALUE(rv_html) TYPE string.
+
+    "! Replay the SELECT with the host values at its recorded stop.
+    METHODS select_query
+      IMPORTING i_stop TYPE i
+      RETURNING VALUE(rs_query) TYPE zcl_smd_sql=>ts_query.
 
     "! The formula itself: the last statement with the values it read, what
     "! each computed name stands for, the result, the values it started from,
@@ -1989,6 +2300,39 @@ CLASS zcl_smd_rec_formula DEFINITION
            END OF ts_int,
            tt_int TYPE STANDARD TABLE OF ts_int WITH EMPTY KEY.
 
+    " One signature per shown node: what the line prints of itself, and
+    " what is written out under it. Two nodes with the same SIGN say the
+    " same thing about the same value. AKIDS names what a line rests on by
+    " the node that answers it, which is one and the same whether a child
+    " is walked out in place or points at the answer - so names one
+    " statement filled stay one line however the walk reached them.
+    " MT_SHOWN is in pre-order, so one pass backwards has every child ready
+    " before its parent.
+    TYPES: BEGIN OF ts_sign,
+             id    TYPE i,
+             sign  TYPE string,
+             akids TYPE string,
+           END OF ts_sign,
+           tt_sign TYPE HASHED TABLE OF ts_sign WITH UNIQUE KEY id.
+
+    " One line the pane draws, by the statement it stands for.
+    TYPES: BEGIN OF ts_twin,
+             key TYPE string,
+             id  TYPE i,
+           END OF ts_twin.
+
+    " A name drawn on another line: one statement that set several of them
+    " keeps one line, the way the static pane writes it.
+    TYPES: BEGIN OF ts_also,
+             id   TYPE i,
+             also TYPE i,
+           END OF ts_also.
+
+    TYPES: BEGIN OF ts_memo,
+             key TYPE string,
+             id  TYPE i,
+           END OF ts_memo.
+
     CONSTANTS c_max_node TYPE i VALUE 400.
 
     DATA: mo_model    TYPE REF TO zcl_smd_flow_model,
@@ -2002,6 +2346,16 @@ CLASS zcl_smd_rec_formula DEFINITION
           mv_values   TYPE abap_bool,
           mv_count    TYPE i,
           mt_said     TYPE string_table,
+          "every question the walk has settled: the name, the stop it was
+          "asked at, and what the caller forced - against the node holding
+          "the answer
+          mt_memo     TYPE HASHED TABLE OF ts_memo WITH UNIQUE KEY key,
+          "the stops whose rows are drawn already: one read, one table
+          mt_card     TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line,
+          "the names that gave way to another line, by that line
+          mt_also     TYPE SORTED TABLE OF ts_also WITH NON-UNIQUE KEY id,
+          "and the inputs a line names instead of drawing them under it
+          mt_input    TYPE SORTED TABLE OF ts_also WITH NON-UNIQUE KEY id,
           mt_log      TYPE tt_log,
           mv_logvar   TYPE string,
           mv_loglev   TYPE i.
@@ -2139,6 +2493,14 @@ CLASS zcl_smd_rec_formula DEFINITION
                 i_forced_value  TYPE string OPTIONAL
       RETURNING VALUE(rv_id)    TYPE i.
 
+    "! Keeps the answer to a question the walk has settled, so the next
+    "! reader of the same name at the same stop is pointed at it instead of
+    "! walking the same ground again. A question already there is left as
+    "! it stands - the first answer is the one every later reader shares.
+    METHODS memo
+      IMPORTING i_key TYPE string
+                i_id  TYPE i.
+
     "! A node that leads to the same code as its only child says nothing the
     "! child does not, and gives way to it.
     METHODS shrink
@@ -2156,6 +2518,37 @@ CLASS zcl_smd_rec_formula DEFINITION
       IMPORTING i_a           TYPE i
                 i_b           TYPE i
       RETURNING VALUE(rv_yes) TYPE abap_bool.
+
+    "! One signature per shown node, its children included.
+    METHODS signs
+      RETURNING VALUE(rt_sign) TYPE tt_sign.
+
+    "! Marks what the pane is not to write out twice: a line an identical
+    "! one under the same parent carries anyway, and the further names of
+    "! one statement, which go on its first line. A line whose derivation
+    "! is written out elsewhere is not guessed at here - DERIVE says so
+    "! outright, in SAME_AS.
+    METHODS mark_twins
+      IMPORTING i_id    TYPE i
+                it_sign TYPE tt_sign.
+
+    "! The children a line is drawn with: those of the partner it carries,
+    "! which made the value, and then what its own statement read beside
+    "! them.
+    METHODS kids
+      IMPORTING i_id         TYPE i
+      RETURNING VALUE(rt_id) TYPE int4_table.
+
+    "! The node a line is drawn from: the partner when the line carries
+    "! two names for the one value, itself otherwise.
+    METHODS drawn
+      IMPORTING i_id           TYPE i
+      RETURNING VALUE(rs_node) TYPE ts_node.
+
+    "! Keeps a line out of the pane; it stays in the tree the other panes
+    "! read.
+    METHODS hide
+      IMPORTING i_id TYPE i.
 
     " One computed name a line reads, to be opened one level down.
     TYPES: BEGIN OF ts_name,
@@ -2186,7 +2579,8 @@ CLASS zcl_smd_rec_formula DEFINITION
           mv_show    TYPE abap_bool.
 
     "! Where the value was made: the routine, the line and the stop; or that
-    "! the recording never changed it.
+    "! the recording never changed it. Ready for HTML - it carries its own
+    "! separator, so a caller must not escape it again.
     METHODS where
       IMPORTING i_id           TYPE i
       RETURNING VALUE(rv_text) TYPE string.
@@ -2322,9 +2716,13 @@ CLASS zcl_smd_rec_formula DEFINITION
     "! One node of the formula pane and everything under it.
     DATA mo_fold TYPE REF TO zcl_smd_formula_fold.
 
+    TYPES tt_open_nodes TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+
     METHODS pane_node
       IMPORTING i_id           TYPE i
                 i_root         TYPE abap_bool DEFAULT abap_false
+                it_reads       TYPE tt_read_preview
+                it_open        TYPE tt_open_nodes
       RETURNING VALUE(rv_html) TYPE string.
 
     METHODS plain_text
@@ -2819,6 +3217,39 @@ private section.
     importing
       !SENDER .
 ENDCLASS.
+CLASS zcl_smd_sql_viewer DEFINITION
+  INHERITING FROM zcl_smd_table_viewer
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    "! IS_QUERY is the read taken apart by ZCL_SMD_SQL, IR_TAB the result
+    "! table it was read into - both are built by the caller, which is
+    "! where a read that cannot be replayed is reported.
+    METHODS constructor
+      IMPORTING is_query          TYPE zcl_smd_sql=>ts_query
+                ir_tab            TYPE REF TO data
+                i_additional_name TYPE string OPTIONAL
+                io_window         TYPE REF TO zcl_smd_window OPTIONAL.
+
+    "! Reads the database again with what the selector now holds.
+    METHODS refresh_table REDEFINITION.
+
+  PRIVATE SECTION.
+
+    DATA: ms_query TYPE zcl_smd_sql=>ts_query,
+          "the table the read goes into - MR_TABLE is the copy the ALV
+          "shows, and it is filled from this one
+          mr_rows  TYPE REF TO data.
+
+    "! Puts the conditions of the read into the selector.
+    METHODS fill_sel.
+
+    "! The selector as conditions of a WHERE.
+    METHODS sel_conds
+      RETURNING VALUE(rt_cond) TYPE zcl_smd_sql=>tt_cond.
+
+ENDCLASS.
 CLASS zcl_smd_text_viewer DEFINITION
   inheriting from ZCL_SMD_POPUP
   final
@@ -2958,6 +3389,23 @@ CLASS zcl_smd_value_origin DEFINITION
     METHODS sources
       RETURNING VALUE(rt_source) TYPE tt_source.
 
+    "! The read at node I_ID taken apart for a replay: the tables, the
+    "! join, and every condition of its WHERE with the value the
+    "! recording held for its host variable at step I_STEP. A read the
+    "! walk never met, or one that cannot be put back together, comes
+    "! back with OK = false and ERR saying why.
+    METHODS select_query
+      IMPORTING i_id            TYPE i
+                i_step          TYPE i
+      RETURNING VALUE(rs_query) TYPE zcl_smd_sql=>ts_query.
+
+    "! True when the recording holds a value for the variable at that
+    "! step - an empty value is a value, and a missing one is not.
+    METHODS value_known
+      IMPORTING i_var         TYPE string
+                i_step        TYPE i
+      RETURNING VALUE(rv_yes) TYPE abap_bool.
+
   PRIVATE SECTION.
 
     " One token of the source, as CL_CI_SCAN read it.
@@ -2979,6 +3427,14 @@ CLASS zcl_smd_value_origin DEFINITION
              toks TYPE tt_tok,
            END OF ts_stmt,
            tt_stmt TYPE STANDARD TABLE OF ts_stmt WITH EMPTY KEY.
+
+    "The tokens of one SELECT the walk met, kept so the read can be
+    "taken apart again when the user asks for its rows.
+    TYPES: BEGIN OF ts_read,
+             id     TYPE i,
+             toks   TYPE tt_tok,
+             column TYPE string,
+           END OF ts_read.
 
     TYPES: BEGIN OF ts_stmt_cache,
              include TYPE program,
@@ -3010,6 +3466,14 @@ CLASS zcl_smd_value_origin DEFINITION
              sign TYPE string,
            END OF ts_sign,
            tt_sign TYPE HASHED TABLE OF ts_sign WITH UNIQUE KEY id.
+
+    " The statement one child of a node stands for, note left out: two
+    " children with the same one are the same step of the derivation,
+    " reached twice under the one node.
+    TYPES: BEGIN OF ts_twin,
+             key TYPE string,
+             id  TYPE i,
+           END OF ts_twin.
 
     TYPES: BEGIN OF ts_frame,
              callee TYPE zcl_smd_flow_model=>ts_unit,
@@ -3066,6 +3530,7 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING is_stmt  TYPE ts_stmt
                 is_unit  TYPE zcl_smd_flow_model=>ts_unit
                 i_var    TYPE string
+                i_target TYPE string
                 i_parent TYPE i
                 i_level  TYPE i
                 i_left   TYPE i
@@ -3163,6 +3628,16 @@ CLASS zcl_smd_value_origin DEFINITION
     METHODS result_method
       IMPORTING it_expr TYPE tt_tok
       RETURNING VALUE(rv_method) TYPE string.
+
+    "! The pair a call written short - get_shipment( lv_x ) - leaves
+    "! unsaid. It names no formal parameter, and ABAP allows that for one
+    "! argument only, so the argument belongs to the one importing
+    "! parameter of the callee. Without the pair the walk reaches that
+    "! parameter inside the callee with nothing to follow it back to.
+    METHODS short_bind
+      IMPORTING is_stmt        TYPE ts_stmt
+                is_call        TYPE zcl_smd_flow_model=>ts_call
+      RETURNING VALUE(rt_bind) TYPE zcl_smd_stmt=>tt_bind.
 
     "! The branches the statement at I_INDEX sits in, outermost first.
     METHODS conds_at
@@ -3291,6 +3766,8 @@ CLASS zcl_smd_value_origin DEFINITION
                 er_ref     TYPE REF TO data
                 ev_earlier TYPE abap_bool.
 
+    DATA mt_read TYPE STANDARD TABLE OF ts_read WITH EMPTY KEY.
+
     "! What a variable held at a step of the recording, as text. Empty
     "! when the recording has no value for it, "table" or "structure"
     "! when it has one that no formula can carry.
@@ -3298,6 +3775,37 @@ CLASS zcl_smd_value_origin DEFINITION
       IMPORTING i_var           TYPE string
                 i_step          TYPE i
       RETURNING VALUE(rv_value) TYPE string.
+
+    "! The step of the recording at which the read at node I_ID ran: the
+    "! last time that line was reached up to I_UPTO, so the values its
+    "! WHERE is given are the ones it saw. Zero when the recording never
+    "! reached it, and then I_UPTO stands.
+    METHODS read_step
+      IMPORTING i_id           TYPE i
+                i_upto         TYPE i
+      RETURNING VALUE(rv_step) TYPE i.
+
+    "! What a name the read is given held, following the bindings the
+    "! walk already made: a formal parameter the recording has no value
+    "! for is the actual it was given, and that one may have one.
+    METHODS bound_value
+      IMPORTING i_var    TYPE string
+                i_step   TYPE i
+                "! the read the name is given to, so the call above it
+                "! can be asked what it was given
+                i_id     TYPE i OPTIONAL
+      EXPORTING ev_value TYPE string
+                ev_known TYPE abap_bool
+                "! the names it tried, in the order it tried them
+                ev_chain TYPE string.
+
+    METHODS replayed_value
+      IMPORTING i_id    TYPE i
+                i_var   TYPE string
+                i_step  TYPE i
+      EXPORTING ev_value TYPE string
+                ev_chain TYPE string
+                ev_reason TYPE string.
 
     "! The alternatives of one value node, written as { a | b when c }.
     METHODS branches_of
@@ -4125,22 +4633,39 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
       WHEN 'VARS'.
         mv_hide_variables = xsdbool( mv_hide_variables IS INITIAL ).
+
+        "what stands left of the source: the AI pane in the first column,
+        "the hit list or the flow trees in the second
+        DATA(lv_ai_width) = COND i( WHEN m_ai_open IS NOT INITIAL THEN 28 ).
+        DATA(lv_left_width) = COND i( WHEN m_search_open IS NOT INITIAL
+                                        OR m_flow_open IS NOT INITIAL
+                                      THEN c_hits_width ).
+
+        DATA lv_code_width TYPE i.
         IF mv_hide_variables = abap_true.
-          DATA(lv_code_width) = 100.
-          IF m_ai_open IS NOT INITIAL.
-            lv_code_width = lv_code_width - 28.
-          ENDIF.
-          IF m_search_open IS NOT INITIAL.
-            lv_code_width = lv_code_width - c_hits_width.
-          ENDIF.
-          mo_splitter_code->set_column_width( id = 3 width = lv_code_width ).
+          lv_code_width = 100 - lv_ai_width - lv_left_width.
         ELSEIF m_search_open IS NOT INITIAL.
-          mo_splitter_code->set_column_width( id = 3 width = c_code_narrow ).
+          lv_code_width = c_code_narrow.
         ELSEIF m_ai_open IS NOT INITIAL.
-          mo_splitter_code->set_column_width( id = 3 width = 45 ).
+          lv_code_width = 45.
         ELSE.
-          mo_splitter_code->set_column_width( id = 3 width = c_code_width ).
+          lv_code_width = c_code_width.
         ENDIF.
+        mo_splitter_code->set_column_width( id = 3 width = lv_code_width ).
+
+        IF mv_hide_variables IS INITIAL.
+          "while they were hidden their column was squeezed to nothing,
+          "and giving the source its width back does not give them theirs
+          "- the splitter leaves every other column as it stands. So the
+          "column is set to what is left over, and never to less than a
+          "strip wide enough to take hold of
+          DATA(lv_vars_width) = 100 - lv_ai_width - lv_left_width - lv_code_width.
+          IF lv_vars_width < c_vars_min.
+            lv_vars_width = c_vars_min.
+          ENDIF.
+          mo_splitter_code->set_column_width( id = 4 width = lv_vars_width ).
+        ENDIF.
+
         CLEAR m_debug_button.
         RETURN.
 
@@ -4561,7 +5086,40 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     APPEND ls_point TO ct_point.
 
+    "The same statement is reached twice under one node - by the value it
+    "writes and by the row it reads, say. It is one step of the derivation
+    "either way, so it keeps the one line and both notes go on it. Only a
+    "second one that adds nothing of its own gives way: a leaf, or a
+    "subtree that is the first one over again.
+    DATA lt_twin TYPE HASHED TABLE OF ts_twin WITH UNIQUE KEY key.
+
     LOOP AT mt_point INTO DATA(ls_child) WHERE parent = i_id.
+
+      DATA(lv_key) = |{ ls_child-kind }~@~{ ls_child-var }~@~{ ls_child-part }|
+                  && |~@~{ ls_child-value }~@~{ ls_child-text }~@~{ ls_child-uname }|
+                  && |~@~{ ls_child-include }~@~{ ls_child-line }~@~{ ls_child-step }|.
+      READ TABLE lt_twin INTO DATA(ls_twin) WITH TABLE KEY key = lv_key.
+      IF sy-subrc <> 0.
+        INSERT VALUE ts_twin( key = lv_key id = ls_child-id ) INTO TABLE lt_twin.
+      ELSE.
+        READ TABLE mt_point TRANSPORTING NO FIELDS WITH KEY parent = ls_child-id.
+        DATA(lv_leaf) = xsdbool( sy-subrc <> 0 ).
+        READ TABLE it_sign INTO DATA(ls_mine) WITH TABLE KEY id = ls_child-id.
+        READ TABLE it_sign INTO DATA(ls_first) WITH TABLE KEY id = ls_twin-id.
+        IF lv_leaf = abap_true OR ls_mine-sign = ls_first-sign.
+          READ TABLE ct_point ASSIGNING FIELD-SYMBOL(<ls_kept>)
+            WITH KEY id = ls_twin-id.
+          IF sy-subrc = 0 AND ls_child-note IS NOT INITIAL
+            AND <ls_kept>-note NS ls_child-note.
+            <ls_kept>-note = COND string(
+              WHEN <ls_kept>-note IS INITIAL
+              THEN ls_child-note
+              ELSE |{ <ls_kept>-note }, { ls_child-note }| ).
+          ENDIF.
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+
       emit_points( EXPORTING i_id     = ls_child-id
                              it_sign  = it_sign
                    CHANGING  ct_sign  = ct_sign
@@ -4944,6 +5502,18 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD add_select.
 
     DATA(lt_tok) = is_stmt-toks.
+    DATA(lv_into) = find_tok( it_tok = lt_tok i_kw = 'INTO' ).
+
+    "the statement itself is kept: the rows it read are not in the source,
+    "and the only way to see them is to read them again
+    READ TABLE mt_read TRANSPORTING NO FIELDS WITH KEY id = i_parent.
+    IF sy-subrc <> 0.
+      DATA(lv_column) = COND string(
+        WHEN lv_into > 0 AND i_target IS NOT INITIAL AND i_var CP |{ i_target }-*|
+          AND tok( it_tok = lt_tok i_index = lv_into + 1 ) = 'CORRESPONDING'
+        THEN substring( val = i_var off = strlen( i_target ) + 1 ) ).
+      APPEND VALUE #( id = i_parent toks = lt_tok column = lv_column ) TO mt_read.
+    ENDIF.
 
     "the tables it reads
     DATA lt_table TYPE string_table.
@@ -4964,15 +5534,13 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     DATA(lv_tables) = concat_lines_of( table = lt_table sep = `, ` ).
 
-    DATA(lv_rows) = add_point(
-      i_parent = i_parent
-      i_level  = i_level
-      i_kind   = c_kind_data
-      i_var    = i_var
-      is_unit  = is_unit
-      i_line   = is_stmt-line
-      i_text   = |Database rows: { lv_tables }|
-      i_note   = `contents and sy-subrc need a run to be known` ).
+    "the read itself already stands in the tree with its own line - the
+    "warning belongs on it, not on a child that repeats it
+    READ TABLE mt_point ASSIGNING FIELD-SYMBOL(<ls_read>) WITH KEY id = i_parent.
+    IF sy-subrc = 0.
+      <ls_read>-note = |rows of { lv_tables }: contents and sy-subrc |
+                    && |need a run to be known|.
+    ENDIF.
 
     DATA(lv_short) = short_select( it_tok = lt_tok i_var = i_var ).
     DATA(ls_src) = VALUE ts_source(
@@ -4980,7 +5548,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       text  = COND string( WHEN lv_short IS NOT INITIAL
                            THEN lv_short ELSE is_stmt-text )
       stmt  = is_stmt-text
-      id    = lv_rows
+      id    = i_parent
       owner = COND string( WHEN is_unit-owner IS NOT INITIAL
                            THEN is_unit-owner
                            ELSE CONV string( is_unit-include ) ) ).
@@ -4991,8 +5559,19 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     IF sy-subrc <> 0.
       APPEND ls_src TO mt_source.
     ENDIF.
-    "the host variables it is given - everything the WHERE rests on
-    DATA(lv_into) = find_tok( it_tok = lt_tok i_kw = 'INTO' ).
+    "where the target of the INTO stands. It need not follow the keyword
+    "at once - INTO CORRESPONDING FIELDS OF @rs_context - and everything
+    "up to it belongs to the write, not to what the read is given
+    DATA(lv_tgt) = 0.
+    IF lv_into > 0.
+      lv_tgt = lv_into + 1.
+      DATA(lv_spell) = tok( it_tok = lt_tok i_index = lv_tgt ).
+      WHILE lv_spell = 'TABLE' OR lv_spell = 'CORRESPONDING'
+         OR lv_spell = 'FIELDS' OR lv_spell = 'OF' OR lv_spell = '@'.
+        ADD 1 TO lv_tgt.
+        lv_spell = tok( it_tok = lt_tok i_index = lv_tgt ).
+      ENDWHILE.
+    ENDIF.
     LOOP AT lt_tok INTO DATA(ls_tok).
       DATA(lv_at) = sy-tabix.
       "only an escaped host variable is certainly a value of the program -
@@ -5006,7 +5585,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         CONTINUE.
       ENDIF.
       "the target of the INTO is the value itself, not an input
-      CHECK lv_into = 0 OR lv_at < lv_into OR lv_at > lv_into + 2.
+      CHECK lv_into = 0 OR lv_at < lv_into OR lv_at > lv_tgt.
       CHECK lv_read IS NOT INITIAL.
       CHECK lv_read(1) CA 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_<'.
       CHECK covers( i_base = i_var i_name = lv_read ) = abap_false.
@@ -5017,6 +5596,57 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
              i_level  = i_level
              i_left   = i_left
              it_path  = it_path ).
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD short_bind.
+
+    DATA(lv_depth) = 0.
+    DATA(lv_open) = abap_false.
+    DATA lt_arg TYPE tt_tok.
+
+    LOOP AT is_stmt-toks INTO DATA(ls_short).
+
+      IF ls_short-type = 'S'.
+        CONTINUE.
+      ENDIF.
+
+      IF lv_open = abap_false.
+        "the token that opens this call: RECEIVER->NAME( or NAME(
+        CHECK ls_short-str CS '('.
+        DATA(lv_called) = ls_short-str.
+        REPLACE ALL OCCURRENCES OF '=>' IN lv_called WITH '->'.
+        IF lv_called CS '->'.
+          SPLIT lv_called AT '->' INTO DATA(lv_recv) lv_called.
+        ENDIF.
+        SPLIT lv_called AT '(' INTO lv_called DATA(lv_rest).
+        CHECK to_upper( lv_called ) = to_upper( is_call-uname ).
+        lv_open = abap_true.
+        lv_depth = 1.
+        CONTINUE.
+      ENDIF.
+
+      lv_depth = lv_depth + count( val = ls_short-str sub = '(' )
+                          - count( val = ls_short-str sub = ')' ).
+      IF lv_depth <= 0.
+        EXIT.
+      ENDIF.
+      APPEND ls_short TO lt_arg.
+
+    ENDLOOP.
+
+    "one name and nothing else. Anything more is a named pair, an
+    "expression or a nested call, and none of those is the short form
+    CHECK lines( lt_arg ) = 1.
+    CHECK is_name( lt_arg[ 1 ] ) = abap_true.
+
+    DATA(lt_param) = mo_model->parameters_of( is_call-target ).
+    LOOP AT lt_param INTO DATA(ls_only)
+      WHERE kind = cl_abap_objectdescr=>importing.
+      rt_bind = VALUE #( ( formal = ls_only-name
+                           actual = lt_arg[ 1 ]-str
+                           mode   = 'EXPORTING' ) ).
+      EXIT.
     ENDLOOP.
 
   ENDMETHOD.
@@ -5131,9 +5761,13 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                    i_cond = |IF implementation = { ls_call-target-owner }| ).
       ENDIF.
 
+      DATA(lt_bind) = ls_parsed-binds.
+      IF lt_bind IS INITIAL.
+        lt_bind = short_bind( is_stmt = is_stmt is_call = ls_call ).
+      ENDIF.
       DATA(ls_frame) = VALUE ts_frame( callee = ls_call-target caller = is_unit
                                        line = is_stmt-line budget = i_left
-                                       binds = ls_parsed-binds ).
+                                       binds = lt_bind ).
       APPEND ls_frame TO mt_frame.
       DATA(lt_params) = mo_model->parameters_of( ls_call-target ).
       DATA(lv_outputs) = 0.
@@ -5223,6 +5857,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
              stmt     TYPE ts_stmt,
              kind     TYPE string,
              part     TYPE string,
+             target   TYPE string,
              expr     TYPE tt_tok,
              compound TYPE abap_bool,
              clear    TYPE abap_bool,
@@ -5296,7 +5931,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           WHILE tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'TABLE'
              OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'CORRESPONDING'
              OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'FIELDS'
-             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'OF'.
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = 'OF'
+             OR tok( it_tok = ls_stmt-toks i_index = lv_at ) = '@'.
             ADD 1 TO lv_at.
           ENDWHILE.
           DATA(lv_target) = tok( it_tok = ls_stmt-toks i_index = lv_at ).
@@ -5310,6 +5946,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           ENDIF.
           IF covers( i_base = lv_target i_name = i_var ) = abap_true.
             ls_cand-kind = c_kind_select.
+            ls_cand-target = lv_target.
             lv_hit = abap_true.
           ENDIF.
         ENDIF.
@@ -5503,6 +6140,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           add_select( is_stmt  = ls_cand-stmt
                       is_unit  = is_unit
                       i_var    = i_var
+                      i_target = ls_cand-target
                       i_parent = lv_node
                       i_level  = i_level + 2
                       i_left   = i_left
@@ -5860,7 +6498,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
   METHOD analyse.
 
-    CLEAR: mt_point, mt_place, mt_source, mt_frame, mv_id.
+    CLEAR: mt_point, mt_place, mt_source, mt_frame, mt_read, mv_id.
     mv_var = to_upper( condense( i_var ) ).
     CHECK mv_var IS NOT INITIAL.
 
@@ -6458,6 +7096,280 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
     CHECK sy-subrc = 0 AND ls_point-line > 0.
     rv_html = |<a href="sapevent:SMDFPOINT_{ i_id }">{ i_html }</a>|.
+
+  ENDMETHOD.
+  METHOD value_known.
+
+    last_change( EXPORTING i_var  = i_var
+                           i_step = i_step
+                 IMPORTING er_ref = DATA(lr_data) ).
+    rv_yes = xsdbool( lr_data IS BOUND ).
+
+  ENDMETHOD.
+  METHOD select_query.
+
+    READ TABLE mt_read INTO DATA(ls_read) WITH KEY id = i_id.
+    IF sy-subrc <> 0.
+      rs_query-err = `the read is not one of this derivation`.
+      RETURN.
+    ENDIF.
+
+    "the tokens as the parser wants them, and beside them what the
+    "recording held for every host variable the statement names
+    DATA lt_tok TYPE string_table.
+    DATA lt_val TYPE zcl_smd_sql=>tt_val.
+
+    LOOP AT ls_read-toks INTO DATA(ls_tok).
+      APPEND ls_tok-str TO lt_tok.
+    ENDLOOP.
+
+    "the values the read was given are the ones of the moment it ran, not
+    "of the step the user is looking at
+    DATA(lv_step) = read_step( i_id = i_id i_upto = i_step ).
+
+    LOOP AT zcl_smd_sql=>where_hosts( lt_tok ) INTO DATA(lv_name).
+      bound_value( EXPORTING i_var    = lv_name
+                             i_step   = lv_step
+                             i_id     = i_id
+                   IMPORTING ev_value = DATA(lv_value)
+                             ev_known = DATA(lv_known)
+                             ev_chain = DATA(lv_chain) ).
+      IF lv_known = abap_false.
+        replayed_value( EXPORTING i_id    = i_id
+                                  i_var   = lv_name
+                                  i_step  = lv_step
+                        IMPORTING ev_value = lv_value
+                                  ev_chain = DATA(lv_replay)
+                                  ev_reason = DATA(lv_reason) ).
+        IF lv_replay IS NOT INITIAL.
+          lv_known = abap_true.
+          lv_chain = lv_replay.
+        ELSEIF lv_reason IS NOT INITIAL.
+          lv_chain = |replay: { lv_reason } ({ lv_chain })|.
+        ENDIF.
+      ENDIF.
+      APPEND VALUE #( name  = lv_name
+                      value = lv_value
+                      known = lv_known
+                      chain = |{ lv_chain } @{ lv_step }| ) TO lt_val.
+    ENDLOOP.
+
+    rs_query = zcl_smd_sql=>parse( it_tok = lt_tok it_val = lt_val ).
+
+  ENDMETHOD.
+  METHOD replayed_value.
+
+    CLEAR: ev_value, ev_chain, ev_reason.
+    READ TABLE mt_point INTO DATA(ls_point)
+      WITH KEY parent = i_id kind = c_kind_value var = i_var.
+    ev_reason = |no traced input for { i_var }|.
+    CHECK sy-subrc = 0.
+
+    "Only follow an unambiguous chain of value transfers.
+    DATA(lv_bindings) = i_var.
+    WHILE ls_point-kind <> c_kind_select.
+      DATA(lv_location) = |{ ls_point-var } in { ls_point-uname }|.
+      IF ls_point-line > 0.
+        lv_location = |{ lv_location }, line { ls_point-line }|.
+      ENDIF.
+      CASE ls_point-kind.
+        WHEN c_kind_value OR c_kind_call OR c_kind_param.
+        WHEN c_kind_calc.
+          IF lines( ls_point-pieces ) <> 1
+            OR ls_point-pieces[ 1 ]-chain IS INITIAL
+            OR ls_point-pieces[ 1 ]-text IS NOT INITIAL.
+            ev_reason = |{ lv_location } is calculated|.
+            RETURN.
+          ENDIF.
+        WHEN OTHERS.
+          ev_reason = COND string( WHEN ls_point-note IS NOT INITIAL THEN |{ lv_location }: { ls_point-note }|
+                                   ELSE |no SELECT origin for { lv_location }| ).
+          RETURN.
+      ENDCASE.
+
+      DATA(lv_parent) = ls_point-id.
+      DATA(lv_parameter) = xsdbool( ls_point-kind = c_kind_param ).
+      CLEAR ls_point.
+      LOOP AT mt_point INTO DATA(ls_child) WHERE parent = lv_parent.
+        IF ls_point-id > 0.
+          ev_reason = |several dependencies for { lv_location }|.
+          RETURN.
+        ENDIF.
+        ls_point = ls_child.
+      ENDLOOP.
+      IF ls_point-id = 0.
+        ev_reason = |no preceding value for { lv_location }|.
+        RETURN.
+      ENDIF.
+      "A parameter edge follows the actual invocation used by the trace.
+      "In a nested replay the enclosing call nodes may belong to a different
+      "invocation, because the trace already stepped back into the caller.
+      IF lv_parameter = abap_true AND ls_point-kind = c_kind_value.
+        lv_bindings = |{ lv_bindings } > { ls_point-var }|.
+        IF value_known( i_var = ls_point-var i_step = i_step ) = abap_true.
+          ev_value = value_at( i_var = ls_point-var i_step = i_step ).
+          ev_chain = lv_bindings.
+          CLEAR ev_reason.
+          RETURN.
+        ENDIF.
+      ENDIF.
+    ENDWHILE.
+
+    LOOP AT mt_point TRANSPORTING NO FIELDS WHERE parent = ls_point-id
+      AND ( kind = c_kind_cond OR kind = c_kind_loop ).
+      ev_reason = |SELECT at line { ls_point-line } is conditional or inside a loop|.
+      RETURN.
+    ENDLOOP.
+
+    READ TABLE mt_read INTO DATA(ls_read) WITH KEY id = ls_point-id.
+    ev_reason = |SELECT at line { ls_point-line } has no supported single-row target for { ls_point-var }|.
+    CHECK sy-subrc = 0 AND ls_read-column IS NOT INITIAL
+      AND tok( it_tok = ls_read-toks i_index = 2 ) = 'SINGLE'.
+    DATA(lv_column) = ls_read-column.
+
+    DATA(ls_query) = select_query( i_id = ls_point-id i_step = i_step ).
+    ev_reason = COND string( WHEN ls_query-ok = abap_false
+                             THEN |SELECT at line { ls_point-line } cannot be replayed: { ls_query-err }|
+                             ELSE |SELECT at line { ls_point-line } does not read a single table| ).
+    CHECK ls_query-ok = abap_true AND lines( ls_query-tables ) = 1.
+    IF tok( it_tok = ls_read-toks i_index = 3 ) <> '*'.
+      READ TABLE ls_query-sel TRANSPORTING NO FIELDS WITH KEY table_line = lv_column.
+      ev_reason = |SELECT at line { ls_point-line } does not project { lv_column }|.
+      CHECK sy-subrc = 0.
+    ENDIF.
+    LOOP AT ls_query-conds INTO DATA(ls_unknown) WHERE known = abap_false.
+      ev_reason = |SELECT at line { ls_point-line } needs { ls_unknown-host } ({ ls_unknown-chain })|.
+      RETURN.
+    ENDLOOP.
+
+    DATA(lr_tab) = zcl_smd_sql=>row_table( CHANGING cs_query = ls_query ).
+    ev_reason = |SELECT at line { ls_point-line } could not create a result table: { ls_query-err }|.
+    CHECK ls_query-ok = abap_true AND lr_tab IS BOUND.
+    DATA(lv_where) = zcl_smd_sql=>where_of( it_cond = ls_query-conds
+                                           i_extra = ls_query-extra ).
+    zcl_smd_sql=>read( EXPORTING is_query = ls_query
+                                 i_where  = lv_where
+                                 i_rows   = 2
+                       IMPORTING ev_count = DATA(lv_count)
+                                 ev_error = DATA(lv_error)
+                       CHANGING  cr_tab   = lr_tab ).
+    ev_reason = COND string( WHEN lv_error IS NOT INITIAL THEN lv_error
+                             ELSE |SELECT at line { ls_point-line } returned { lv_count } rows; expected one| ).
+    CHECK lv_error IS INITIAL AND lv_count = 1.
+    FIELD-SYMBOLS <lt_rows> TYPE STANDARD TABLE.
+    ASSIGN lr_tab->* TO <lt_rows>.
+    READ TABLE <lt_rows> ASSIGNING FIELD-SYMBOL(<ls_row>) INDEX 1.
+    ev_reason = |SELECT at line { ls_point-line } returned no readable row|.
+    CHECK sy-subrc = 0.
+    ASSIGN COMPONENT lv_column OF STRUCTURE <ls_row> TO FIELD-SYMBOL(<lv_value>).
+    ev_reason = |SELECT at line { ls_point-line } returned no readable { lv_column }|.
+    CHECK sy-subrc = 0.
+    TRY.
+        ev_value = <lv_value>.
+        ev_chain = |{ i_var } from replay of { ls_point-var } (SELECT line { ls_point-line })|.
+        CLEAR ev_reason.
+      CATCH cx_sy_conversion_error.
+        CLEAR ev_value.
+    ENDTRY.
+
+  ENDMETHOD.
+  METHOD bound_value.
+
+    CLEAR: ev_value, ev_known, ev_chain.
+
+    DATA(lv_var) = to_upper( condense( i_var ) ).
+    ev_chain = lv_var.
+
+    IF value_known( i_var = lv_var i_step = i_step ) = abap_true.
+      ev_value = value_at( i_var = lv_var i_step = i_step ).
+      ev_known = abap_true.
+      RETURN.
+    ENDIF.
+
+    "the name of a formal parameter says nothing to the recording: the
+    "recording holds the caller's variables. So the calls over the read
+    "are walked outwards, and at every one of them the name is replaced
+    "by the one the caller passed. Two levels may use the very same name
+    "- IV_SCENARIO given to IV_SCENARIO - and that is a step all the
+    "same: another routine, another variable.
+    DATA(lv_id) = i_id.
+    DO 16 TIMES.
+
+      IF lv_id = 0.
+        EXIT.
+      ENDIF.
+
+      READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = lv_id.
+      IF sy-subrc <> 0.
+        EXIT.
+      ENDIF.
+
+      IF ls_point-kind = c_kind_call AND ls_point-line > 0
+        AND ls_point-include IS NOT INITIAL.
+
+        DATA(lt_bind) = mo_stmt->at( i_include = ls_point-include
+                                     i_line    = ls_point-line )-binds.
+        LOOP AT lt_bind INTO DATA(ls_bind).
+          CHECK ls_bind-actual IS NOT INITIAL.
+          DATA(lv_formal) = to_upper( condense( ls_bind-formal ) ).
+          DATA(lv_actual) = ``.
+          IF lv_formal = lv_var.
+            lv_actual = to_upper( condense( ls_bind-actual ) ).
+          ELSEIF covers( i_base = lv_formal i_name = lv_var ) = abap_true.
+            "a component of a structure the call was given keeps its tail
+            lv_actual = to_upper( condense( ls_bind-actual ) )
+                     && substring( val = lv_var off = strlen( lv_formal ) ).
+          ENDIF.
+          CHECK lv_actual IS NOT INITIAL.
+          lv_var = lv_actual.
+          ev_chain = |{ ev_chain } > { lv_var }|.
+          IF value_known( i_var = lv_var i_step = i_step ) = abap_true.
+            ev_value = value_at( i_var = lv_var i_step = i_step ).
+            ev_known = abap_true.
+            RETURN.
+          ENDIF.
+          EXIT.
+        ENDLOOP.
+
+      ENDIF.
+
+      lv_id = ls_point-parent.
+
+    ENDDO.
+
+  ENDMETHOD.
+  METHOD read_step.
+
+    rv_step = i_upto.
+
+    CHECK mo_debugger IS BOUND AND mo_debugger->mt_steps IS NOT INITIAL.
+
+    READ TABLE mt_point INTO DATA(ls_point) WITH KEY id = i_id.
+    CHECK sy-subrc = 0 AND ls_point-line > 0 AND ls_point-include IS NOT INITIAL.
+
+    "the line may have run many times - the one that counts is the last
+    "before the moment the panel is showing, and failing that the first
+    "after it, which is the only run of it the recording has
+    DATA(lv_after) = 0.
+    DATA(lv_found) = 0.
+    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step)
+      WHERE include = ls_point-include AND line = ls_point-line.
+      IF i_upto > 0 AND ls_step-step > i_upto.
+        IF lv_after = 0.
+          lv_after = ls_step-step.
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+      IF ls_step-step > lv_found.
+        lv_found = ls_step-step.
+      ENDIF.
+    ENDLOOP.
+
+    IF lv_found > 0.
+      rv_step = lv_found.
+    ELSEIF lv_after > 0.
+      rv_step = lv_after.
+    ENDIF.
 
   ENDMETHOD.
 ENDCLASS.
@@ -7669,6 +8581,686 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
 
 ENDCLASS.
 
+CLASS zcl_smd_sql_viewer IMPLEMENTATION.
+  METHOD constructor.
+
+    DATA lv_tname TYPE tabname.
+
+    READ TABLE is_query-tables INTO DATA(lv_first) INDEX 1.
+    IF sy-subrc = 0.
+      lv_tname = lv_first.
+    ENDIF.
+
+    super->constructor( i_tname           = lv_tname
+                        i_additional_name = i_additional_name
+                        ir_tab            = ir_tab
+                        io_window         = io_window ).
+
+    ms_query = is_query.
+    mr_rows  = ir_tab.
+
+    "the selector is the point of this window, so it is open at once -
+    "without it the conditions of the read cannot be seen or changed
+    IF mo_sel IS NOT BOUND AND mo_sel_parent IS BOUND.
+      mo_sel = NEW #( io_viewer = me io_container = mo_sel_parent ).
+      SET HANDLER refresh_table FOR mo_sel.
+      m_visible = abap_true.
+      IF mo_splitter IS BOUND.
+        mo_sel_width = 500.
+        mo_splitter->set_column_width( id = 1 width = mo_sel_width ).
+      ENDIF.
+    ENDIF.
+
+    fill_sel( ).
+
+  ENDMETHOD.
+  METHOD fill_sel.
+
+    CHECK mo_sel IS BOUND.
+
+    LOOP AT ms_query-conds INTO DATA(ls_cond).
+      CHECK ls_cond-comp IS NOT INITIAL.
+      READ TABLE mo_sel->mt_sel_tab ASSIGNING FIELD-SYMBOL(<ls_sel>)
+        WITH KEY field_label = ls_cond-comp.
+      CHECK sy-subrc = 0.
+      "a host variable the recording never held leaves its line empty:
+      "the read ran without it here, and the user says what it was
+      CHECK ls_cond-known = abap_true.
+      <ls_sel>-sign = 'I'.
+      <ls_sel>-opti = COND #( WHEN ls_cond-opt = 'LK' THEN 'CP' ELSE ls_cond-opt ).
+      <ls_sel>-low  = ls_cond-low.
+      <ls_sel>-high = ls_cond-high.
+      mo_sel->update_sel_row( CHANGING c_sel_row = <ls_sel> ).
+    ENDLOOP.
+
+    zcl_smd_common=>refresh( mo_sel->mo_sel_alv ).
+
+  ENDMETHOD.
+  METHOD sel_conds.
+
+    CHECK mo_sel IS BOUND.
+
+    LOOP AT mo_sel->mt_sel_tab ASSIGNING FIELD-SYMBOL(<ls_sel>).
+      CHECK <ls_sel>-range IS NOT INITIAL.
+      READ TABLE ms_query-fields INTO DATA(ls_field)
+        WITH KEY comp = to_upper( CONV string( <ls_sel>-field_label ) ).
+      CHECK sy-subrc = 0.
+      LOOP AT <ls_sel>-range INTO DATA(ls_range).
+        APPEND VALUE #( comp = ls_field-comp
+                        sql  = ls_field-sql
+                        sign = ls_range-sign
+                        opt  = ls_range-opti
+                        low  = ls_range-low
+                        high = ls_range-high ) TO rt_cond.
+      ENDLOOP.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD refresh_table.
+
+    FIELD-SYMBOLS: <lt_rows>  TYPE STANDARD TABLE,
+                   <lt_shown> TYPE STANDARD TABLE.
+
+    CHECK mr_rows IS BOUND AND mr_table IS BOUND.
+
+    DATA(lv_where) = zcl_smd_sql=>where_of( it_cond = sel_conds( )
+                                            i_extra = ms_query-extra ).
+
+    zcl_smd_sql=>read( EXPORTING is_query = ms_query
+                                 i_where  = lv_where
+                       IMPORTING ev_count = DATA(lv_count)
+                                 ev_error = DATA(lv_error)
+                       CHANGING  cr_tab   = mr_rows ).
+
+    IF lv_error IS NOT INITIAL.
+      "the read failed - the rows on screen are the ones of the read
+      "before it, and saying nothing would make them look like the answer
+      MESSAGE lv_error TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    ASSIGN mr_rows->* TO <lt_rows>.
+    ASSIGN mr_table->* TO <lt_shown>.
+    CHECK <lt_rows> IS ASSIGNED AND <lt_shown> IS ASSIGNED.
+    CLEAR <lt_shown>.
+    MOVE-CORRESPONDING <lt_rows> TO <lt_shown>.
+
+    zcl_smd_common=>refresh( mo_alv ).
+    zcl_smd_common=>refresh( mo_sel->mo_sel_alv ).
+
+    IF lv_count >= zcl_smd_sql=>c_max_rows.
+      MESSAGE |the first { zcl_smd_sql=>c_max_rows } rows| TYPE 'I'.
+    ENDIF.
+
+  ENDMETHOD.
+
+ENDCLASS.
+
+CLASS zcl_smd_sql IMPLEMENTATION.
+  METHOD tok.
+
+    READ TABLE it_tok INTO DATA(lv_tok) INDEX i_index.
+    IF sy-subrc = 0.
+      rv_tok = to_upper( condense( lv_tok ) ).
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD is_clause.
+
+    rv_yes = xsdbool( i_tok IS NOT INITIAL AND c_clause CS | { i_tok } | ).
+
+  ENDMETHOD.
+  METHOD kind_of.
+
+    DATA: lv_class TYPE dd02l-tabclass,
+          lv_appl  TYPE dd02l-applclass.
+
+    SELECT SINGLE tabclass applclass INTO (lv_class, lv_appl)
+      FROM dd02l
+      WHERE tabname = i_name.
+    CHECK sy-subrc = 0.
+
+    CASE lv_class.
+      WHEN 'TRANSP' OR 'CLUSTER' OR 'POOL'.
+        rv_kind = c_kind_table.
+      WHEN 'VIEW'.
+        rv_kind = COND #( WHEN lv_appl = 'SDGV' THEN c_kind_cds ELSE c_kind_view ).
+    ENDCASE.
+
+  ENDMETHOD.
+  METHOD host_of.
+
+    ev_next = i_index.
+    DATA(lv_tok) = tok( it_tok = it_tok i_index = i_index ).
+    IF lv_tok = '@'.
+      rv_name = tok( it_tok = it_tok i_index = i_index + 1 ).
+      ev_next = i_index + 1.
+    ELSEIF lv_tok CS '@'.
+      rv_name = lv_tok.
+      REPLACE ALL OCCURRENCES OF '@' IN rv_name WITH ``.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD val_of.
+
+    CLEAR: ev_known, ev_chain.
+    READ TABLE it_val INTO DATA(ls_val) WITH KEY name = to_upper( i_name ).
+    IF sy-subrc = 0.
+      rv_value = ls_val-value.
+      ev_known = ls_val-known.
+      ev_chain = ls_val-chain.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD opt_of.
+
+    rv_opt = SWITCH string( i_tok
+      WHEN '=' OR 'EQ' THEN 'EQ'
+      WHEN '<>' OR '><' OR 'NE' THEN 'NE'
+      WHEN '>' OR 'GT' THEN 'GT'
+      WHEN '>=' OR '=>' OR 'GE' THEN 'GE'
+      WHEN '<' OR 'LT' THEN 'LT'
+      WHEN '<=' OR '=<' OR 'LE' THEN 'LE'
+      WHEN 'LIKE' THEN 'LK' ).
+
+  ENDMETHOD.
+  METHOD comp_name.
+
+    rv_name = COND string( WHEN i_single = abap_true OR i_alias IS INITIAL
+                           THEN i_field
+                           ELSE |{ i_alias }_{ i_field }| ).
+    rv_name = to_upper( rv_name ).
+    IF strlen( rv_name ) > 30.
+      rv_name = rv_name(30).
+    ENDIF.
+
+    "two tables of one join can carry the same column, and a cut name can
+    "meet another - the result structure needs them apart
+    DATA(lv_try) = rv_name.
+    DATA(lv_nr) = 1.
+    WHILE line_exists( it_field[ comp = lv_try ] ).
+      lv_nr = lv_nr + 1.
+      DATA(lv_tag) = |{ lv_nr }|.
+      DATA(lv_cut) = 30 - strlen( lv_tag ).
+      lv_try = COND string( WHEN strlen( rv_name ) > lv_cut
+                            THEN |{ rv_name(lv_cut) }{ lv_tag }|
+                            ELSE |{ rv_name }{ lv_tag }| ).
+    ENDWHILE.
+    rv_name = lv_try.
+
+  ENDMETHOD.
+  METHOD quoted.
+
+    rv_text = i_value.
+    REPLACE ALL OCCURRENCES OF `'` IN rv_text WITH `''`.
+    rv_text = |'{ rv_text }'|.
+
+  ENDMETHOD.
+  METHOD parse.
+
+    DATA: ls_field TYPE ts_field,
+          lv_host  TYPE string,
+          lv_value TYPE string,
+          lv_known TYPE abap_bool,
+          lv_skip  TYPE i.
+
+    "FOR ALL ENTRIES rests on a table the recording holds row by row; the
+    "read cannot be put back together from one set of values
+    LOOP AT it_tok INTO DATA(lv_any).
+      IF to_upper( lv_any ) = 'ENTRIES'.
+        rs_query-err = `the read uses FOR ALL ENTRIES - it cannot be replayed`.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    "the FROM clause: everything up to the next clause of its own, join
+    "and all. The tables and their aliases are picked out of it on the way
+    DATA(lv_i) = 1.
+    DATA(lv_from) = 0.
+    DATA(lv_count) = lines( it_tok ).
+    WHILE lv_i <= lv_count.
+      IF tok( it_tok = it_tok i_index = lv_i ) = 'FROM'.
+        lv_from = lv_i.
+        EXIT.
+      ENDIF.
+      lv_i = lv_i + 1.
+    ENDWHILE.
+    IF lv_from = 0.
+      rs_query-err = `the statement names no table`.
+      RETURN.
+    ENDIF.
+
+    DATA lt_from TYPE string_table.
+    DATA lt_alias TYPE string_table.
+    lv_i = lv_from + 1.
+    WHILE lv_i <= lv_count.
+      DATA(lv_tok) = tok( it_tok = it_tok i_index = lv_i ).
+      IF is_clause( lv_tok ) = abap_true.
+        EXIT.
+      ENDIF.
+      APPEND lv_tok TO lt_from.
+      lv_i = lv_i + 1.
+    ENDWHILE.
+    DATA(lv_where) = lv_i.
+
+    "a table stands right after FROM or JOIN; an alias right after it,
+    "with or without the AS
+    DATA(lv_j) = 1.
+    WHILE lv_j <= lines( lt_from ).
+      DATA(lv_prev) = COND string( WHEN lv_j = 1 THEN `FROM`
+                                   ELSE lt_from[ lv_j - 1 ] ).
+      IF lv_j = 1 OR lv_prev = 'JOIN'.
+        DATA(lv_tab) = lt_from[ lv_j ].
+        APPEND lv_tab TO rs_query-tables.
+        DATA(lv_alias) = lv_tab.
+        IF lv_j + 1 <= lines( lt_from ).
+          DATA(lv_next) = lt_from[ lv_j + 1 ].
+          IF lv_next = 'AS' AND lv_j + 2 <= lines( lt_from ).
+            lv_alias = lt_from[ lv_j + 2 ].
+            lv_j = lv_j + 2.
+          ELSEIF lv_next <> 'ON' AND lv_next <> 'INNER' AND lv_next <> 'LEFT'
+             AND lv_next <> 'RIGHT' AND lv_next <> 'OUTER' AND lv_next <> 'JOIN'
+             AND lv_next <> 'CROSS'.
+            lv_alias = lv_next.
+            lv_j = lv_j + 1.
+          ENDIF.
+        ENDIF.
+        APPEND lv_alias TO lt_alias.
+      ENDIF.
+      lv_j = lv_j + 1.
+    ENDWHILE.
+
+    IF rs_query-tables IS INITIAL.
+      rs_query-err = `the statement names no table`.
+      RETURN.
+    ENDIF.
+    rs_query-from  = concat_lines_of( table = lt_from sep = ` ` ).
+    rs_query-alias = lt_alias[ 1 ].
+
+    "the result keeps every column of every table it reads: the read of
+    "the program may take a few of them, the window shows the row
+    DATA(lv_single) = xsdbool( lines( rs_query-tables ) = 1 ).
+    LOOP AT rs_query-tables INTO lv_tab.
+      DATA(lv_at) = sy-tabix.
+      zcl_smd_rtti=>create_struc_handle( EXPORTING i_tname  = CONV tabname( lv_tab )
+                                         IMPORTING e_handle = DATA(lo_struc) ).
+      IF lo_struc IS NOT BOUND.
+        rs_query-err = |{ lv_tab } is not in the dictionary|.
+        CLEAR rs_query-fields.
+        RETURN.
+      ENDIF.
+      DATA(lt_comp) = lo_struc->get_components( ).
+      LOOP AT lt_comp INTO DATA(ls_comp).
+        CLEAR ls_field.
+        ls_field-comp = comp_name( it_field = rs_query-fields
+                                   i_alias  = lt_alias[ lv_at ]
+                                   i_field  = CONV string( ls_comp-name )
+                                   i_single = lv_single ).
+        ls_field-sql  = COND string( WHEN lv_single = abap_true
+                                     THEN CONV string( ls_comp-name )
+                                     ELSE |{ lt_alias[ lv_at ] }~{ ls_comp-name }| ).
+        APPEND ls_field TO rs_query-fields.
+      ENDLOOP.
+    ENDLOOP.
+
+    "the columns the statement itself asks for - what the user sees in
+    "the source, and what a short look at the rows should show. A list
+    "this parser does not follow (an aggregate, an expression) leaves the
+    "set empty, which means every column of the tables
+    lv_i = 2.
+    WHILE lv_i < lv_from.
+      lv_tok = tok( it_tok = it_tok i_index = lv_i ).
+      lv_i = lv_i + 1.
+      REPLACE ALL OCCURRENCES OF ',' IN lv_tok WITH ``.
+      IF lv_tok IS INITIAL OR lv_tok = 'SINGLE' OR lv_tok = 'DISTINCT'.
+        CONTINUE.
+      ENDIF.
+      IF lv_tok = '*' OR lv_tok CS '(' OR lv_tok CS '@' OR lv_tok = 'AS'
+        OR lv_tok = 'UP' OR lv_tok = 'TO' OR lv_tok = 'ROWS'.
+        rs_query-select_all = xsdbool( lv_tok = '*' AND lv_i = lv_from
+                                      AND rs_query-sel IS INITIAL ).
+        CLEAR rs_query-sel.
+        EXIT.
+      ENDIF.
+      DATA(lv_col) = lv_tok.
+      IF lv_col CS '~'.
+        READ TABLE rs_query-fields INTO ls_field WITH KEY sql = lv_col.
+      ELSE.
+        READ TABLE rs_query-fields INTO ls_field WITH KEY comp = lv_col.
+        IF sy-subrc <> 0.
+          READ TABLE rs_query-fields INTO ls_field
+            WITH KEY sql = |{ rs_query-alias }~{ lv_col }|.
+        ENDIF.
+      ENDIF.
+      IF sy-subrc <> 0.
+        CLEAR rs_query-sel.
+        EXIT.
+      ENDIF.
+      APPEND ls_field-comp TO rs_query-sel.
+    ENDWHILE.
+
+    "the WHERE. One column against one value becomes a line of the
+    "selector; everything else - a bracket, an OR, a subquery, a column
+    "against a column - is kept word for word and stays as it was
+    IF lv_where <= lv_count
+      AND tok( it_tok = it_tok i_index = lv_where ) = 'WHERE'.
+
+      DATA lt_rest TYPE string_table.
+      DATA ls_cond TYPE ts_cond.
+      DATA(lv_plain) = abap_true.
+
+      lv_i = lv_where + 1.
+      WHILE lv_i <= lv_count.
+        lv_tok = tok( it_tok = it_tok i_index = lv_i ).
+        IF is_clause( lv_tok ) = abap_true.
+          EXIT.
+        ENDIF.
+        IF lv_tok = 'OR' OR lv_tok = '(' OR lv_tok = ')' OR lv_tok = 'NOT'.
+          lv_plain = abap_false.
+        ENDIF.
+        APPEND lv_tok TO lt_rest.
+        lv_i = lv_i + 1.
+      ENDWHILE.
+
+      IF lv_plain = abap_false.
+        "it is not a list of ANDs: the text itself is the condition, with
+        "the recorded values put in where host variables stand
+        DATA(lv_text) = ``.
+        lv_j = 1.
+        WHILE lv_j <= lines( lt_rest ).
+          lv_host = host_of( EXPORTING it_tok  = lt_rest
+                                       i_index = lv_j
+                             IMPORTING ev_next = lv_skip ).
+          IF lv_host IS NOT INITIAL.
+            lv_value = val_of( EXPORTING it_val   = it_val
+                                         i_name   = lv_host
+                               IMPORTING ev_known = lv_known ).
+            IF lv_known = abap_false.
+              rs_query-err = |{ lv_host } is not in the recording, and the |
+                          && |WHERE is not a list of ANDs - it cannot be replayed|.
+              RETURN.
+            ENDIF.
+            lv_text = |{ lv_text } { quoted( lv_value ) }|.
+            lv_j = lv_skip + 1.
+            CONTINUE.
+          ENDIF.
+          lv_col = lt_rest[ lv_j ].
+          READ TABLE rs_query-fields INTO ls_field WITH KEY sql = lv_col.
+          IF sy-subrc <> 0 AND lv_col NS '~'.
+            READ TABLE rs_query-fields INTO ls_field
+              WITH KEY sql = |{ rs_query-alias }~{ lv_col }|.
+          ENDIF.
+          IF sy-subrc = 0.
+            APPEND ls_field-comp TO rs_query-filter_cols.
+          ENDIF.
+          lv_text = |{ lv_text } { lv_col }|.
+          lv_j = lv_j + 1.
+        ENDWHILE.
+        rs_query-extra = condense( lv_text ).
+      ELSE.
+        lv_j = 1.
+        WHILE lv_j <= lines( lt_rest ).
+          IF lt_rest[ lv_j ] = 'AND'.
+            lv_j = lv_j + 1.
+            CONTINUE.
+          ENDIF.
+          CLEAR ls_cond.
+          lv_col = lt_rest[ lv_j ].
+          DATA(lv_op) = COND string( WHEN lv_j + 1 <= lines( lt_rest )
+                                     THEN lt_rest[ lv_j + 1 ] ).
+          ls_cond-opt = opt_of( lv_op ).
+          IF ls_cond-opt IS INITIAL OR lv_j + 2 > lines( lt_rest ).
+            rs_query-err = |{ lv_col } { lv_op } is a condition this replay |
+                        && |does not carry|.
+            RETURN.
+          ENDIF.
+          lv_host = host_of( EXPORTING it_tok  = lt_rest
+                                       i_index = lv_j + 2
+                             IMPORTING ev_next = lv_skip ).
+          IF lv_host IS INITIAL.
+            rs_query-err = |{ lv_col } { lv_op } { lt_rest[ lv_j + 2 ] } does not |
+                        && |compare a column with a value of the program|.
+            RETURN.
+          ENDIF.
+          ls_cond-sign = 'I'.
+          ls_cond-host = lv_host.
+          ls_cond-low  = val_of( EXPORTING it_val   = it_val
+                                           i_name   = lv_host
+                                 IMPORTING ev_known = ls_cond-known
+                                           ev_chain = ls_cond-chain ).
+          ls_cond-sql  = lv_col.
+          "the column of the condition carries the alias of its table in a
+          "join, and nothing in front of it in a plain read
+          CLEAR ls_field.
+          READ TABLE rs_query-fields INTO ls_field WITH KEY sql = lv_col.
+          IF sy-subrc <> 0 AND lv_col NS '~'.
+            READ TABLE rs_query-fields INTO ls_field
+              WITH KEY sql = |{ rs_query-alias }~{ lv_col }|.
+            IF sy-subrc = 0.
+              ls_cond-sql = ls_field-sql.
+            ENDIF.
+          ENDIF.
+          IF ls_field IS INITIAL.
+            rs_query-err = |{ lv_col } is no column of { rs_query-from }|.
+            RETURN.
+          ENDIF.
+          ls_cond-comp = ls_field-comp.
+          APPEND ls_cond TO rs_query-conds.
+          APPEND ls_cond-comp TO rs_query-filter_cols.
+          lv_j = lv_skip + 1.
+        ENDWHILE.
+      ENDIF.
+    ENDIF.
+
+    rs_query-ok = abap_true.
+
+  ENDMETHOD.
+  METHOD where_hosts.
+
+    DATA lv_next TYPE i.
+    DATA(lv_index) = 1.
+    WHILE lv_index <= lines( it_tok ).
+      IF tok( it_tok = it_tok i_index = lv_index ) = 'WHERE'.
+        EXIT.
+      ENDIF.
+      ADD 1 TO lv_index.
+    ENDWHILE.
+
+    ADD 1 TO lv_index.
+    WHILE lv_index <= lines( it_tok ).
+      IF is_clause( tok( it_tok = it_tok i_index = lv_index ) ) = abap_true.
+        EXIT.
+      ENDIF.
+      DATA(lv_host) = host_of( EXPORTING it_tok = it_tok i_index = lv_index
+                              IMPORTING ev_next = lv_next ).
+      lv_index = lv_next + 1.
+      IF lv_host IS NOT INITIAL AND NOT line_exists( rt_names[ table_line = lv_host ] ).
+        APPEND lv_host TO rt_names.
+      ENDIF.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD preview_columns.
+
+    rt_columns = is_query-sel.
+    IF rt_columns IS INITIAL.
+      LOOP AT is_query-fields INTO DATA(ls_field) TO 8.
+        APPEND ls_field-comp TO rt_columns.
+      ENDLOOP.
+    ENDIF.
+    LOOP AT is_query-filter_cols INTO DATA(lv_column).
+      IF NOT line_exists( rt_columns[ table_line = lv_column ] ).
+        APPEND lv_column TO rt_columns.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD row_table.
+
+    DATA lt_comp TYPE abap_component_tab.
+    DATA lo_type TYPE REF TO cl_abap_datadescr.
+
+    CLEAR rr_tab.
+    LOOP AT cs_query-fields INTO DATA(ls_field).
+      SPLIT ls_field-sql AT '~' INTO DATA(lv_alias) DATA(lv_name).
+      IF lv_name IS INITIAL.
+        lv_name = ls_field-sql.
+      ENDIF.
+      "the column keeps the type its own table gives it
+      LOOP AT cs_query-tables INTO DATA(lv_tab).
+        zcl_smd_rtti=>create_struc_handle( EXPORTING i_tname  = CONV tabname( lv_tab )
+                                           IMPORTING e_handle = DATA(lo_struc) ).
+        CHECK lo_struc IS BOUND.
+        CLEAR lo_type.
+        TRY.
+            lo_type ?= lo_struc->get_component_type( CONV abap_compname( to_upper( lv_name ) ) ).
+          CATCH cx_root.
+            CONTINUE.
+        ENDTRY.
+        CHECK lo_type IS BOUND.
+        APPEND VALUE #( name = ls_field-comp type = lo_type ) TO lt_comp.
+        EXIT.
+      ENDLOOP.
+    ENDLOOP.
+
+    IF lines( lt_comp ) <> lines( cs_query-fields ).
+      CLEAR cs_query-ok.
+      cs_query-err = `the columns of the read could not be typed`.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        DATA(lo_row) = cl_abap_structdescr=>create( lt_comp ).
+        DATA(lo_tab) = cl_abap_tabledescr=>create( p_line_type  = lo_row
+                                                   p_table_kind = cl_abap_tabledescr=>tablekind_std
+                                                   p_unique     = abap_false ).
+        CREATE DATA rr_tab TYPE HANDLE lo_tab.
+      CATCH cx_root INTO DATA(lx_err).
+        CLEAR cs_query-ok.
+        cs_query-err = lx_err->get_text( ).
+    ENDTRY.
+
+  ENDMETHOD.
+  METHOD where_of.
+
+    "a select-option reads as the included ranges of one column against
+    "each other, and the excluded ones taken away from them - so the
+    "lines of one column go together, and the columns are ANDed
+    DATA lt_col TYPE string_table.
+    LOOP AT it_cond INTO DATA(ls_cond).
+      READ TABLE lt_col TRANSPORTING NO FIELDS WITH KEY table_line = ls_cond-sql.
+      IF sy-subrc <> 0.
+        APPEND ls_cond-sql TO lt_col.
+      ENDIF.
+    ENDLOOP.
+
+    LOOP AT lt_col INTO DATA(lv_col).
+      DATA(lv_in) = ``.
+      DATA(lv_ex) = ``.
+      LOOP AT it_cond INTO ls_cond WHERE sql = lv_col.
+        DATA(lv_part) = part_of( ls_cond ).
+        CHECK lv_part IS NOT INITIAL.
+        IF ls_cond-sign = 'E'.
+          lv_ex = COND string( WHEN lv_ex IS INITIAL THEN |NOT ( { lv_part } )|
+                               ELSE |{ lv_ex } AND NOT ( { lv_part } )| ).
+        ELSE.
+          lv_in = COND string( WHEN lv_in IS INITIAL THEN lv_part
+                               ELSE |{ lv_in } OR { lv_part }| ).
+        ENDIF.
+      ENDLOOP.
+      DATA(lv_this) = ``.
+      IF lv_in IS NOT INITIAL.
+        lv_this = |( { lv_in } )|.
+      ENDIF.
+      IF lv_ex IS NOT INITIAL.
+        lv_this = COND string( WHEN lv_this IS INITIAL THEN |( { lv_ex } )|
+                               ELSE |{ lv_this } AND ( { lv_ex } )| ).
+      ENDIF.
+      CHECK lv_this IS NOT INITIAL.
+      rv_where = COND string( WHEN rv_where IS INITIAL THEN lv_this
+                              ELSE |{ rv_where } AND { lv_this }| ).
+    ENDLOOP.
+
+    IF i_extra IS NOT INITIAL.
+      rv_where = COND string( WHEN rv_where IS INITIAL THEN i_extra
+                              ELSE |{ rv_where } AND ( { i_extra } )| ).
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD part_of.
+
+    CHECK is_cond-sql IS NOT INITIAL.
+    "a condition without a value is not a condition: a read whose host
+    "variable the recording never held is read without it, and the window
+    "says so - it is not read against an empty value
+    CHECK is_cond-low IS NOT INITIAL.
+
+    rv_part = SWITCH string( is_cond-opt
+      WHEN 'EQ' THEN |{ is_cond-sql } = { quoted( is_cond-low ) }|
+      WHEN 'NE' THEN |{ is_cond-sql } <> { quoted( is_cond-low ) }|
+      WHEN 'GT' THEN |{ is_cond-sql } > { quoted( is_cond-low ) }|
+      WHEN 'GE' THEN |{ is_cond-sql } >= { quoted( is_cond-low ) }|
+      WHEN 'LT' THEN |{ is_cond-sql } < { quoted( is_cond-low ) }|
+      WHEN 'LE' THEN |{ is_cond-sql } <= { quoted( is_cond-low ) }|
+      WHEN 'BT' THEN |{ is_cond-sql } BETWEEN { quoted( is_cond-low ) } |
+                   && |AND { quoted( is_cond-high ) }|
+      WHEN 'NB' THEN |NOT ( { is_cond-sql } BETWEEN { quoted( is_cond-low ) } |
+                   && |AND { quoted( is_cond-high ) } )|
+      WHEN 'LK' THEN |{ is_cond-sql } LIKE { quoted( is_cond-low ) }|
+      WHEN 'CP' THEN |{ is_cond-sql } LIKE { quoted( like_of( is_cond-low ) ) }|
+      WHEN 'NP' THEN |{ is_cond-sql } NOT LIKE { quoted( like_of( is_cond-low ) ) }| ).
+
+  ENDMETHOD.
+  METHOD like_of.
+
+    "the selector is written the way ABAP writes a pattern, the database
+    "reads the SQL one
+    rv_text = i_value.
+    REPLACE ALL OCCURRENCES OF '*' IN rv_text WITH '%'.
+    REPLACE ALL OCCURRENCES OF '+' IN rv_text WITH '_'.
+
+  ENDMETHOD.
+  METHOD read.
+
+    FIELD-SYMBOLS <lt_tab> TYPE STANDARD TABLE.
+
+    CLEAR: ev_count, ev_error.
+    IF cr_tab IS NOT BOUND.
+      ev_error = `no result table`.
+      RETURN.
+    ENDIF.
+    ASSIGN cr_tab->* TO <lt_tab>.
+    IF sy-subrc <> 0.
+      ev_error = `no result table`.
+      RETURN.
+    ENDIF.
+    CLEAR <lt_tab>.
+
+    DATA lt_sel TYPE string_table.
+    LOOP AT is_query-fields INTO DATA(ls_field).
+      APPEND ls_field-sql TO lt_sel.
+    ENDLOOP.
+    DATA(lv_from) = is_query-from.
+
+    TRY.
+        IF i_where IS INITIAL.
+          SELECT (lt_sel) FROM (lv_from) INTO TABLE <lt_tab>
+            UP TO i_rows ROWS.                        "#EC CI_NOWHERE
+        ELSE.
+          SELECT (lt_sel) FROM (lv_from) INTO TABLE <lt_tab>
+            UP TO i_rows ROWS WHERE (i_where).
+        ENDIF.
+        ev_count = lines( <lt_tab> ).
+      CATCH cx_sy_dynamic_osql_error INTO DATA(lx_sql).
+        ev_error = lx_sql->get_text( ).
+      CATCH cx_root INTO DATA(lx_err).
+        ev_error = lx_err->get_text( ).
+    ENDTRY.
+
+  ENDMETHOD.
+
+ENDCLASS.
+
 CLASS zcl_smd_source_parser IMPLEMENTATION.
 
   METHOD parse_tokens.
@@ -8094,6 +9686,30 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
 
             WHEN 'CLEAR' OR 'SORT'.
               change = temp.
+
+            "the statements that fill an internal table, a work area or a
+            "string: the target follows a keyword of its own. INSERT INTO
+            "TABLE names an internal table there as well, while the
+            "database forms - INSERT dbtab FROM - name no variable of the
+            "program at all, so nothing of them is taken for one
+            WHEN 'APPEND' OR 'INSERT' OR 'COLLECT' OR 'LOOP'
+              OR 'CONCATENATE' OR 'SPLIT' OR 'MOVE-CORRESPONDING'.
+              IF prev = 'TO' OR prev = 'INTO' OR prev = 'ASSIGNING'.
+                change = temp.
+              ENDIF.
+
+            "these change an internal table where it stands, so the table
+            "is named right after the keyword, or after TABLE. DELETE
+            "ADJACENT DUPLICATES puts it after FROM instead
+            WHEN 'DELETE' OR 'MODIFY'.
+              IF sy-index = 2 AND temp <> 'TABLE' AND temp <> 'FROM'
+                AND temp <> 'ADJACENT'.
+                change = temp.
+              ELSEIF sy-index = 3 AND o_procedure->get_token( offset = 2 ) = 'TABLE'.
+                change = temp.
+              ELSEIF prev = 'FROM' AND o_procedure->get_token( offset = 2 ) = 'ADJACENT'.
+                change = temp.
+              ENDIF.
             WHEN  'CONDENSE'.
 
               IF temp <> 'NO-GAPS'.
@@ -10668,6 +12284,43 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ls_int-node-var   = i_name.
     ls_int-node-value = value_at( i_name = i_name i_index = lv_upto ).
 
+    "The recording is fixed: which statement last wrote this name before this
+    "stop has one answer, and a value the caller forced is part of the
+    "question. Asked a second time, the walk does not go over the same
+    "ground - it takes the answer and says where it stands. Without this the
+    "same derivation came out once per reader, and whichever reader arrived
+    "after the node budget was spent was told the record never wrote the
+    "name at all.
+    DATA(lv_memo) = |{ to_upper( i_name ) }~@~{ lv_upto }|
+                 && |~@~{ i_forced_made }~@~{ i_forced_value }|.
+    READ TABLE mt_memo INTO DATA(ls_memo) WITH TABLE KEY key = lv_memo.
+    IF sy-subrc = 0.
+      DATA(ls_was) = int( ls_memo-id ).
+      ls_int-rhs                = ls_was-rhs.
+      ls_int-node-value         = ls_was-node-value.
+      ls_int-node-before        = ls_was-node-before.
+      ls_int-node-text          = ls_was-node-text.
+      ls_int-node-include       = ls_was-node-include.
+      ls_int-node-line          = ls_was-node-line.
+      ls_int-node-location      = ls_was-node-location.
+      ls_int-node-stop          = ls_was-node-stop.
+      ls_int-node-seen          = ls_was-node-seen.
+      ls_int-node-subrc         = ls_was-node-subrc.
+      ls_int-node-has_rhs       = ls_was-node-has_rhs.
+      ls_int-node-parameter     = ls_was-node-parameter.
+      ls_int-node-sql_read      = ls_was-node-sql_read.
+      ls_int-node-outside       = ls_was-node-outside.
+      ls_int-node-same_as       = ls_memo-id.
+      "a name the record never wrote has nothing written out under it
+      "anywhere, so there is nothing to point the reader at
+      ls_int-node-repeat        = xsdbool( ls_was-node-outside = abap_false ).
+      APPEND ls_int TO mt_int.
+      note( i_why = |asked before: the answer is node { ls_memo-id }| ).
+      mv_logvar = lv_caller.
+      mv_loglev = lv_calllev.
+      RETURN.
+    ENDIF.
+
     DATA(lv_made) = 0.
     DATA(lv_seen) = 0.
     DATA(lv_after) = 0.
@@ -10690,20 +12343,42 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "the guard is the name at a stop, not the name: X = X + Y reads the X of
     "an earlier stop, which is derived too
     DATA(lv_guard) = |{ to_upper( i_name ) }@{ lv_made }|.
+    DATA(lv_halt) = ``.
     IF lv_found = abap_true.
       READ TABLE it_walked TRANSPORTING NO FIELDS WITH KEY table_line = lv_guard.
       IF sy-subrc = 0.
-        lv_found = abap_false.
+        lv_halt = `above`.
       ENDIF.
     ENDIF.
+    IF mv_count > c_max_node.
+      lv_halt = `budget`.
+    ENDIF.
 
-    IF lv_found = abap_false OR mv_count > c_max_node.
-      ls_int-node-outside = abap_true.
-      ls_int-node-text    = i_name.
+    "Three different things, and only the first is the recording speaking:
+    "the name was never written up to this stop; the same question is being
+    "answered higher up this very path; the walk has spent its budget. They
+    "were one flag, and the pane called all three "not changed in the
+    "record" - true of the first alone.
+    IF lv_found = abap_false OR lv_halt IS NOT INITIAL.
+      ls_int-node-text = i_name.
+      DATA(lv_why) = `not changed in the record`.
+      IF lv_halt = `budget`.
+        lv_why = |stopped: { c_max_node } nodes reached|.
+      ELSEIF lv_halt = `above`.
+        lv_why = `being derived above on this path`.
+      ENDIF.
+      IF lv_halt IS INITIAL.
+        ls_int-node-outside = abap_true.
+      ELSE.
+        ls_int-node-halt = lv_halt.
+      ENDIF.
       APPEND ls_int TO mt_int.
-      note( i_why = COND string( WHEN mv_count > c_max_node
-                                 THEN |stopped: { c_max_node } nodes reached|
-                                 ELSE |not changed in the record| ) ).
+      note( i_why = lv_why ).
+      "a budget stop and a path stop are where the walk stood at the time,
+      "not what the recording says: they are nobody else's answer
+      IF lv_halt IS INITIAL.
+        memo( i_key = lv_memo i_id = rv_id ).
+      ENDIF.
       mv_logvar = lv_caller.
       mv_loglev = lv_calllev.
       RETURN.
@@ -10746,6 +12421,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_int-node-text      = |parameter of { ls_int-node-text }|.
       note( i_why = |set on entering the routine: a parameter| ).
     ENDIF.
+    ls_int-node-sql_read = xsdbool( ls_stmt-kw = 'SELECT'
+                                   AND ls_int-node-parameter = abap_false ).
 
     APPEND ls_int TO mt_int.
 
@@ -10795,13 +12472,73 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_head) = mo_stmt->head( i_name ).
 
     IF ls_int-node-parameter = abap_true AND ls_stmt IS NOT INITIAL.
+      DATA(lv_carry) = ``.
+      DATA(lv_pmode) = ``.
+      DATA(lv_guess) = abap_false.
       READ TABLE ls_stmt-binds INTO DATA(ls_bind) WITH KEY formal = lv_head.
       IF sy-subrc = 0.
-        DATA(lv_carry) = ls_bind-actual.
-        IF lv_part IS NOT INITIAL AND lv_carry NS '-'.
-          lv_carry = |{ lv_carry }-{ lv_part }|.
-        ENDIF.
+        lv_carry = ls_bind-actual.
+        lv_pmode = ls_bind-mode.
+      ELSEIF ls_stmt-call = abap_true AND lines( ls_stmt-reads ) = 1.
+        "A positional argument binds no name to read: the statement text
+        "does not carry the routine's own parameter name, so BINDS holds
+        "nothing for it - GET_SHIPMENT( IV_SCENARIO ) says what is handed
+        "over, not what it is called inside. The single operand is the only
+        "thing the statement hands over, but the text does not say which
+        "formal takes it, so the name is a guess until the record bears it
+        "out below. With two or more operands the statement cannot say even
+        "that much, and the walk leaves the step as it stands.
+        lv_carry = ls_stmt-reads[ 1 ].
+        lv_pmode = `EXPORTING`.
+        lv_guess = abap_true.
+      ENDIF.
 
+      IF lv_carry IS NOT INITIAL AND lv_part IS NOT INITIAL AND lv_carry NS '-'.
+        lv_carry = |{ lv_carry }-{ lv_part }|.
+      ENDIF.
+
+      "A guessed name has to be borne out by the record. A parameter brought
+      "in by a positional argument holds what the argument held, so a value
+      "that differs says the guess is wrong: the one operand of the call is
+      "not this name. A name the record does not carry at all -
+      "LV_SCENARIO-TAX_AMOUNT, a component of a field that has none - says
+      "the same thing.
+      IF lv_guess = abap_true
+        AND ( mv_values = abap_false
+           OR value_known( i_name = lv_carry i_index = lv_made ) = abap_false
+           OR value_at( i_name = lv_carry i_index = lv_made ) <> ls_int-node-value ).
+        note( i_why = |the only operand is { to_lower( lv_carry ) }, but that |
+                   && |is not what came in here| ).
+        CLEAR lv_carry.
+      ENDIF.
+
+      "Nothing the call passes can be put against this name: either the
+      "arguments are named and this one is not among them, or the only
+      "operand there is holds something else. So the call brought no value
+      "in for it - the name came into scope inside the routine, and the row
+      "the record holds for it is that, not a write. What the call reads
+      "besides is no source for it either: following those derives the
+      "value from a statement that never touched the name, and a tax read
+      "before the tax step had run came out of the scenario that way.
+      "Where a statement can pass several operands with no name on them -
+      "PERFORM USING - which of them is this name cannot be told from the
+      "text, and the walk goes on as it did.
+      IF lv_carry IS INITIAL
+        AND ( ls_stmt-binds IS NOT INITIAL OR lv_guess = abap_true ).
+        READ TABLE mt_int ASSIGNING FIELD-SYMBOL(<ls_came>)
+             WITH KEY node-id = rv_id.
+        IF sy-subrc = 0.
+          <ls_came>-node-outside = abap_true.
+        ENDIF.
+        note( i_why = |the call brings nothing in for { to_lower( i_name ) }: |
+                   && |it came into scope here and the record holds no write| ).
+        memo( i_key = lv_memo i_id = rv_id ).
+        mv_logvar = lv_caller.
+        mv_loglev = lv_calllev.
+        RETURN.
+      ENDIF.
+
+      IF lv_carry IS NOT INITIAL.
         "The node showed the value the parameter came in with - 0 for a tax
         "the routine had worked out before the statement that reads it. The
         "written value is recorded under the parameter's own name, but the
@@ -10818,7 +12555,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         "MODE is the caller's side of the call, so the routine writes the
         "parameter for all of them but EXPORTING.
         DATA(lv_bound) = lv_upto + 1.
-        IF mv_values = abap_true AND ls_bind-mode <> 'EXPORTING'
+        IF mv_values = abap_true AND lv_pmode <> 'EXPORTING'
           AND known_in_act( i_name   = i_name
                             i_index  = lv_seen
                             i_before = lv_bound ) = abap_true.
@@ -10837,11 +12574,37 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
+        "A value handed on and not touched is one step, not two: the name
+        "inside the routine and the argument stand for the same value, made
+        "by the same statement. So the walk answers with the argument's
+        "derivation and leaves no node of its own for the formal name.
+        "KEPT did this before, but only for the first reader and only when
+        "some line above happened to carry the same statement; a reader
+        "whose answer came from the memo was never collapsed at all,
+        "because a line that points at an answer has no child to give way
+        "to. One name per value here, and every reader gets the same shape.
+        IF mv_values = abap_true
+          AND value_known( i_name = lv_carry i_index = lv_made ) = abap_true
+          AND value_at( i_name = lv_carry i_index = lv_made ) = ls_int-node-value.
+          note( i_why = |handed on as { to_lower( lv_carry ) }, not touched: |
+                     && |one step| ).
+          DELETE mt_int WHERE node-id = rv_id.
+          rv_id = derive( i_name    = lv_carry
+                          i_upto    = lv_made
+                          i_level   = i_level
+                          it_walked = lt_path ).
+          memo( i_key = lv_memo i_id = rv_id ).
+          mv_logvar = lv_caller.
+          mv_loglev = lv_calllev.
+          RETURN.
+        ENDIF.
+
         lv_child = derive( i_name    = lv_carry
                            i_upto    = lv_made
                            i_level   = i_level + 1
                            it_walked = lt_path ).
         mark_child( i_parent = rv_id i_child = lv_child i_passed = abap_true ).
+        memo( i_key = lv_memo i_id = rv_id ).
         mv_logvar = lv_caller.
         mv_loglev = lv_calllev.
         RETURN.
@@ -10851,6 +12614,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "--- what the statement read. A whole structure copied carries the
     "--- component the value is: LS_CONTEXT-AMOUNT is read.
     IF ls_stmt IS INITIAL.
+      memo( i_key = lv_memo i_id = rv_id ).
       mv_logvar = lv_caller.
       mv_loglev = lv_calllev.
       RETURN.
@@ -10872,6 +12636,29 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           lv_name = lv_part_of.
         ENDIF.
       ENDIF.
+      "The value came back from the call on this line and the walk went in
+      "after it: an argument of that call is an input through the call, and
+      "the step inside that used it is the one that says which step that
+      "was. Read here as well, it draws a second and coarser line to the
+      "same place - the scenario named under every call that carried it,
+      "beside the SELECT whose WHERE read it. Where the walk could not
+      "follow the value inside, the arguments are all there is: they stay.
+      DATA(lv_passed) = abap_false.
+      IF lv_bok = abap_true AND ls_stmt-call = abap_true.
+        READ TABLE ls_stmt-binds TRANSPORTING NO FIELDS WITH KEY actual = lv_read.
+        IF sy-subrc = 0.
+          lv_passed = abap_true.
+        ELSEIF ls_stmt-binds IS INITIAL AND lines( ls_stmt-reads ) = 1.
+          "nothing is named, so the one operand is the one argument
+          lv_passed = abap_true.
+        ENDIF.
+      ENDIF.
+      IF lv_passed = abap_true.
+        note( i_why = |{ to_lower( lv_read ) } goes into the call: the step |
+                   && |inside that used it carries it| ).
+        CONTINUE.
+      ENDIF.
+
       IF known( i_name = lv_name i_index = lv_made ) = abap_false.
         note( i_why = |reads { to_lower( lv_name ) }, which the record |
                    && |says nothing about| ).
@@ -10886,8 +12673,14 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       mv_loglev = i_level.
     ENDLOOP.
 
+    memo( i_key = lv_memo i_id = rv_id ).
     mv_logvar = lv_caller.
     mv_loglev = lv_calllev.
+
+  ENDMETHOD.
+  METHOD memo.
+
+    INSERT VALUE ts_memo( key = i_key id = i_id ) INTO TABLE mt_memo.
 
   ENDMETHOD.
   METHOD mark_child.
@@ -10914,13 +12707,148 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                       AND ls_a-node-line = ls_b-node-line ).
 
   ENDMETHOD.
+  METHOD signs.
+
+    DATA(lv_i) = lines( mt_shown ).
+    WHILE lv_i >= 1.
+      READ TABLE mt_shown INTO DATA(ls_node) INDEX lv_i.
+
+      "what the line says of itself - the statement it is drawn from, and
+      "the name it carries beside that statement's own
+      DATA(ls_draw) = drawn( ls_node-id ).
+      DATA(lv_own) =
+             |{ ls_node-var }~@~{ ls_draw-var }~@~{ ls_draw-value }|
+          && |~@~{ ls_draw-text }~@~{ ls_draw-before }~@~{ ls_draw-include }|
+          && |~@~{ ls_draw-line }~@~{ ls_draw-stop }~@~{ ls_draw-outside }|
+          && |~@~{ ls_draw-pending }~@~{ ls_node-same_as }~@~{ ls_node-halt }|.
+
+      "and what stands written out under it, and what it rests on named by
+      "the node that holds the answer
+      DATA(lv_kids) = ``.
+      DATA(lv_akids) = ``.
+      DATA(lt_kid) = kids( ls_node-id ).
+      LOOP AT lt_kid INTO DATA(lv_kid).
+        READ TABLE rt_sign INTO DATA(ls_kid) WITH TABLE KEY id = lv_kid.
+        IF sy-subrc = 0.
+          lv_kids = |{ lv_kids }~#~{ ls_kid-sign }|.
+        ENDIF.
+        READ TABLE mt_shown INTO DATA(ls_under) WITH KEY id = lv_kid.
+        IF sy-subrc = 0.
+          lv_akids = |{ lv_akids }~#~|
+            && |{ COND i( WHEN ls_under-same_as > 0
+                          THEN ls_under-same_as ELSE ls_under-id ) }|.
+        ENDIF.
+      ENDLOOP.
+
+      INSERT VALUE ts_sign( id    = ls_node-id
+                            sign  = |{ lv_own }{ lv_kids }|
+                            akids = lv_akids ) INTO TABLE rt_sign.
+      SUBTRACT 1 FROM lv_i.
+    ENDWHILE.
+
+  ENDMETHOD.
+  METHOD kids.
+
+    READ TABLE mt_shown INTO DATA(ls_node) WITH KEY id = i_id.
+
+    "the partner's children made the value; they come first
+    IF sy-subrc = 0 AND ls_node-fold_id > 0.
+      LOOP AT mt_shown INTO DATA(ls_kid) WHERE parent = ls_node-fold_id.
+        APPEND ls_kid-id TO rt_id.
+      ENDLOOP.
+    ENDIF.
+
+    "then what this line's own statement read beside the value itself
+    LOOP AT mt_shown INTO ls_kid WHERE parent = i_id.
+      IF ls_kid-id <> ls_node-fold_id.
+        APPEND ls_kid-id TO rt_id.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD drawn.
+
+    READ TABLE mt_shown INTO rs_node WITH KEY id = i_id.
+    IF sy-subrc <> 0.
+      "not in the shown tree: its statement still stands in MT_INT
+      rs_node = int( i_id )-node.
+      RETURN.
+    ENDIF.
+    CHECK rs_node-fold_id > 0.
+    READ TABLE mt_shown INTO DATA(ls_partner) WITH KEY id = rs_node-fold_id.
+    CHECK sy-subrc = 0.
+    rs_node = ls_partner.
+
+  ENDMETHOD.
+  METHOD hide.
+
+    READ TABLE mt_shown ASSIGNING FIELD-SYMBOL(<ls_node>) WITH KEY id = i_id.
+    CHECK sy-subrc = 0.
+    <ls_node>-hidden = abap_true.
+
+  ENDMETHOD.
+  METHOD mark_twins.
+
+    DATA(lt_kid) = kids( i_id ).
+
+    "A line used to be called a repeat when what it rested on had been
+    "written out above, whatever its own statement was. That reads two
+    "lines standing on one unchanged input as the same step, and it marked
+    "every one of them, the first included, so the note pointed at nothing.
+    "DERIVE now answers each question once and says which node holds the
+    "answer, so there is nothing left to guess here.
+    DATA lt_here TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
+    DATA lt_stmt TYPE HASHED TABLE OF ts_twin WITH UNIQUE KEY key.
+
+    LOOP AT lt_kid INTO DATA(lv_kid).
+
+      READ TABLE it_sign INTO DATA(ls_kid) WITH TABLE KEY id = lv_kid.
+
+      "the very same line stands under this one already
+      INSERT ls_kid-sign INTO TABLE lt_here.
+      IF sy-subrc <> 0.
+        hide( lv_kid ).
+        CONTINUE.
+      ENDIF.
+
+      "an input the record never changed carries no derivation at all:
+      "every statement that reads it would get a line of its own saying
+      "the same thing. It is named on the line of the statement instead.
+      DATA(ls_draw) = drawn( lv_kid ).
+      IF ls_draw-outside = abap_true.
+        hide( lv_kid ).
+        INSERT VALUE ts_also( id = i_id also = lv_kid ) INTO TABLE mt_input.
+        CONTINUE.
+      ENDIF.
+
+      "One statement, one line. A read fills several names at one stop,
+      "and so does a structure moved whole: that is one step of the
+      "derivation, reached once per name. The names stand side by side on
+      "the first of them - and only where they rest on the same thing, so
+      "that nothing is lost with the lines that give way.
+      IF ls_draw-stop > 0.
+        DATA(lv_key) = |{ ls_draw-include }~@~{ ls_draw-line }|
+                    && |~@~{ ls_draw-stop }~@~{ ls_draw-text }~@~{ ls_kid-akids }|.
+        READ TABLE lt_stmt INTO DATA(ls_stmt) WITH TABLE KEY key = lv_key.
+        IF sy-subrc = 0.
+          hide( lv_kid ).
+          INSERT VALUE ts_also( id = ls_stmt-id also = lv_kid ) INTO TABLE mt_also.
+          CONTINUE.
+        ENDIF.
+        INSERT VALUE ts_twin( key = lv_key id = lv_kid ) INTO TABLE lt_stmt.
+      ENDIF.
+
+      mark_twins( i_id = lv_kid it_sign = it_sign ).
+    ENDLOOP.
+
+  ENDMETHOD.
   METHOD kept.
 
     rv_id = i_id.
 
     DO 20 TIMES.
       DATA(ls_int) = int( rv_id ).
-      IF lines( ls_int-children ) <> 1.
+      IF ls_int-node-sql_read = abap_true OR lines( ls_int-children ) <> 1.
         EXIT.
       ENDIF.
       DATA(lv_only) = ls_int-children[ 1 ].
@@ -10956,6 +12884,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_node-pending = abap_true.
     ENDIF.
     APPEND ls_node TO mt_shown.
+    DATA(lv_me) = lines( mt_shown ).
 
     DATA(lt_above) = it_above.
     APPEND lv_id TO lt_above.
@@ -10967,11 +12896,48 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
               it_above = lt_above ).
     ENDLOOP.
 
+    "--- the value travelled through a call: the caller's name, the name
+    "--- the routine made it under, and one statement between them. Both
+    "--- lines carry the one value, so they are drawn as one. The call
+    "--- statement reads more than the value alone - its other arguments
+    "--- keep their place under the line.
+    CHECK ls_node-outside = abap_false.
+    DATA(lv_nth) = 0.
+    DATA(lv_pos) = 0.
+    LOOP AT ls_int-children INTO DATA(lv_kid).
+      ADD 1 TO lv_pos.
+      DATA(ls_edge) = int( lv_kid )-node.
+      IF ls_edge-returned = abap_true OR ls_edge-passed = abap_true.
+        IF lv_nth > 0.
+          RETURN.      "two of them: no single step to draw
+        ENDIF.
+        lv_nth = lv_pos.
+      ENDIF.
+    ENDLOOP.
+    CHECK lv_nth > 0.
+
+    "the shown child of that one - KEPT may have given way further down
+    DATA(lv_at) = 0.
+    LOOP AT mt_shown INTO DATA(ls_only) WHERE parent = ls_node-id.
+      ADD 1 TO lv_at.
+      IF lv_at = lv_nth.
+        EXIT.
+      ENDIF.
+    ENDLOOP.
+    CHECK lv_at = lv_nth
+      AND ls_only-fold_id = 0
+      AND ls_only-outside = abap_false
+      AND ls_only-value   = ls_node-value
+      AND ls_only-pending = ls_node-pending.
+    READ TABLE mt_shown ASSIGNING FIELD-SYMBOL(<ls_me>) INDEX lv_me.
+    CHECK sy-subrc = 0.
+    <ls_me>-fold_id = ls_only-id.
+
   ENDMETHOD.
   METHOD build.
 
     CLEAR: ev_error, mt_int, mt_shown, mt_said, mv_root, mv_count,
-           mt_log, mv_logvar, mv_loglev.
+           mt_log, mv_logvar, mv_loglev, mt_also, mt_input, mt_memo.
 
     DATA(lv_var) = to_upper( condense( i_var ) ).
     IF lv_var IS INITIAL.
@@ -11007,6 +12973,13 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
             i_parent = 0
             it_above = lt_above ).
 
+    "An identical line under one parent, and the further names of a single
+    "statement, are still only visible once the tree is shrunk.
+    READ TABLE mt_shown INTO DATA(ls_top) INDEX 1.
+    IF sy-subrc = 0.
+      mark_twins( i_id = ls_top-id it_sign = signs( ) ).
+    ENDIF.
+
   ENDMETHOD.
   METHOD esc.
     rv_text = escape( val = i_text format = cl_abap_format=>e_html_text ).
@@ -11037,7 +13010,9 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ENDIF.
 
     READ TABLE steps( ) INTO DATA(ls_step) WITH KEY index = ls_int-node-stop.
-    rv_text = |{ lv_at }:{ ls_int-node-line } &#183; stop { ls_step-step }|.
+    "the name is escaped here: the whole is HTML, so no caller escapes it
+    "again - that turned the separator into a literal &#183;
+    rv_text = |{ esc( lv_at ) }:{ ls_int-node-line } &#183; stop { ls_step-step }|.
 
   ENDMETHOD.
   METHOD rounded.
@@ -11175,7 +13150,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     rv_html = |<a class="pt" href="sapevent:SMDFGO_{ ls_int-node-include }_|
            && |{ ls_int-node-line }_{ ls_int-node-stop }" title="|
-           && |{ esc( |Open the statement that set it: { where( i_id ) }| ) }">|
+           && |Open the statement that set it: { where( i_id ) }">|
            && |{ i_label }</a>|.
 
   ENDMETHOD.
@@ -11199,8 +13174,10 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     CLEAR mt_later.
 
     "only a write of a value counts: a structure filled with the field empty
-    "does not set it
-    LOOP AT mt_shown INTO DATA(ls_node) WHERE outside = abap_false.
+    "does not set it. A line the walk halted at names no statement of its
+    "own, so it writes nothing.
+    LOOP AT mt_shown INTO DATA(ls_node)
+      WHERE outside = abap_false AND halt IS INITIAL.
       CHECK is_empty( ls_node-value ) = abap_false.
 
       DATA(lt_key) = VALUE string_table( ( to_upper( ls_node-var ) ) ).
@@ -11621,6 +13598,31 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     rv_html = |<ul class="expression-decode">{ lv_items }</ul>|.
 
   ENDMETHOD.
+  METHOD select_query.
+
+    DATA(ls_stmt) = stmt_at( i_stop ).
+    IF ls_stmt-kw <> 'SELECT'.
+      rs_query-err = `no SELECT at this recorded stop`.
+      RETURN.
+    ENDIF.
+
+    DATA lt_tokens TYPE string_table.
+    LOOP AT ls_stmt-toks INTO DATA(ls_token).
+      APPEND ls_token-str TO lt_tokens.
+    ENDLOOP.
+
+    DATA lt_values TYPE zcl_smd_sql=>tt_val.
+    LOOP AT zcl_smd_sql=>where_hosts( lt_tokens ) INTO DATA(lv_host).
+      hist_row( EXPORTING i_name = lv_host i_index = i_stop
+                IMPORTING er_ref = DATA(lr_value) ).
+      APPEND VALUE #( name  = lv_host
+                      value = shown( lr_value )
+                      known = xsdbool( lr_value IS BOUND )
+                      chain = |{ lv_host } @stop { i_stop }| ) TO lt_values.
+    ENDLOOP.
+    rs_query = zcl_smd_sql=>parse( it_tok = lt_tokens it_val = lt_values ).
+
+  ENDMETHOD.
   METHOD pane_node.
 
     DATA(ls_int) = int( i_id ).
@@ -11633,45 +13635,171 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_node = ls_shown.
     ENDIF.
 
-    DATA(lv_value) = COND string( WHEN ls_node-pending = abap_true
-                                  THEN `not computed yet`
-                                  ELSE esc( ls_node-value ) ).
-
-    DATA(lv_caption) = |<span class="formula-expression">|
-      && |{ link( i_id = i_id i_label = |<b>{ esc( ls_node-var ) }</b>| ) }|.
-    IF mv_show = abap_true.
-      lv_caption = |{ lv_caption } { equals( i_id ) } { lv_value }|.
+    "a value a call carried has two names for the one value: the caller's,
+    "and the one the routine made it under. The statement that made it is
+    "the one worth reading, and it is drawn once, with both names on it.
+    DATA(ls_draw) = drawn( i_id ).
+    DATA(lv_alias) = ``.
+    IF ls_draw-id <> i_id.
+      lv_alias = |{ link( i_id    = i_id
+                          i_label = |<b>{ esc( ls_node-var ) }</b>| ) }|
+              && | <span class="edge">({ where( i_id ) })</span>|
+              && | <span class="edge">&#8801;</span> |.
     ENDIF.
+
+    DATA(lv_value) = COND string( WHEN ls_draw-pending = abap_true
+                                  THEN `not computed yet`
+                                  ELSE esc( ls_draw-value ) ).
+
+    DATA(lv_caption) = |<span class="formula-expression">{ lv_alias }|
+      && |{ link( i_id = ls_draw-id i_label = |<b>{ esc( ls_draw-var ) }</b>| ) }|.
+    IF mv_show = abap_true.
+      lv_caption = |{ lv_caption } { equals( ls_draw-id ) } { lv_value }|.
+    ENDIF.
+
+    "the other names this one statement set, on the line with it
+    DATA(lv_one_before) = abap_true.
+    LOOP AT mt_also INTO DATA(ls_also) WHERE id = i_id.
+      DATA(ls_more) = drawn( ls_also-also ).
+      lv_caption = |{ lv_caption }, |
+        && |{ link( i_id = ls_more-id i_label = |<b>{ esc( ls_more-var ) }</b>| ) }|.
+      IF mv_show = abap_true.
+        lv_caption = |{ lv_caption } { equals( ls_more-id ) } |
+          && |{ COND string( WHEN ls_more-pending = abap_true
+                             THEN `not computed yet`
+                             ELSE esc( ls_more-value ) ) }|.
+      ENDIF.
+      "one value before the statement ran cannot stand for several names
+      IF ls_more-before <> ls_draw-before.
+        lv_one_before = abap_false.
+      ENDIF.
+    ENDLOOP.
+
     lv_caption = |{ lv_caption }</span>|.
 
-    IF ls_node-outside = abap_true.
-      lv_caption = |{ lv_caption } <span class="edge">|
-        && |{ esc( COND string( WHEN mv_show = abap_true
-                                THEN where( i_id )
-                                ELSE `not written in the record` ) ) }</span>|.
-    ELSE.
-      lv_caption = |{ lv_caption } <code>{ esc( ls_node-text ) }</code>|
-        && | <span class="edge">{ esc( where( i_id ) ) }|.
-      IF mv_show = abap_true AND ls_node-before IS NOT INITIAL.
-        lv_caption = |{ lv_caption } &#183; before this assignment: |
-          && |{ esc( ls_node-before ) }|.
+    DATA(lv_rows) = ``.
+
+    "this line points at the node that holds its answer: the derivation
+    "stands there, and so do the rows of a read it rests on
+    DATA(lv_point) = xsdbool( ls_node-repeat = abap_true
+                           OR ls_draw-repeat = abap_true ).
+
+    "The rows of one read are drawn once, under the line it first appears
+    "on. This line reaches the same read at the same stop, for another of
+    "the columns it filled: one stop is one execution of one statement, so
+    "the statement and the place it stands at are character for character
+    "the line above's, and the only thing this line has of its own is the
+    "name and what it holds. The card is claimed by the first line drawn,
+    "so a claim already made is what says the rows are above.
+    DATA(lv_above) = abap_false.
+    IF ls_draw-sql_read = abap_true.
+      READ TABLE it_reads TRANSPORTING NO FIELDS WITH TABLE KEY stop = ls_draw-stop.
+      IF sy-subrc = 0 AND line_exists( mt_card[ table_line = ls_draw-stop ] ).
+        lv_above = abap_true.
       ENDIF.
+    ENDIF.
+
+    "The derivation stands written out above, under the statement that
+    "read the value first: once is enough. The line says the name, what it
+    "holds and that the working is above - the statement belongs to the
+    "line that carries the working, and printing it again is the longest
+    "part of a line whose whole content is "not here". The note goes by the
+    "line as drawn, so a folded pair carries it when its partner is the one
+    "whose answer was settled earlier.
+    IF lv_point = abap_true.
+      rv_html = |<div class="formula-leaf" data-level="{ ls_node-level }">|
+        && |{ lv_caption } <span class="ext">derived above, not written |
+        && |out again</span></div>|.
+      RETURN.
+    ENDIF.
+
+    IF ls_draw-outside = abap_true OR ls_node-halt IS NOT INITIAL.
+      DATA(lv_why) = ``.
+      IF ls_node-halt = `above`.
+        lv_why = `being derived above this line`.
+      ELSEIF ls_node-halt IS NOT INITIAL.
+        lv_why = |walk stopped here: { c_max_node } nodes|.
+      ELSEIF mv_show = abap_true.
+        lv_why = where( ls_draw-id ).
+      ELSE.
+        lv_why = `not written in the record`.
+      ENDIF.
+      lv_caption = |{ lv_caption } <span class="edge">{ lv_why }</span>|.
+    ELSEIF lv_above = abap_true.
+      lv_caption = |{ lv_caption } <span class="ext">rows above</span>|.
+    ELSE.
+      IF ls_draw-sql_read = abap_true.
+        DATA(lv_sql_title) = esc( ls_draw-text ).
+        REPLACE ALL OCCURRENCES OF '"' IN lv_sql_title WITH '&quot;'.
+        lv_caption = |{ lv_caption } <span class="k-sql" title="{ lv_sql_title }">SELECT</span> |
+          && |<a class="k-db" href="sapevent:SMDFSQL_{ ls_draw-stop }">[rows]</a>|.
+      ELSE.
+        lv_caption = |{ lv_caption } <code>{ esc( ls_draw-text ) }</code>|.
+      ENDIF.
+      lv_caption = |{ lv_caption } <span class="edge">{ where( ls_draw-id ) }|.
+      IF mv_show = abap_true AND ls_draw-before IS NOT INITIAL
+        AND lv_one_before = abap_true.
+        lv_caption = |{ lv_caption } &#183; before this assignment: |
+          && |{ esc( ls_draw-before ) }|.
+      ENDIF.
+
+      "the inputs it read: no derivation under them, so they are named
+      "here and not drawn as lines of their own
+      DATA(lv_inputs) = ``.
+      LOOP AT mt_input INTO DATA(ls_input) WHERE id = i_id.
+        DATA(ls_in) = drawn( ls_input-also ).
+        DATA(lv_named) = esc( ls_in-var ).
+        IF mv_show = abap_true AND ls_in-value IS NOT INITIAL.
+          lv_named = |{ lv_named } = { esc( ls_in-value ) }|.
+        ENDIF.
+        lv_inputs = COND string( WHEN lv_inputs IS INITIAL THEN lv_named
+                                 ELSE |{ lv_inputs }, { lv_named }| ).
+      ENDLOOP.
+      IF lv_inputs IS NOT INITIAL.
+        lv_caption = |{ lv_caption } &#183; |
+          && |{ COND string( WHEN mv_show = abap_true
+                             THEN `unchanged in the record: `
+                             ELSE `not written in the record: ` ) }|
+          && |{ lv_inputs }|.
+      ENDIF.
+
+      "one read, one table: the rows stand under the line the read first
+      "appears on, and this is that line - a line reaching a read already
+      "drawn took the branch above and never gets here.
+      IF ls_draw-sql_read = abap_true.
+        READ TABLE it_reads INTO DATA(ls_read) WITH TABLE KEY stop = ls_draw-stop.
+        IF sy-subrc = 0.
+          INSERT ls_draw-stop INTO TABLE mt_card.
+          lv_rows = ls_read-html.
+        ENDIF.
+      ENDIF.
+
       lv_caption = |{ lv_caption }</span>|.
     ENDIF.
 
     DATA(lv_children) = ``.
-    LOOP AT mt_shown INTO DATA(ls_child) WHERE parent = i_id.
-      lv_children = |{ lv_children }{ pane_node( ls_child-id ) }|.
+    DATA(lt_kid) = kids( i_id ).
+    LOOP AT lt_kid INTO DATA(lv_kid).
+      READ TABLE mt_shown INTO DATA(ls_child) WITH KEY id = lv_kid.
+      IF sy-subrc <> 0 OR ls_child-hidden = abap_true.
+        CONTINUE.
+      ENDIF.
+      lv_children = |{ lv_children }{ pane_node( i_id = lv_kid
+                                               it_reads = it_reads
+                                               it_open = it_open ) }|.
     ENDLOOP.
 
     IF lv_children IS NOT INITIAL.
+      DATA(lv_open) = COND string( WHEN i_root = abap_true
+                                  OR line_exists( it_open[ table_line = i_id ] )
+                                  THEN ` open` ).
       rv_html = |<details class="formula-node" data-level="{ ls_node-level }"|
-        && |{ COND string( WHEN i_root = abap_true THEN ` open` ELSE `` ) }>|
+        && |{ lv_open }>|
         && |<summary>{ lv_caption }</summary>|
-        && |<div class="formula-children">{ lv_children }</div></details>|.
+        && |<div class="formula-children">{ lv_rows }{ lv_children }</div></details>|.
     ELSE.
       rv_html = |<div class="formula-leaf" data-level="{ ls_node-level }">|
-        && |{ lv_caption }</div>|.
+        && |{ lv_caption }{ lv_rows }</div>|.
     ENDIF.
 
   ENDMETHOD.
@@ -11680,7 +13808,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     CHECK mv_root > 0.
 
     mv_show = mv_values.
-    CLEAR mv_num.
+    CLEAR: mv_num, mt_card.
     written_later( ).
 
     DATA(lv_head) = `From the run - each value, the statement that set it, `
@@ -11705,8 +13833,34 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                 && |its statements are shown by line.</p>|.
     ENDIF.
 
+    DATA lt_open TYPE tt_open_nodes.
+    DATA lt_stops TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+    LOOP AT mt_shown INTO DATA(ls_sql) WHERE sql_read = abap_true.
+      INSERT ls_sql-stop INTO TABLE lt_stops.
+      DATA(lv_node) = ls_sql-id.
+      WHILE lv_node > 0.
+        INSERT lv_node INTO TABLE lt_open.
+        IF sy-subrc <> 0.
+          EXIT.
+        ENDIF.
+        READ TABLE mt_shown INTO DATA(ls_ancestor) WITH KEY id = lv_node.
+        IF sy-subrc <> 0.
+          EXIT.
+        ENDIF.
+        lv_node = ls_ancestor-parent.
+      ENDWHILE.
+    ENDLOOP.
+
+    "the rows under a read are read again now, with the values the
+    "recording holds for its WHERE - said here once, for all of them
+    DATA(lv_selects) = COND string(
+      WHEN lt_stops IS INITIAL THEN `No recorded SELECT in this derivation`
+      ELSE |Recorded SELECT statements: { lines( lt_stops ) }; the rows |
+        && |under them are a database replay using the recorded inputs| ).
     rv_html = |<p class="edge">{ esc( lv_head ) }</p>{ lv_missing }|
-           && |{ pane_node( i_id = mv_root i_root = abap_true ) }|.
+           && |<p class="edge">{ esc( lv_selects ) }</p>|
+           && |{ pane_node( i_id = mv_root i_root = abap_true
+                            it_reads = it_reads it_open = lt_open ) }|.
 
   ENDMETHOD.
   METHOD expression_pane.
@@ -11726,9 +13880,12 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    "--- every statement that contributed, in the order it ran
+    "--- every statement that contributed, in the order it ran. A line the
+    "--- walk halted at stands for a question answered elsewhere, and that
+    "--- answer is in this list already.
     DATA lt_change TYPE tt_node.
-    LOOP AT mt_shown INTO DATA(ls_node) WHERE outside = abap_false.
+    LOOP AT mt_shown INTO DATA(ls_node)
+      WHERE outside = abap_false AND halt IS INITIAL.
       READ TABLE lt_change TRANSPORTING NO FIELDS
         WITH KEY stop = ls_node-stop var = ls_node-var.
       IF sy-subrc <> 0.
@@ -11814,7 +13971,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         lv_given = |{ lv_given }<li><code>{ esc( to_lower( ls_node-var ) ) } = |
           && |{ esc( COND string( WHEN ls_node-value IS INITIAL
                                   THEN `(empty)` ELSE ls_node-value ) ) }</code> |
-          && |<span class="edge">{ esc( where( ls_node-id ) ) }</span></li>|.
+          && |<span class="edge">{ where( ls_node-id ) }</span></li>|.
       ELSE.
         lv_given = |{ lv_given }<li><code>{ esc( to_lower( ls_node-var ) ) }</code> |
           && |<span class="edge">not written in the record</span></li>|.
@@ -11867,7 +14024,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       lv_steps = |{ lv_steps }<li title="{ esc( condense( ls_node-text ) ) }">|
         && |<code>{ concat_lines_of( table = lt_fields sep = `, ` ) }|
         && |{ lv_what }</code> <span class="edge">|
-        && |{ esc( where( ls_node-id ) ) }</span></li>|.
+        && |{ where( ls_node-id ) }</span></li>|.
     ENDLOOP.
 
     rv_html = fill( lv_body ).
@@ -14209,10 +16366,41 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     REPLACE ALL OCCURRENCES OF '"' IN rv_text WITH '&quot;'.
 
   ENDMETHOD.
-  METHOD tab.
+  METHOD without_target.
 
-    DATA(lv_class) = COND string( WHEN i_active = abap_true THEN 'tab on' ELSE 'tab' ).
-    rv_html = |<a class="{ lv_class }" href="sapevent:{ i_action }">{ escape( i_text ) }</a>|.
+    rv_text = i_text.
+
+    DATA(lv_at) = find( val = rv_text sub = '=' ).
+    IF lv_at < 1 OR lv_at + 1 >= strlen( rv_text ).
+      RETURN.
+    ENDIF.
+
+    DATA(lv_lhs) = to_upper( condense( substring( val = rv_text len = lv_at ) ) ).
+    "an inline declaration names the same target: DATA(LV_X) is LV_X
+    IF lv_lhs CP 'DATA(*)' OR lv_lhs CP 'FINAL(*)' OR lv_lhs CP '@DATA(*)'.
+      lv_lhs = substring( val = lv_lhs
+                          off = find( val = lv_lhs sub = '(' ) + 1 ).
+      lv_lhs = substring( val = lv_lhs len = strlen( lv_lhs ) - 1 ).
+    ENDIF.
+    IF lv_lhs <> to_upper( condense( i_target ) ).
+      RETURN.
+    ENDIF.
+
+    rv_text = condense( substring( val = rv_text off = lv_at + 1 ) ).
+
+  ENDMETHOD.
+  METHOD choice.
+
+    rv_html = |<select onchange="location.href='sapevent:'+this.value">|.
+    LOOP AT it_option INTO DATA(ls_option).
+      rv_html = rv_html
+        && |<option value="{ ls_option-action }"|
+        && COND string( WHEN ls_option-active = abap_true THEN ' selected' )
+        && COND string( WHEN ls_option-hint IS NOT INITIAL
+                        THEN | title="{ escape( ls_option-hint ) }"| )
+        && |>{ escape( ls_option-text ) }</option>|.
+    ENDLOOP.
+    rv_html = rv_html && |</select>|.
 
   ENDMETHOD.
   METHOD refresh.
@@ -14228,6 +16416,14 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF mv_source = zcl_smd_flow_model=>c_src_history
       AND mo_model->has_history( ) = abap_false.
       mv_source = zcl_smd_flow_model=>c_src_static.
+    ENDIF.
+
+    "node ids are handed out by the build, so they only mean the same
+    "thing while the tree is built the same way
+    DATA(lv_shape) = |{ mv_mode }/{ mv_source }/{ mv_depth }|.
+    IF lv_shape <> mv_shape.
+      CLEAR mt_fold.
+      mv_shape = lv_shape.
     ENDIF.
 
     mt_nodes = mo_model->build( i_mode   = mv_mode
@@ -14257,6 +16453,14 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                             i_source = zcl_smd_value_origin=>c_src_static ).
       ENDIF.
       mark_bse( ).
+    ENDIF.
+
+    "the rows under a read were read with the values of one variable at
+    "one step - they say nothing about another
+    DATA(lv_key) = |{ lv_shape }/{ mv_var }/{ mo_debugger->m_hist_step }|.
+    IF lv_key <> mv_read_key.
+      CLEAR mt_rows.
+      mv_read_key = lv_key.
     ENDIF.
 
     render( ).
@@ -14346,40 +16550,57 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
   ENDMETHOD.
   METHOD controls_html.
 
-    DATA(lv_modes) =
-         tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_classes )
-              i_action = 'SMDFMODE_CLASSES'    i_text = 'Classes' )
-      && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods )
-              i_action = 'SMDFMODE_METHODS'    i_text = 'Methods' )
-      && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic )
-              i_action = 'SMDFMODE_LOGIC'      i_text = 'Logic' )
-      && tab( i_active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements )
-              i_action = 'SMDFMODE_STATEMENTS' i_text = 'Statements' ).
-
-    DATA(lv_views) =
-         tab( i_active = xsdbool( mv_view = c_view_flow )
-              i_action = 'SMDFVIEW_FLOW'    i_text = 'FLOW' )
-      && tab( i_active = xsdbool( mv_view = c_view_deriv )
-              i_action = 'SMDFVIEW_DERIV'   i_text = 'Derivation' )
-      && tab( i_active = xsdbool( mv_view = c_view_formula )
-              i_action = 'SMDFVIEW_FORMULA' i_text = 'Formula' )
-      && COND string( WHEN mv_source = zcl_smd_flow_model=>c_src_history
-                      THEN tab( i_active = xsdbool( mv_view = c_view_log )
-                                i_action = 'SMDFVIEW_LOG' i_text = 'Log' ) ).
-
-    DATA(lv_scope) =
-         tab( i_active = xsdbool( mv_bse = abap_false )
-              i_action = 'SMDFSCOPE_FULL' i_text = 'Full' )
-      && tab( i_active = xsdbool( mv_bse = abap_true )
-              i_action = 'SMDFSCOPE_BSE'  i_text = 'BSE' ).
-
-    DATA(lv_src) = tab( i_active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_static )
-                        i_action = 'SMDFSRC_STATIC' i_text = 'Static' ).
-    IF mo_model IS BOUND AND mo_model->has_history( ) = abap_true.
-      lv_src = lv_src
-        && tab( i_active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history )
-                i_action = 'SMDFSRC_HISTORY' i_text = 'History' ).
+    "how the tree is built is a question only the tree answers, so the
+    "choice stands beside FLOW and only while FLOW is what is shown
+    DATA(lv_modes) = ``.
+    IF mv_view = c_view_flow.
+      lv_modes = choice( VALUE #(
+        ( action = 'SMDFMODE_CLASSES'    text = 'Classes'
+          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_classes ) )
+        ( action = 'SMDFMODE_METHODS'    text = 'Methods'
+          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods ) )
+        ( action = 'SMDFMODE_LOGIC'      text = 'Logic'
+          hint   = 'Logic and calculations'
+          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic ) )
+        ( action = 'SMDFMODE_STATEMENTS' text = 'All'
+          hint   = 'All statements'
+          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements ) ) ) ).
     ENDIF.
+
+    DATA(lt_view) = VALUE tt_option(
+      ( action = 'SMDFVIEW_FLOW'    text = 'FLOW'
+        active = xsdbool( mv_view = c_view_flow ) )
+      ( action = 'SMDFVIEW_DERIV'   text = 'Derivation'
+        active = xsdbool( mv_view = c_view_deriv ) )
+      ( action = 'SMDFVIEW_FORMULA' text = 'Formula'
+        active = xsdbool( mv_view = c_view_formula ) ) ).
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      APPEND VALUE #( action = 'SMDFVIEW_LOG' text = 'Log'
+                      active = xsdbool( mv_view = c_view_log ) ) TO lt_view.
+    ENDIF.
+    DATA(lv_views) = choice( lt_view ).
+
+    "BSE narrows the tree to what the chosen variable rests on, so with
+    "no variable chosen there is nothing to narrow it to
+    DATA(lv_scope) = ``.
+    IF mv_var IS NOT INITIAL.
+      lv_scope = |<label><input type="checkbox"|
+              && COND string( WHEN mv_bse = abap_true THEN ' checked' )
+              && | onclick="location.href='sapevent:|
+              && COND string( WHEN mv_bse = abap_true
+                              THEN 'SMDFSCOPE_FULL' ELSE 'SMDFSCOPE_BSE' )
+              && |'"> BSE</label>|.
+    ENDIF.
+
+    DATA(lt_src) = VALUE tt_option(
+      ( action = 'SMDFSRC_STATIC' text = 'Static'
+        active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_static ) ) ).
+    IF mo_model IS BOUND AND mo_model->has_history( ) = abap_true.
+      APPEND VALUE #( action = 'SMDFSRC_HISTORY' text = 'History'
+                      active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history ) )
+        TO lt_src.
+    ENDIF.
+    DATA(lv_src) = choice( lt_src ).
 
     "a variable is picked by double-clicking it in the variables tree,
     "which already stands open with every field of a structure in it -
@@ -14402,16 +16623,21 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       lv_vars = lv_vars && |</select>|.
     ENDIF.
 
+    "as deep as this program goes, not a fixed nine. One more than the
+    "tree reaches is offered while a call is still left unopened
+    DATA(lv_max) = mo_model->max_depth( ).
+    IF lv_max < mv_depth.
+      lv_max = mv_depth.
+    ENDIF.
     DATA(lv_depth) = |<select onchange="location.href='sapevent:SMDFDEPTH_'+this.value">|.
-    DO 9 TIMES.
+    DO lv_max TIMES.
       DATA(lv_d) = sy-index.
       DATA(lv_dsel) = COND string( WHEN lv_d = mv_depth THEN ' selected' ELSE '' ).
       lv_depth = lv_depth && |<option value="{ lv_d }"{ lv_dsel }>{ lv_d }</option>|.
     ENDDO.
     lv_depth = lv_depth && |</select>|.
 
-    rv_html = |<div class="bar">{ lv_modes }<span class="sep"></span>{ lv_src }</div>|
-           && |<div class="bar">{ lv_views }<span class="sep"></span>{ lv_scope }</div>|
+    rv_html = |<div class="bar">{ lv_views } { lv_modes } { lv_src } { lv_scope }</div>|
            && |<div class="bar">{ lv_vars }<span class="sep"></span>|
            && |Depth: calls { lv_depth }</div>|.
 
@@ -14429,7 +16655,31 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    "a node somebody hangs under can be folded; everything under a folded
+    "node is left out. Parents come before their children, so one pass
+    "carries the hiding down the whole subtree
+    DATA lt_parent TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+    LOOP AT mt_nodes INTO DATA(ls_any).
+      IF ls_any-parent <> 0.
+        INSERT ls_any-parent INTO TABLE lt_parent.
+      ENDIF.
+    ENDLOOP.
+    DATA lt_hidden TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+
     LOOP AT mt_nodes INTO DATA(ls_node).
+
+      READ TABLE lt_hidden TRANSPORTING NO FIELDS
+        WITH KEY table_line = ls_node-parent.
+      DATA(lv_hide) = xsdbool( sy-subrc = 0 ).
+      IF lv_hide = abap_false.
+        READ TABLE mt_fold TRANSPORTING NO FIELDS
+          WITH KEY table_line = ls_node-parent.
+        lv_hide = xsdbool( sy-subrc = 0 ).
+      ENDIF.
+      IF lv_hide = abap_true.
+        INSERT ls_node-id INTO TABLE lt_hidden.
+        CONTINUE.
+      ENDIF.
 
       IF mv_bse = abap_true AND ls_node-bse = abap_false.
         CONTINUE.
@@ -14443,10 +16693,9 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                          WHEN 'B' THEN 'blk'
                          ELSE 'stmt' ).
 
+      "no line number: the click goes to the line, and that is where it
+      "is worth reading
       DATA(lv_label) = escape( ls_node-text ).
-      IF ls_node-line > 0.
-        lv_label = |{ lv_label } <span class="ln">{ ls_node-line }</span>|.
-      ENDIF.
       DATA(lv_pick) = ``.
       IF ls_node-kind = 'U' AND ls_node-intf IS NOT INITIAL.
         "an interface call several Z classes answer: the tree cannot know
@@ -14470,8 +16719,17 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         lv_label = |{ lv_label } <span class="ext">target unresolved</span>|.
       ENDIF.
 
+      READ TABLE lt_parent TRANSPORTING NO FIELDS WITH KEY table_line = ls_node-id.
+      DATA(lv_fold) = |<span class="fold">&nbsp;</span>|.
+      IF sy-subrc = 0.
+        READ TABLE mt_fold TRANSPORTING NO FIELDS WITH KEY table_line = ls_node-id.
+        lv_fold = |<a class="fold" href="sapevent:SMDFFOLD_{ ls_node-id }">|
+               && |{ COND string( WHEN sy-subrc = 0 THEN '+' ELSE '-' ) }</a>|.
+      ENDIF.
+
       rv_html = rv_html
         && |<div class="row" style="margin-left:{ lv_indent }px">|
+        && lv_fold
         && |<a class="{ lv_class }" href="sapevent:SMDFNODE_{ ls_node-id }">{ lv_label }</a>|
         && lv_pick
         && |</div>|.
@@ -14493,7 +16751,16 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ELSEIF mv_recerr IS NOT INITIAL.
         rv_html = |<p class="note">{ escape( mv_recerr ) }</p>|.
       ELSEIF mo_rec IS BOUND.
-        rv_html = mo_rec->formula_pane( ).
+        DATA lt_reads TYPE zcl_smd_rec_formula=>tt_read_preview.
+        DATA(lt_nodes) = mo_rec->nodes( ).
+        LOOP AT lt_nodes INTO DATA(ls_node) WHERE sql_read = abap_true.
+          IF line_exists( lt_reads[ stop = ls_node-stop ] ).
+            CONTINUE.
+          ENDIF.
+          DATA(ls_preview) = rows_html( i_id = ls_node-stop i_indent = 14 ).
+          INSERT VALUE #( stop = ls_node-stop html = ls_preview-html ) INTO TABLE lt_reads.
+        ENDLOOP.
+        rv_html = mo_rec->formula_pane( it_reads = lt_reads ).
       ENDIF.
       RETURN.
     ENDIF.
@@ -14509,6 +16776,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
              && |{ reach_text( ) } can reach.</p>|.
       RETURN.
     ENDIF.
+
+    "one read fills several fields, and the walk reaches it once per
+    "field. The lines are the same line, so the fields are listed on one
+    "of them and the statement moves into the hover
+    DATA lt_joined TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
 
     LOOP AT lt_point INTO DATA(ls_point).
       DATA(lv_parent) = ls_point-parent.
@@ -14536,6 +16808,38 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                 AND ls_point-parent <> 0 ) ).
         CONTINUE.
       ENDIF.
+      READ TABLE lt_joined TRANSPORTING NO FIELDS WITH KEY table_line = ls_point-id.
+      IF sy-subrc = 0.
+        CONTINUE.
+      ENDIF.
+
+      DATA(lv_vars) = ``.
+
+      IF ls_point-var IS NOT INITIAL
+        AND ls_point-kind = zcl_smd_value_origin=>c_kind_select.
+
+        "the fields of one read reach the tree by separate ways, so they
+        "hang under separate parents - the statement is what makes them
+        "one line, not where the walk came from. The line is drawn at the
+        "first of them, and what hangs under any of them keeps its place
+        "right below, a level deeper, where it reads as its own
+        LOOP AT lt_point INTO DATA(ls_same)
+          WHERE kind = ls_point-kind AND include = ls_point-include
+            AND line = ls_point-line AND text = ls_point-text
+            AND var IS NOT INITIAL.
+          IF ls_same-id <> ls_point-id.
+            INSERT ls_same-id INTO TABLE lt_joined.
+          ENDIF.
+          lv_vars = COND string( WHEN lv_vars IS INITIAL THEN ls_same-var
+                                 ELSE |{ lv_vars }, { ls_same-var }| ).
+        ENDLOOP.
+
+        IF lv_vars = ls_point-var.
+          CLEAR lv_vars.           "it stands alone after all
+        ENDIF.
+
+      ENDIF.
+
       DATA(lv_indent) = lv_level * 14.
 
       DATA(lv_kcls) = SWITCH string( ls_point-kind
@@ -14554,6 +16858,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       IF ls_point-kind = zcl_smd_value_origin=>c_kind_cond
         OR ls_point-kind = zcl_smd_value_origin=>c_kind_loop.
         lv_label = |<i>{ escape( ls_point-text ) }</i>|.
+      ELSEIF lv_vars IS NOT INITIAL.
+        lv_label = |<b>{ escape( lv_vars ) }</b>|.
       ELSEIF ls_point-var IS NOT INITIAL.
         lv_label = |<b>{ escape( ls_point-var ) }</b>|.
         IF ls_point-part IS NOT INITIAL.
@@ -14566,24 +16872,44 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         lv_label = escape( ls_point-text ).
       ENDIF.
 
+      DATA(lv_at) = ``.
       IF ls_point-line > 0.
-        IF ls_point-kind <> zcl_smd_value_origin=>c_kind_cond
+        IF lv_vars IS INITIAL
+          AND ls_point-kind <> zcl_smd_value_origin=>c_kind_cond
           AND ls_point-kind <> zcl_smd_value_origin=>c_kind_loop
           AND ls_point-var IS NOT INITIAL.
-          lv_label = |{ lv_label } = { escape( ls_point-text ) }|.
+          lv_label = |{ lv_label } = { escape( without_target(
+                           i_target = |{ ls_point-var }{ ls_point-part }|
+                           i_text   = ls_point-text ) ) }|.
         ENDIF.
-        lv_label = |{ lv_label } <span class="ln">{ ls_point-uname }:{ ls_point-line }</span>|.
+        "Show the full SELECT even when the row has room for only part of it.
+        DATA(lv_hover) = COND string(
+          WHEN ls_point-kind = zcl_smd_value_origin=>c_kind_select
+          THEN condense( ls_point-text )
+          ELSE ls_point-uname ).
+        IF lv_hover IS NOT INITIAL.
+          lv_at = | title="{ escape( lv_hover ) }"|.
+        ENDIF.
         IF ls_point-step > 0.
           lv_label = |{ lv_label } <span class="ln">step { ls_point-step }</span>|.
         ENDIF.
       ENDIF.
-      IF ls_point-note IS NOT INITIAL.
+      DATA(ls_rows) = COND ts_rows(
+        WHEN ls_point-kind = zcl_smd_value_origin=>c_kind_select
+        THEN rows_html( i_id = ls_point-id i_indent = lv_indent + 14 ) ).
+      IF ls_point-note IS NOT INITIAL AND ls_rows-complete = abap_false.
         lv_label = |{ lv_label } <span class="ext">{ escape( ls_point-note ) }</span>|.
       ENDIF.
       rv_html = rv_html
         && |<div class="row" style="margin-left:{ lv_indent }px">|
-        && |<a class="{ lv_kcls }" href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|
-        && |</div>|.
+        && |<a class="{ lv_kcls }"{ lv_at } href="sapevent:SMDFPOINT_{ ls_point-id }">{ lv_label }</a>|.
+      IF ls_point-kind = zcl_smd_value_origin=>c_kind_select.
+        rv_html = rv_html
+          && | <a class="k-db" title="read it again, with the values of the |
+          && |recording in its WHERE" href="sapevent:SMDFSQL_{ ls_point-id }">|
+          && |[rows]</a>|.
+      ENDIF.
+      rv_html = rv_html && |</div>| && ls_rows-html.
     ENDLOOP.
 
   ENDMETHOD.
@@ -14703,9 +17029,6 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
          |<html><head><meta charset="utf-8"><style>|
       && |body\{font:12px Arial,sans-serif;margin:4px;color:#222\}|
       && |.bar\{margin:2px 0;white-space:nowrap\}|
-      && |.tab\{display:inline-block;padding:1px 6px;margin-right:2px;border:1px solid #bbb;|
-      && |border-radius:3px;text-decoration:none;color:#333;background:#f4f4f4\}|
-      && |.tab.on\{background:#2f6fb5;border-color:#2f6fb5;color:#fff\}|
       && |.sep\{display:inline-block;width:10px\}|
       && |.row\{white-space:nowrap;line-height:16px\}|
       && |.row a\{text-decoration:none\}|
@@ -14725,6 +17048,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |.k-par\{color:#2f6fb5\}|
       && |.k-in\{color:#666\}|
       && |.k-open\{color:#b00\}|
+      && |.fold\{display:inline-block;width:10px;color:#888;font-weight:bold\}|
       && |.pick\{margin-left:4px;font:11px Arial;color:#1a7f37\}|
       && |.note\{color:#666\}|
       && |.formula\{border:1px solid #bbb;background:#fbfbf0;padding:4px;margin:4px 0;|
@@ -14750,6 +17074,13 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       && |list-style:none\}|
       && |ul.expression-decode li\{margin:1px 0\}|
       && |ul.expression-where,ol.expression-steps\{margin:2px 0 2px 18px;padding:0\}|
+      && |table.rows\{border-collapse:collapse;font:11px Consolas,monospace;|
+      && |margin:2px 0 4px 0\}|
+      && |table.rows th\{text-align:left;color:#444;border-bottom:1px solid #ccc;|
+      && |padding:1px 6px;font-weight:normal\}|
+      && |table.rows td\{padding:1px 6px;border-bottom:1px solid #eee;|
+      && |white-space:nowrap\}|
+      && |table.rows .selected\{color:#1a7f37\}|
       && |table.log\{border-collapse:collapse;font:11px Consolas,monospace\}|
       && |table.log th\{text-align:left;color:#666;border-bottom:1px solid #ccc;|
       && |padding:1px 6px\}|
@@ -14801,6 +17132,207 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     "no step there - position the source view on the line
     mo_debugger->mo_window->set_program( i_include ).
     mo_debugger->mo_window->set_program_line( i_line ).
+
+  ENDMETHOD.
+  METHOD build_read.
+
+    CLEAR: es_query, er_tab, ev_error.
+
+    IF mv_source = zcl_smd_flow_model=>c_src_history AND mo_rec IS BOUND.
+      es_query = mo_rec->select_query( i_id ).
+    ELSEIF mo_origin IS BOUND AND mv_source <> zcl_smd_flow_model=>c_src_history.
+      es_query = mo_origin->select_query( i_id   = i_id
+                                          i_step = mo_debugger->m_hist_step ).
+    ELSE.
+      ev_error = `the derivation is not built`.
+      RETURN.
+    ENDIF.
+    IF es_query-ok = abap_false.
+      ev_error = es_query-err.
+      RETURN.
+    ENDIF.
+
+    IF mv_source = zcl_smd_flow_model=>c_src_history.
+      LOOP AT es_query-conds INTO DATA(ls_missing) WHERE known = abap_false.
+        ev_error = |Database replay needs the recorded value of { ls_missing-host }|.
+        RETURN.
+      ENDLOOP.
+    ENDIF.
+
+    LOOP AT es_query-tables INTO DATA(lv_tab).
+      IF zcl_smd_sql=>kind_of( CONV tabname( lv_tab ) ) IS INITIAL.
+        ev_error = |{ lv_tab } is no table, view or CDS entity of this system|.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    er_tab = zcl_smd_sql=>row_table( CHANGING cs_query = es_query ).
+    IF es_query-ok = abap_false.
+      ev_error = es_query-err.
+      RETURN.
+    ENDIF.
+
+    DATA(lv_where) = zcl_smd_sql=>where_of( it_cond = es_query-conds
+                                            i_extra = es_query-extra ).
+
+    zcl_smd_sql=>read( EXPORTING is_query = es_query
+                                 i_where  = lv_where
+                                 i_rows   = i_rows
+                       IMPORTING ev_error = ev_error
+                       CHANGING  cr_tab   = er_tab ).
+
+  ENDMETHOD.
+  METHOD rows_html.
+
+    FIELD-SYMBOLS: <lt_tab> TYPE STANDARD TABLE,
+                   <lv_any> TYPE any.
+
+    READ TABLE mt_rows INTO rs_rows WITH KEY id = i_id.
+    IF sy-subrc = 0.
+      RETURN.
+    ENDIF.
+
+    rs_rows-id = i_id.
+    DATA(lv_html) = ``.
+
+    "the panel draws a few rows, so it reads a few - one more than it
+    "shows, which is what says there are others
+    build_read( EXPORTING i_id     = i_id
+                          i_rows   = c_rows_shown + 1
+                IMPORTING es_query = DATA(ls_query)
+                          er_tab   = DATA(lr_tab)
+                          ev_error = DATA(lv_error) ).
+
+    IF lv_error IS NOT INITIAL.
+      lv_html = |<div class="row" style="margin-left:{ i_indent }px">|
+             && |<span class="ext">{ escape( lv_error ) }</span></div>|.
+      rs_rows-html = lv_html.
+      APPEND rs_rows TO mt_rows.
+      RETURN.
+    ENDIF.
+
+    DATA(lt_col) = zcl_smd_sql=>preview_columns( ls_query ).
+
+    ASSIGN lr_tab->* TO <lt_tab>.
+    IF <lt_tab> IS NOT ASSIGNED OR lt_col IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    IF <lt_tab> IS INITIAL.
+      lv_html = |<div class="row" style="margin-left:{ i_indent }px">|
+             && |<span class="note">no row answers this read now</span></div>|.
+      rs_rows-html = lv_html.
+      APPEND rs_rows TO mt_rows.
+      RETURN.
+    ENDIF.
+
+    lv_html = |<div style="margin-left:{ i_indent }px">|.
+
+    "a condition the recording had no value for was left out: without
+    "saying so the rows would look like the ones the program read
+    DATA(lv_open) = ``.
+    LOOP AT ls_query-conds INTO DATA(ls_open) WHERE known = abap_false.
+      DATA(lv_said) = |{ ls_open-sql } { to_lower( ls_open-opt ) } | &&
+                      |{ ls_open-host } ({ ls_open-chain })|.
+      lv_open = COND string( WHEN lv_open IS INITIAL THEN lv_said
+                             ELSE |{ lv_open }, { lv_said }| ).
+    ENDLOOP.
+    "and what every condition did become, so a value that is there but
+    "empty is not mistaken for one that was never found
+    DATA(lv_all) = ``.
+    LOOP AT ls_query-conds INTO DATA(ls_any).
+      "a condition the recording had no value for is named on its own line
+      "right below; writing "known" on all the others only says that again
+      DATA(lv_one) = |{ ls_any-sql } { to_lower( ls_any-opt ) } '{ ls_any-low }'|
+                  && |{ COND string( WHEN ls_any-known = abap_false
+                                     THEN ` unknown` ) }|
+                  && | ({ ls_any-chain })|.
+      lv_all = COND string( WHEN lv_all IS INITIAL THEN lv_one
+                            ELSE |{ lv_all }, { lv_one }| ).
+    ENDLOOP.
+    IF lv_all IS NOT INITIAL.
+      lv_html = lv_html
+        && |<div class="row"><span class="note">where: { escape( lv_all ) }|
+        && |</span></div>|.
+    ENDIF.
+
+    IF lv_open IS NOT INITIAL.
+      lv_html = lv_html
+        && |<div class="row"><span class="ext">no value in the recording, |
+        && |left out of this read: { escape( lv_open ) }</span></div>|.
+    ENDIF.
+
+    lv_html = lv_html && |<table class="rows"><tr>|.
+    DATA lt_selected TYPE string_table.
+    lt_selected = COND #( WHEN ls_query-select_all = abap_true THEN lt_col
+                          ELSE ls_query-sel ).
+    LOOP AT lt_col INTO DATA(lv_col).
+      DATA(lv_cell_attr) = COND string( WHEN line_exists( lt_selected[ table_line = lv_col ] )
+                                       THEN ` class="selected"` ).
+      lv_html = lv_html && |<th{ lv_cell_attr }>{ escape( lv_col ) }</th>|.
+    ENDLOOP.
+    lv_html = lv_html && |</tr>|.
+
+    LOOP AT <lt_tab> ASSIGNING FIELD-SYMBOL(<ls_row>).
+      IF sy-tabix > c_rows_shown.
+        EXIT.
+      ENDIF.
+      lv_html = lv_html && |<tr>|.
+      LOOP AT lt_col INTO lv_col.
+        DATA(lv_text) = ``.
+        ASSIGN COMPONENT lv_col OF STRUCTURE <ls_row> TO <lv_any>.
+        IF sy-subrc = 0.
+          TRY.
+              lv_text = condense( CONV string( <lv_any> ) ).
+            CATCH cx_root.
+              lv_text = `?`.
+          ENDTRY.
+        ENDIF.
+        lv_cell_attr = COND string( WHEN line_exists( lt_selected[ table_line = lv_col ] )
+                                    THEN ` class="selected"` ).
+        lv_html = lv_html && |<td{ lv_cell_attr }>{ escape( lv_text ) }</td>|.
+      ENDLOOP.
+      lv_html = lv_html && |</tr>|.
+    ENDLOOP.
+    lv_html = lv_html && |</table>|.
+
+    IF lines( <lt_tab> ) > c_rows_shown.
+      lv_html = lv_html
+        && |<div class="row"><span class="note">more rows - [rows] opens |
+        && |them</span></div>|.
+    ENDIF.
+    lv_html = lv_html && |</div>|.
+
+    rs_rows-html = lv_html.
+    rs_rows-complete = xsdbool( lv_open IS INITIAL ).
+    APPEND rs_rows TO mt_rows.
+
+  ENDMETHOD.
+  METHOD run_read.
+
+    build_read( EXPORTING i_id     = i_id
+                IMPORTING es_query = DATA(ls_query)
+                          er_tab   = DATA(lr_tab)
+                          ev_error = DATA(lv_error) ).
+
+    IF lv_error IS NOT INITIAL.
+      "a popup over the debugger is easily missed - the reason goes where
+      "the rows would have stood
+      DELETE mt_rows WHERE id = i_id.
+      APPEND VALUE #( id   = i_id
+                      html = |<div class="row"><span class="ext">|
+                          && |{ escape( lv_error ) }</span></div>| ) TO mt_rows.
+      render( ).
+      RETURN.
+    ENDIF.
+
+    NEW zcl_smd_sql_viewer(
+      is_query          = ls_query
+      ir_tab            = lr_tab
+      i_additional_name = COND string( WHEN mv_var IS NOT INITIAL
+                                       THEN |read of { mv_var }|
+                                       ELSE `read of the program` )
+      io_window         = mo_debugger->mo_window ).
 
   ENDMETHOD.
   METHOD goto_node.
@@ -14888,6 +17420,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         READ TABLE lt_cand INTO DATA(lv_cls) INDEX CONV i( lv_pos ).
         IF sy-subrc = 0.
           mo_model->set_impl( i_intf = ls_pick-intf i_class = lv_cls ).
+          "another callee changes what the tree holds, and with it the ids
+          CLEAR mt_fold.
           refresh( ).
         ENDIF.
       ENDIF.
@@ -14910,8 +17444,27 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    IF lv_action CP 'SMDFFOLD_*'.
+      "folding is a matter of drawing only - the tree itself stays as it
+      "was built, so the node ids keep their meaning
+      DATA(lv_fold) = CONV i( lv_action+9 ).
+      READ TABLE mt_fold TRANSPORTING NO FIELDS WITH KEY table_line = lv_fold.
+      IF sy-subrc = 0.
+        DELETE mt_fold INDEX sy-tabix.
+      ELSE.
+        APPEND lv_fold TO mt_fold.
+      ENDIF.
+      render( ).
+      RETURN.
+    ENDIF.
+
     IF lv_action CP 'SMDFNODE_*'.
       goto_node( CONV i( lv_action+9 ) ).
+      RETURN.
+    ENDIF.
+
+    IF lv_action CP 'SMDFSQL_*'.
+      run_read( CONV i( lv_action+8 ) ).
       RETURN.
     ENDIF.
 
@@ -15040,6 +17593,15 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     CHECK sy-subrc = 0.
     rv_text = <lv_line>.
     CONDENSE rv_text.
+
+  ENDMETHOD.
+  METHOD has_body.
+
+    LOOP AT it_outline TRANSPORTING NO FIELDS
+      WHERE line > i_from AND line < i_to AND word IS NOT INITIAL.
+      rv_yes = abap_true.
+      EXIT.
+    ENDLOOP.
 
   ENDMETHOD.
   METHOD unit_key.
@@ -15688,8 +18250,9 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     LOOP AT mt_impl ASSIGNING FIELD-SYMBOL(<ls_impl>) WHERE intf = i_intf.
       <ls_impl>-chosen = xsdbool( <ls_impl>-class = i_class ).
     ENDLOOP.
-    "the calls of every routine were resolved with the old choice
-    CLEAR mt_cache.
+    "the calls of every routine were resolved with the old choice, and
+    "so was the depth walked over them
+    CLEAR: mt_cache, mv_full.
 
   ENDMETHOD.
   METHOD impl_of.
@@ -15726,7 +18289,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   ENDMETHOD.
   METHOD build.
 
-    CLEAR: mt_nodes, mv_id.
+    CLEAR: mt_nodes, mv_id, mv_reached.
     mv_mode = i_mode.
     mv_source = i_source.
 
@@ -15781,6 +18344,10 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     DATA lt_path TYPE string_table.
     APPEND unit_key( ls_body ) TO lt_path.
 
+    IF mv_full = 0.
+      mv_full = probe_depth( is_unit = ls_body it_path = lt_path ).
+    ENDIF.
+
     expand( is_unit  = ls_body
             i_parent = lv_root
             i_level  = 1
@@ -15823,6 +18390,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     TYPES: BEGIN OF lty_open,
              depth TYPE i,
              node  TYPE i,
+             "the opener's own line, to tell an empty block from a full one
+             line  TYPE i,
            END OF lty_open.
     DATA lt_open TYPE STANDARD TABLE OF lty_open WITH EMPTY KEY.
 
@@ -15842,8 +18411,20 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         CONTINUE.
       ENDIF.
 
-      "parent = innermost block still open above this line
-      DELETE lt_open WHERE depth >= ls_line-depth.
+      "the block a closer ends, while it is still on the stack
+      DATA(lv_open_line) = 0.
+      IF ls_line-kind = 'C'.
+        READ TABLE lt_open INTO DATA(ls_closing) WITH KEY depth = ls_line-depth + 1.
+        IF sy-subrc = 0.
+          lv_open_line = ls_closing-line.
+        ENDIF.
+      ENDIF.
+
+      "parent = innermost block still open above this line. An entry's
+      "DEPTH is the depth of the block's content, so a line at that very
+      "depth is inside it and leaves it standing - only a shallower line
+      "closes it
+      DELETE lt_open WHERE depth > ls_line-depth.
       DATA(lv_parent) = i_parent.
       DATA(lv_level) = i_level.
       READ TABLE lt_open INTO DATA(ls_open) INDEX lines( lt_open ).
@@ -15853,6 +18434,32 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       ENDIF.
 
       IF ls_line-kind = 'C'.
+        "ENDMETHOD / ENDFORM close the routine itself, and the routine is
+        "already a node of its own
+        IF ls_line-line >= is_unit-last.
+          CONTINUE.
+        ENDIF.
+        "a block with nothing inside says nothing: an ENDSELECT sitting
+        "right behind the SELECT it closes is noise. Continuation lines of
+        "the opening statement carry no word of their own, so they do not
+        "count as content
+        IF lv_open_line > 0 AND has_body( it_outline = lt_outline
+                                          i_from     = lv_open_line
+                                          i_to       = ls_line-line ) = abap_false.
+          CONTINUE.
+        ENDIF.
+        "the closer belongs where its opener stands: the block it ends was
+        "just dropped from LT_OPEN, so the parent and the indent are the
+        "opener's own
+        add_node( i_parent  = lv_parent
+                  i_level   = lv_level
+                  i_kind    = 'B'
+                  i_text    = line_text( is_src = ls_src i_line = ls_line-line )
+                  i_include = is_unit-include
+                  i_line    = ls_line-line
+                  i_utype   = is_unit-utype
+                  i_uname   = is_unit-uname
+                  i_owner   = is_unit-owner ).
         CONTINUE.
       ENDIF.
 
@@ -15872,11 +18479,9 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                   i_utype   = is_unit-utype
                                   i_uname   = is_unit-uname
                                   i_owner   = is_unit-owner ).
-        IF ls_line-kind = 'O'.
-          APPEND VALUE lty_open( depth = ls_line-depth + 1 node = lv_node ) TO lt_open.
-        ELSE.
-          APPEND VALUE lty_open( depth = ls_line-depth + 1 node = lv_node ) TO lt_open.
-        ENDIF.
+        APPEND VALUE lty_open( depth = ls_line-depth + 1
+                               node  = lv_node
+                               line  = ls_line-line ) TO lt_open.
         IF lv_is_call = abap_true.
           expand_call( is_call  = ls_at_line
                        i_parent = lv_node
@@ -15896,7 +18501,16 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         CONTINUE.
       ENDIF.
 
-      CHECK mv_mode = c_mode_statements.
+      IF mv_mode <> c_mode_statements AND c_flow NS | { lv_word } |.
+        "LOGIC keeps, beside the branches and the exits, the statements
+        "that change a value - the calculation the run is about. The
+        "source parser already lists what every line writes, in
+        "T_CALCULATED, and that list is what the recording itself uses
+        READ TABLE ls_src-t_calculated TRANSPORTING NO FIELDS
+          WITH KEY line = ls_line-line.
+        CHECK sy-subrc = 0.
+      ENDIF.
+
       add_node( i_parent  = lv_parent
                 i_level   = lv_level
                 i_kind    = 'S'
@@ -16029,6 +18643,44 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD has_history.
     rv_yes = xsdbool( mo_debugger->mt_steps IS NOT INITIAL ).
   ENDMETHOD.
+  METHOD max_depth.
+
+    rv_depth = COND i( WHEN mv_source = c_src_history
+                       THEN mv_reached ELSE mv_full ).
+    IF rv_depth < 1.
+      rv_depth = 1.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD probe_depth.
+
+    DATA(lt_call) = calls_of( is_unit ).
+
+    LOOP AT lt_call INTO DATA(ls_call).
+
+      "an unresolved callee is as far as this branch goes
+      DATA(lv_here) = 1.
+
+      IF ls_call-target-include IS NOT INITIAL.
+        DATA(lv_key) = unit_key( ls_call-target ).
+        READ TABLE it_path TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
+        IF sy-subrc <> 0.
+          "the path is what keeps recursion from running forever: a
+          "routine already standing in the chain is not entered again
+          DATA(lt_path) = it_path.
+          APPEND lv_key TO lt_path.
+          lv_here = 1 + probe_depth( is_unit = ls_call-target
+                                     it_path = lt_path ).
+        ENDIF.
+      ENDIF.
+
+      IF lv_here > rv_depth.
+        rv_depth = lv_here.
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDMETHOD.
   METHOD frame_label.
 
     DATA lt_part TYPE string_table.
@@ -16058,10 +18710,23 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD build_history.
 
     TYPES: BEGIN OF lty_frame,
-             level TYPE i,
-             key   TYPE string,
-             owner TYPE string,
-             node  TYPE i,
+             level  TYPE i,
+             key    TYPE string,
+             owner  TYPE string,
+             node   TYPE i,
+             "the line last written out for this frame. One statement the
+             "run visits twice over with nothing in between - a SELECT that
+             "comes back for the next row - belongs in the tree once
+             shown  TYPE i,
+             "the nesting the unit's own body sits at, so the indent counts
+             "from the method and not from the program
+             base   TYPE i,
+             based  TYPE abap_bool,
+             "closing lines of the blocks the run is inside, innermost last.
+             "ENDIF, ENDLOOP and ENDSELECT mostly reach the history as no
+             "step of their own, so they are written out from here when a
+             "later line shows the run has left the block
+             closes TYPE STANDARD TABLE OF i WITH EMPTY KEY,
            END OF lty_frame.
 
     DATA: lt_frame TYPE STANDARD TABLE OF lty_frame WITH EMPTY KEY,
@@ -16109,6 +18774,9 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         READ TABLE lt_frame INTO DATA(ls_caller) INDEX lines( lt_frame ).
         DATA(lv_parent) = COND i( WHEN sy-subrc = 0 THEN ls_caller-node ELSE lv_root ).
         DATA(lv_depth) = lines( lt_frame ) + 1.
+        IF lv_depth > mv_reached.
+          mv_reached = lv_depth.
+        ENDIF.
 
         IF mv_mode = c_mode_classes AND lv_owner IS NOT INITIAL.
           DATA(lv_parent_owner) = COND string( WHEN sy-subrc = 0 THEN ls_caller-owner
@@ -16134,6 +18802,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
           ENDIF.
         ENDIF.
 
+        CLEAR ls_frame.
         ls_frame-level = lv_level.
         ls_frame-key   = lv_key.
         ls_frame-owner = lv_owner.
@@ -16160,7 +18829,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       lv_last_include = ls_step-include.
       lv_last_line = ls_step-line.
 
-      READ TABLE lt_frame INTO ls_top INDEX lines( lt_frame ).
+      READ TABLE lt_frame ASSIGNING FIELD-SYMBOL(<ls_cur>) INDEX lines( lt_frame ).
       CHECK sy-subrc = 0.
 
       DATA(ls_src) = source( ls_step-include ).
@@ -16169,33 +18838,105 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       DATA(lv_text) = line_text( is_src = ls_src i_line = ls_step-line ).
       CHECK lv_text IS NOT INITIAL.
 
-      IF mv_mode = c_mode_logic.
-        "only the shape of the run: the branches it went through
-        DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
-                                                         it_kw     = ls_src-t_keytokens
-                                                         io_scan   = ls_src-scan ).
-        READ TABLE lt_outline INTO DATA(ls_out) WITH KEY line = ls_step-line.
-        IF sy-subrc <> 0.
-          CONTINUE.
+      DATA(lt_outline) = zcl_smd_code_scheme=>outline( it_source = ls_src-source->lines
+                                                       it_kw     = ls_src-t_keytokens
+                                                       io_scan   = ls_src-scan ).
+      READ TABLE lt_outline INTO DATA(ls_out) WITH KEY line = ls_step-line.
+      IF sy-subrc <> 0.
+        CONTINUE.
+      ENDIF.
+
+      READ TABLE mt_nodes INTO DATA(ls_owner_node) WITH KEY id = <ls_cur>-node.
+      CHECK sy-subrc = 0.
+
+      "the first line of the unit sets what counts as "not nested" here
+      IF <ls_cur>-based = abap_false.
+        <ls_cur>-base  = ls_out-depth.
+        <ls_cur>-based = abap_true.
+      ENDIF.
+      DATA(lv_indent) = ls_out-depth - <ls_cur>-base.
+      IF lv_indent < 0.
+        lv_indent = 0.
+      ENDIF.
+
+      "blocks the run has left: write their closers out, innermost first
+      WHILE lines( <ls_cur>-closes ) > 0.
+        DATA(lv_close) = <ls_cur>-closes[ lines( <ls_cur>-closes ) ].
+        IF ls_step-line < lv_close.
+          EXIT.
         ENDIF.
-        IF ls_out-kind <> 'O' AND ls_out-kind <> 'B' AND ls_out-kind <> 'S'.
-          CONTINUE.
+        DELETE <ls_cur>-closes INDEX lines( <ls_cur>-closes ).
+        IF ls_step-line = lv_close.
+          "the closer came as a step of its own - it is written out below
+          EXIT.
+        ENDIF.
+        READ TABLE lt_outline INTO DATA(ls_close) WITH KEY line = lv_close.
+        CHECK sy-subrc = 0.
+        DATA(lv_closetext) = line_text( is_src = ls_src i_line = lv_close ).
+        CHECK lv_closetext IS NOT INITIAL.
+        DATA(lv_closeind) = ls_close-depth - <ls_cur>-base.
+        IF lv_closeind < 0.
+          lv_closeind = 0.
+        ENDIF.
+        add_node( i_parent  = <ls_cur>-node
+                  i_level   = ls_owner_node-level + 1 + lv_closeind
+                  i_kind    = COND char1( WHEN mv_mode = c_mode_logic THEN 'B' ELSE 'S' )
+                  i_text    = lv_closetext
+                  i_include = ls_step-include
+                  i_line    = lv_close
+                  i_utype   = ls_step-eventtype
+                  i_uname   = ls_step-eventname
+                  i_owner   = <ls_cur>-owner
+                  i_step    = ls_step-step ).
+        CLEAR <ls_cur>-shown.
+      ENDWHILE.
+
+      IF mv_mode = c_mode_logic.
+        "the shape of the run - the branches it went through - and, beside
+        "them, the statements that actually change a value
+        IF ls_out-kind <> 'O' AND ls_out-kind <> 'B'
+           AND ls_out-kind <> 'S' AND ls_out-kind <> 'C'
+           AND c_flow NS | { ls_out-word } |.
+          READ TABLE ls_src-t_calculated TRANSPORTING NO FIELDS
+            WITH KEY line = ls_step-line.
+          IF sy-subrc <> 0.
+            CONTINUE.
+          ENDIF.
         ENDIF.
       ENDIF.
 
-      READ TABLE mt_nodes INTO DATA(ls_owner_node) WITH KEY id = ls_top-node.
-      CHECK sy-subrc = 0.
+      "one statement, one line in the tree, however often the run comes
+      "back to it with nothing of its own in between
+      IF <ls_cur>-shown = ls_step-line.
+        CONTINUE.
+      ENDIF.
+      <ls_cur>-shown = ls_step-line.
 
-      add_node( i_parent  = ls_top-node
-                i_level   = ls_owner_node-level + 1
+      add_node( i_parent  = <ls_cur>-node
+                i_level   = ls_owner_node-level + 1 + lv_indent
                 i_kind    = COND char1( WHEN mv_mode = c_mode_logic THEN 'B' ELSE 'S' )
                 i_text    = lv_text
                 i_include = ls_step-include
                 i_line    = ls_step-line
                 i_utype   = ls_step-eventtype
                 i_uname   = ls_step-eventname
-                i_owner   = ls_top-owner
+                i_owner   = <ls_cur>-owner
                 i_step    = ls_step-step ).
+
+      "and the block it opens is remembered, so its closer is not lost
+      IF ls_out-kind = 'O'.
+        DATA(lv_next) = ls_out-all + 1.
+        READ TABLE lt_outline INTO DATA(ls_probe) WITH KEY line = lv_next.
+        IF sy-subrc = 0 AND ls_probe-kind = 'C'
+          AND has_body( it_outline = lt_outline
+                        i_from     = ls_out-line
+                        i_to       = lv_next ) = abap_true.
+          IF lines( <ls_cur>-closes ) = 0
+            OR <ls_cur>-closes[ lines( <ls_cur>-closes ) ] <> lv_next.
+            APPEND lv_next TO <ls_cur>-closes.
+          ENDIF.
+        ENDIF.
+      ENDIF.
 
     ENDLOOP.
 
@@ -20327,8 +23068,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-06T19:40:26.767Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-06T19:40:26.767Z`.
+* abapmerge 0.16.7 - 2026-12-07T17:10:44.549Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-07T17:10:44.549Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

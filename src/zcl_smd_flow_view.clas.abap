@@ -1162,13 +1162,23 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     LOOP AT ls_query-conds INTO DATA(ls_any).
       "a condition the recording had no value for is named on its own line
       "right below; writing "known" on all the others only says that again
+      "a literal came from the statement and not from a name the walk
+      "looked up: there is no chain to name behind it
       DATA(lv_one) = |{ ls_any-sql } { to_lower( ls_any-opt ) } '{ ls_any-low }'|
                   && |{ COND string( WHEN ls_any-known = abap_false
                                      THEN ` unknown` ) }|
-                  && | ({ ls_any-chain })|.
+                  && |{ COND string( WHEN ls_any-host IS NOT INITIAL
+                                     THEN | ({ ls_any-chain })| ) }|.
       lv_all = COND string( WHEN lv_all IS INITIAL THEN lv_one
                             ELSE |{ lv_all }, { lv_one }| ).
     ENDLOOP.
+    "a WHERE that is not a list of ANDs is kept as its own text, with the
+    "recorded values already in it. It is no less the condition the rows
+    "were read against, and left out the window shows rows and no filter
+    IF ls_query-extra IS NOT INITIAL.
+      lv_all = COND string( WHEN lv_all IS INITIAL THEN ls_query-extra
+                            ELSE |{ lv_all }, { ls_query-extra }| ).
+    ENDIF.
     IF lv_all IS NOT INITIAL.
       lv_html = lv_html
         && |<div class="row"><span class="note">where: { escape( lv_all ) }|
