@@ -211,7 +211,23 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       ctx_trace_lines IMPORTING i_from_step     TYPE i DEFAULT 0
                       RETURNING VALUE(rt_lines) TYPE string_table.
 
+    TYPES tt_name_range TYPE RANGE OF string.
+
     CLASS-METHODS:
+      "! The system fields worth recording and worth putting in a prompt:
+      "! the ones that decide a branch and the message a failed call left
+      "! behind. Used both when the System variables snapshot is off - then
+      "! these are recorded on their own - and as the filter of the AI
+      "! context when it is on.
+      ctx_syst_keep RETURNING VALUE(rt_keep) TYPE tt_name_range,
+
+      "! Blank when the variable does not belong in the AI context. With
+      "! the System variables snapshot on, the whole of SYST is recorded:
+      "! 170 rows per frame change of printer parameters, window
+      "! coordinates, ULINE, ABCDE and TVAR0..9 that say nothing about a
+      "! defect. The debugger tree still shows all of them.
+      ctx_in_context IMPORTING is_var        TYPE zcl_smd_appl=>var_table
+                     RETURNING VALUE(r_keep) TYPE xfeld,
       "! A code unit as a short readable name: a class-pool method include
       "! becomes CLASS=>METHOD. SAP reports the pair as the same 30-character
       "! class name twice, padded with '=' - 70 characters of it on every
@@ -1396,7 +1412,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             IF ms_stack_prev-program <> ms_stack-program.
               CLEAR mt_state.
             ELSE.
-              DELETE mt_state WHERE leaf NE 'GLOBAL'. "AND leaf NE 'SYST'.
+              "SYST is not a variable of the frame being left: it is one
+              "structure for the whole session. Deleting it here made every
+              "one of its ~170 fields look new in the next frame, and the
+              "whole structure was written to the history again
+              DELETE mt_state WHERE leaf NE 'GLOBAL' AND leaf NE 'SYST'.
             ENDIF.
           ENDIF.
         ELSE.
@@ -1674,8 +1694,24 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF mo_tree_local->m_syst IS NOT INITIAL.
         transfer_variable( EXPORTING i_name = 'SYST' i_type = 'SYST' ).
       ELSE.
-        DELETE mo_tree_local->mt_vars WHERE leaf = 'SYST'.
-        DELETE mt_state WHERE leaf = 'SYST'.
+        "the System variables snapshot is off, but a few system fields are
+        "the evidence itself: SY-SUBRC decides the branch after every
+        "SELECT, READ, call and authority check, SY-DBCNT how many rows the
+        "last database statement touched, SY-TABIX which row a READ or LOOP
+        "is on, SY-INDEX which pass a DO/WHILE is in, and the message
+        "fields carry what a failed call returned. Without them an
+        "IF sy-subrc <> 0 in the source cannot be answered from the
+        "recording, so they are recorded on their own. The tree still hides
+        "them with the rest of SYST - this is about what is recorded, not
+        "about what is displayed
+        DATA(lr_syst_keep) = ctx_syst_keep( ).
+
+        DELETE mo_tree_local->mt_vars WHERE leaf = 'SYST' AND name NOT IN lr_syst_keep.
+        DELETE mt_state WHERE leaf = 'SYST' AND name NOT IN lr_syst_keep.
+
+        LOOP AT lr_syst_keep INTO DATA(ls_syst_keep).
+          transfer_variable( EXPORTING i_name = ls_syst_keep-low i_type = 'SYST' ).
+        ENDLOOP.
       ENDIF.
 
       IF mo_tree_local->m_ldb IS NOT INITIAL.
@@ -2462,11 +2498,18 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
     "ms_stack instead of mt_stack[ 1 ]: the window's stack table is replaced by
     "a pseudo-stack while the coverage view is active and dumps when empty
-    IF i_instance IS INITIAL.
+    IF i_type = 'SYST'.
+      "the virtual scope of SYST: one row per field for the whole session,
+      "whatever program or class we are in. Keyed by program as well, it
+      "got a second row in every class pool and every field looked new
+      READ TABLE mt_state
+           WITH KEY name = full_name
+            ASSIGNING FIELD-SYMBOL(<state>).
+    ELSEIF i_instance IS INITIAL.
       READ TABLE mt_state
            WITH KEY name = full_name
                     program = ms_stack-program
-            ASSIGNING FIELD-SYMBOL(<state>).
+            ASSIGNING <state>.
     ELSE.
       READ TABLE mt_state
           WITH KEY name = full_name
@@ -2540,6 +2583,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     <state>-step = m_hist_step.
     <state>-instance = i_instance.
 
+    "the SYST row outlives the frame it was created in, and its frame is
+    "not part of its identity any more - so the frame it was observed in
+    "is refreshed, or the recorded value would name the wrong one
+    IF i_type = 'SYST'.
+      <state>-stack     = ms_stack-stacklevel.
+      <state>-eventtype = ms_stack-eventtype.
+      <state>-eventname = ms_stack-eventname.
+    ENDIF.
+
     IF ir_up IS SUPPLIED.
       <state>-ref = ir_up.
 
@@ -2551,7 +2603,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         "program is part of the identity: same-named variables of different
         "programs/methods are different variables and must never be compared
-        IF <state>-leaf NE 'GLOBAL' AND <state>-leaf NE 'CLASS'.
+        IF <state>-leaf NE 'GLOBAL' AND <state>-leaf NE 'CLASS'
+       AND <state>-leaf NE 'SYST'.
           READ TABLE mt_vars_hist_view
            WITH KEY stack = <state>-stack
                     name = i_fullname
@@ -2603,7 +2656,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         "the view table only needs the latest full value per variable (it is used
         "for change detection above) - drop superseded entries to save memory
-        IF <state>-leaf NE 'GLOBAL' AND <state>-leaf NE 'CLASS'.
+        IF <state>-leaf NE 'GLOBAL' AND <state>-leaf NE 'CLASS'
+       AND <state>-leaf NE 'SYST'.
           DELETE mt_vars_hist_view WHERE name       = <state>-name
                                      AND stack      = <state>-stack
                                      AND program    = <state>-program
@@ -3119,6 +3173,51 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD ctx_syst_keep.
+
+    "the names are the ones the recording carries: a component of SYST is
+    "recorded as SYST-SUBRC, not as SY-SUBRC
+    rt_keep = VALUE #( sign = 'I' option = 'EQ'
+                       ( low = `SYST-SUBRC` )
+                       ( low = `SYST-DBCNT` )
+                       ( low = `SYST-TABIX` )
+                       ( low = `SYST-INDEX` )
+                       ( low = `SYST-MSGTY` )
+                       ( low = `SYST-MSGID` )
+                       ( low = `SYST-MSGNO` )
+                       ( low = `SYST-MSGV1` )
+                       ( low = `SYST-MSGV2` )
+                       ( low = `SYST-MSGV3` )
+                       ( low = `SYST-MSGV4` ) ).
+
+  ENDMETHOD.
+
+
+  METHOD ctx_in_context.
+
+    r_keep = abap_true.
+
+    IF is_var-leaf = 'SYST'.
+      DATA(lr_keep) = ctx_syst_keep( ).
+      DATA(lv_name) = condense( CONV string( is_var-name ) ).
+      IF lv_name NOT IN lr_keep.
+        CLEAR r_keep.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    "a row without a value of its own is not evidence: a structure and a
+    "reference carry none - their components are recorded separately - and
+    "a blank character field prints nothing. A value that did not change is
+    "not in the recording to begin with, so what is left here is the empty
+    "one that was never filled
+    IF ctx_value_text( is_var ) IS INITIAL.
+      CLEAR r_keep.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD ctx_strip_pad.
 
     r_name = condense( CONV string( i_name ) ).
@@ -3359,6 +3458,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
 
       LOOP AT lt_hist INTO DATA(ls_hist) WHERE step = ls_step-step.
+        IF ctx_in_context( ls_hist ) = abap_false.
+          CONTINUE.
+        ENDIF.
+
         IF lv_header = abap_false.
           APPEND lv_step_line TO rt_lines.
           lv_header = abap_true.
@@ -3377,7 +3480,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     "a value recorded at a step the recording has no line for would drop
     "out of a trace built per step - it is listed instead of lost
     LOOP AT lt_hist INTO ls_hist.
-      IF line_exists( lt_known[ table_line = ls_hist-step ] ).
+      IF line_exists( lt_known[ table_line = ls_hist-step ] )
+      OR ctx_in_context( ls_hist ) = abap_false.
         CONTINUE.
       ENDIF.
       IF lv_orphan = abap_false.

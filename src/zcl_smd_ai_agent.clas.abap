@@ -317,6 +317,9 @@ METHOD build_prompt.
       append_line( EXPORTING i_line = `Current variables/state:` CHANGING ct_lines = lt_lines ).
 
       LOOP AT mo_debugger->mt_state INTO DATA(ls_state).
+        IF zcl_smd_debugger_base=>ctx_in_context( ls_state ) = abap_false.
+          CONTINUE.
+        ENDIF.
         append_line(
           EXPORTING
             i_line = zcl_smd_debugger_base=>ctx_var_text( ls_state )

@@ -1087,6 +1087,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
     APPEND `` TO lt_text.
     APPEND `## Current variables/state` TO lt_text.
     LOOP AT mo_debugger->mt_state INTO DATA(ls_state).
+      IF zcl_smd_debugger_base=>ctx_in_context( ls_state ) = abap_false.
+        CONTINUE.
+      ENDIF.
       APPEND zcl_smd_debugger_base=>ctx_var_text( ls_state ) TO lt_text.
     ENDLOOP.
 
