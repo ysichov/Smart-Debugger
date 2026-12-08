@@ -1026,6 +1026,23 @@ CLASS zcl_smd_window IMPLEMENTATION.
     APPEND `# Smart Debugger context` TO lt_text.
     APPEND |Exported { sy-datum DATE = ISO } { sy-uzeit TIME = ISO } | &&
            |by { sy-uname } from { sy-sysid }/{ sy-mandt }| TO lt_text.
+
+    "the file is read by an AI that has no debugger behind it: no tools, no
+    "next turn, nothing to step. Of the agent's system prompt only the
+    "evidence rules apply here, so only those are written
+    APPEND `` TO lt_text.
+    APPEND `## How to read this file` TO lt_text.
+    APPEND `This is the complete recording of one ABAP debugger run: the` &&
+           ` source with real line numbers, then the trace - every step with` &&
+           ` the values recorded at it - then the state at the stop it ended on.` TO lt_text.
+    APPEND `Analyse the trace first. It is runtime evidence; the source is not.` &&
+           ` Compare the code with the ordered value transitions under the steps` &&
+           ` and look for the first wrong value or broken invariant.` TO lt_text.
+    APPEND `A value you work out yourself by re-reading the ABAP is` &&
+           ` source-reading, not evidence. Name the step, the variable and the` &&
+           ` value from the trace that prove what you claim, or say plainly that` &&
+           ` the recording does not prove it.` TO lt_text.
+    APPEND `Answer with the diagnosis, that evidence, and the fix you suggest.` TO lt_text.
     APPEND `` TO lt_text.
     APPEND |Current step: { mo_debugger->m_step }, | &&
            |history step: { mo_debugger->m_hist_step }| TO lt_text.
@@ -1040,7 +1057,14 @@ CLASS zcl_smd_window IMPLEMENTATION.
     APPEND `` TO lt_text.
     APPEND `## Source code with real line numbers` TO lt_text.
     LOOP AT mt_source INTO DATA(ls_source).
-      APPEND |--- include={ ls_source-include } ---| TO lt_text.
+      "the same unit name the trace lines use, so a step can be read
+      "against the source block it belongs to
+      DATA(lv_unit) = mo_debugger->ctx_include_label( ls_source-include ).
+      IF lv_unit IS INITIAL.
+        APPEND |--- include={ ls_source-include } ---| TO lt_text.
+      ELSE.
+        APPEND |--- { lv_unit } include={ ls_source-include } ---| TO lt_text.
+      ENDIF.
       IF ls_source-source IS INITIAL.
         APPEND `source unavailable` TO lt_text.
         CONTINUE.
@@ -1050,34 +1074,20 @@ CLASS zcl_smd_window IMPLEMENTATION.
       ENDLOOP.
     ENDLOOP.
 
+    "steps and recorded values as one trace: the step line carries the
+    "location once, the values it recorded follow it indented
     APPEND `` TO lt_text.
-    APPEND `## Steps` TO lt_text.
-    LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
-      APPEND |#{ ls_step-step } stack={ ls_step-stacklevel } | &&
-             |{ ls_step-program }/{ ls_step-include }:{ ls_step-line } | &&
-             |{ ls_step-eventtype } { ls_step-eventname }| TO lt_text.
-    ENDLOOP.
+    APPEND `## Trace` TO lt_text.
+    APPEND `#step s<stack> unit:line, then the values recorded at that step` &&
+           ` as "leaf name : type = value".` TO lt_text.
+    APPEND `s<n> on a value means another stack level than the step's own.` TO lt_text.
+    DATA(lt_trace) = mo_debugger->ctx_trace_lines( ).
+    APPEND LINES OF lt_trace TO lt_text.
 
     APPEND `` TO lt_text.
     APPEND `## Current variables/state` TO lt_text.
     LOOP AT mo_debugger->mt_state INTO DATA(ls_state).
-      APPEND |{ ls_state-leaf } { ls_state-name } = { ls_state-short } | &&
-             |type={ ls_state-type } path={ ls_state-path }| TO lt_text.
-    ENDLOOP.
-
-    APPEND `` TO lt_text.
-    APPEND `## Variable history` TO lt_text.
-    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
-      DATA(lv_where) = ``.
-      READ TABLE mo_debugger->mt_steps INTO DATA(ls_hist_step)
-        WITH KEY step = ls_hist-step.
-      IF sy-subrc = 0.
-        lv_where = | line={ ls_hist_step-line } program={ ls_hist_step-program }| &&
-                   | include={ ls_hist_step-include }|.
-      ENDIF.
-      APPEND |step={ ls_hist-step } stack={ ls_hist-stack }{ lv_where } | &&
-             |{ ls_hist-leaf } { ls_hist-name } = { ls_hist-short } | &&
-             |type={ ls_hist-type } path={ ls_hist-path }| TO lt_text.
+      APPEND zcl_smd_debugger_base=>ctx_var_text( ls_state ) TO lt_text.
     ENDLOOP.
 
     IF mo_debugger->mt_selected_var IS NOT INITIAL.

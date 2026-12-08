@@ -171,7 +171,7 @@ METHOD build_prompt.
     DATA lv_history_instruction TYPE string.
 
     lv_newline = cl_abap_char_utilities=>newline.
-    lv_history_instruction = `MANDATORY FIRST ACTION: analyze Variable history against the source before proposing any breakpoint or step. If the history proves the defect, report it as confirmed immediately; do not set a breakpoint.`.
+    lv_history_instruction = `MANDATORY FIRST ACTION: analyze the Trace - the values recorded under each step - against the source before proposing any breakpoint or step. If the Trace proves the defect, report it as confirmed immediately; do not set a breakpoint.`.
 
     append_line( EXPORTING i_line = |Task: { i_task }| CHANGING ct_lines = lt_lines ).
     append_line(
@@ -255,9 +255,16 @@ METHOD build_prompt.
             CONTINUE.
           ENDIF.
 
+          "the same unit name the trace lines use, so a step can be read
+          "against the source block it belongs to
+          DATA(lv_unit) = mo_debugger->ctx_include_label( ls_source_for_prompt-include ).
+          IF lv_unit IS NOT INITIAL.
+            lv_unit = |{ lv_unit } |.
+          ENDIF.
+
           append_line(
             EXPORTING
-              i_line = |--- include={ ls_source_for_prompt-include } ---|
+              i_line = |--- { lv_unit }include={ ls_source_for_prompt-include } ---|
             CHANGING
               ct_lines = lt_lines ).
 
@@ -282,19 +289,28 @@ METHOD build_prompt.
       ENDIF.
 
       append_line( EXPORTING i_line = `` CHANGING ct_lines = lt_lines ).
-      append_line( EXPORTING i_line = `Recent debugger steps:` CHANGING ct_lines = lt_lines ).
+      append_line(
+        EXPORTING
+          i_line = `Trace: #step s<stack> unit:line, and under each step the ` &&
+                   `values recorded there as "leaf name : type = value". ` &&
+                   `s<n> on a value means another stack level than the step's ` &&
+                   `own. A step older than the last 50 appears only when a ` &&
+                   `value was recorded at it; every recorded value is listed.`
+        CHANGING
+          ct_lines = lt_lines ).
 
+      "the whole change history goes in: it is the evidence the agent is
+      "told to read first, and a run cut off at a row count loses exactly
+      "the change that proves the defect. Only the plain step lines of the
+      "older control flow are left out.
       DATA(lv_from_step) = mo_debugger->m_step - 50.
       IF lv_from_step < 0.
         lv_from_step = 0.
       ENDIF.
 
-      LOOP AT mo_debugger->mt_steps INTO DATA(ls_step) WHERE step >= lv_from_step.
-        append_line(
-          EXPORTING
-            i_line = |#{ ls_step-step } stack={ ls_step-stacklevel } { ls_step-program }/{ ls_step-include }:{ ls_step-line } { ls_step-eventtype } { ls_step-eventname }|
-          CHANGING
-            ct_lines = lt_lines ).
+      DATA(lt_trace) = mo_debugger->ctx_trace_lines( lv_from_step ).
+      LOOP AT lt_trace INTO DATA(lv_trace_line).
+        append_line( EXPORTING i_line = lv_trace_line CHANGING ct_lines = lt_lines ).
       ENDLOOP.
 
       append_line( EXPORTING i_line = `` CHANGING ct_lines = lt_lines ).
@@ -303,32 +319,7 @@ METHOD build_prompt.
       LOOP AT mo_debugger->mt_state INTO DATA(ls_state).
         append_line(
           EXPORTING
-            i_line = |{ ls_state-leaf } { ls_state-name } = { ls_state-short } type={ ls_state-type } path={ ls_state-path }|
-          CHANGING
-            ct_lines = lt_lines ).
-      ENDLOOP.
-
-      append_line( EXPORTING i_line = `` CHANGING ct_lines = lt_lines ).
-      append_line( EXPORTING i_line = `Variable history:` CHANGING ct_lines = lt_lines ).
-
-      "the whole change history goes in: it is the evidence the agent is
-      "told to read first, and a run cut off at a row count loses exactly
-      "the change that proves the defect
-      LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist).
-        DATA(lv_hist_line) = ``.
-        DATA(lv_hist_program) = ``.
-        DATA(lv_hist_include) = ``.
-        READ TABLE mo_debugger->mt_steps INTO DATA(ls_hist_step)
-          WITH KEY step = ls_hist-step.
-        IF sy-subrc = 0.
-          lv_hist_line = | line={ ls_hist_step-line }|.
-          lv_hist_program = | program={ ls_hist_step-program }|.
-          lv_hist_include = | include={ ls_hist_step-include }|.
-        ENDIF.
-
-        append_line(
-          EXPORTING
-            i_line = |step={ ls_hist-step } stack={ ls_hist-stack }{ lv_hist_line }{ lv_hist_program }{ lv_hist_include } { ls_hist-leaf } { ls_hist-name } = { ls_hist-short } type={ ls_hist-type } path={ ls_hist-path }|
+            i_line = zcl_smd_debugger_base=>ctx_var_text( ls_state )
           CHANGING
             ct_lines = lt_lines ).
       ENDLOOP.
@@ -781,8 +772,9 @@ METHOD get_plugin_tools_json.
       'the report_findings tool. Do not write your own "Findings" or ' &&
       '"confirmed by runtime evidence" wording in prose; call the tool ' &&
       'instead and let its result stand as the record. ' &&
-      'Treat Variable history as a primary runtime evidence source. First ' &&
-      'compare the code with the ordered variable transitions in that table ' &&
+      'Treat the Trace as a primary runtime evidence source. First ' &&
+      'compare the code with the ordered value transitions recorded under ' &&
+      'its steps ' &&
       'and look for the first incorrect value or invariant violation. If ' &&
       'the history already proves the defect, call report_findings with ' &&
       'status=confirmed immediately; do not request another step merely to ' &&
@@ -790,13 +782,13 @@ METHOD get_plugin_tools_json.
       'reasoning without supporting history remains a hypothesis. ' &&
       'This history-first analysis is mandatory before every breakpoint ' &&
       'or step proposal. Never set a breakpoint above the current position ' &&
-      'just to rediscover a transition that is already recorded in Variable ' &&
-      'history. If history is sufficient, the only tool call should be ' &&
+      'just to rediscover a transition that is already recorded in the ' &&
+      'Trace. If the Trace is sufficient, the only tool call should be ' &&
       'report_findings with status=confirmed. ' &&
       'report_findings with status=confirmed is only valid when ' &&
       'evidence_variable and evidence_value literally appear together, ' &&
       'this turn, in the user prompt sections "Current variables/state:", ' &&
-      '"Variable history:", or "Last confirmed tool result:". A value you ' &&
+      '"Trace:", or "Last confirmed tool result:". A value you ' &&
       'compute yourself by mentally re-executing the ABAP logic, ' &&
       'hand-tracing a VALUE #( ... ) construction, or reasoning about what ' &&
       'a loop or calculation "must" produce is source-reading, not runtime ' &&
@@ -806,7 +798,7 @@ METHOD get_plugin_tools_json.
       'rejected automatically and the investigation continues; if that ' &&
       'happens, propose the next debugger action that would produce the ' &&
       'missing evidence instead of repeating the same confirmed claim. ' &&
-      'Only when Variable history lacks the decisive transition, set a ' &&
+      'Only when the Trace lacks the decisive transition, set a ' &&
       'breakpoint on the most ' &&
       'suspicious executable line, preferably the condition or assignment ' &&
       'that can prove the bug, not merely the loop header; combine it in ' &&
@@ -824,7 +816,7 @@ METHOD get_plugin_tools_json.
       'same block, because execution reaching the final breakpoint already ' &&
       'passes through them. Add an earlier breakpoint only when a separate ' &&
       'pre-state or intermediate transition is specifically required and ' &&
-      'cannot be inferred from the variable history. ' &&
+      'cannot be inferred from the Trace. ' &&
       'After the breakpoint is confirmed and reached, combine step_debugger ' &&
       'with the read_variable calls needed to verify the relevant variables ' &&
       'in the same turn, before calling report_findings with status=confirmed. ' &&
@@ -921,10 +913,10 @@ METHOD get_plugin_tools_json.
       `The ONLY way to conclude the investigation. ` &&
       `status=hypothesis: you suspect a cause from source reading or ` &&
       `partial evidence but have not yet observed a matching entry in ` &&
-      `Variable history or Current variables/state; you must still ` &&
+      `the Trace or Current variables/state; you must still ` &&
       `propose the next debugger action in this same turn. ` &&
-      `status=confirmed: base the conclusion on the completed Variable ` &&
-      `history in the prompt. evidence_variable, evidence_step, and ` &&
+      `status=confirmed: base the conclusion on the completed Trace ` &&
+      `in the prompt. evidence_variable, evidence_step, and ` &&
       `evidence_value are useful references, but do not request another ` &&
       `live debugger read merely to repeat a historical observation. A ` &&
       `finding based on the collected history is already runtime evidence.`.
@@ -974,9 +966,9 @@ METHOD get_plugin_tools_json.
       `"diagnosis": { "type":"string",` &&
       `"description":"One or two sentences describing the suspected or confirmed root cause" },` &&
       `"evidence_variable": { "type":"string",` &&
-      `"description":"Required when status=confirmed. Exact variable name or path as printed in Variable history or Current variables/state" },` &&
+      `"description":"Required when status=confirmed. Exact variable name or path as printed in the Trace or Current variables/state" },` &&
       `"evidence_step": { "type":"string",` &&
-      `"description":"Required when status=confirmed. Step number as shown in Variable history / Recent debugger steps" },` &&
+      `"description":"Required when status=confirmed. Step number as shown in the Trace" },` &&
       `"evidence_value": { "type":"string",` &&
       `"description":"Required when status=confirmed. Exact value shown for that variable at that step/state" },` &&
       `"fix_suggestion": { "type":"string",` &&
@@ -1439,7 +1431,7 @@ METHOD has_confirmed_findings.
     ENDLOOP.
 
     ev_detail =
-      |No matching entry found in Last tool result, Variable history| &&
+      |No matching entry found in Last tool result, the Trace| &&
       COND #( WHEN lv_have_step = abap_true THEN | (step { lv_step })| ELSE `` ) &&
       | or Current variables/state for variable '{ is_action-evidence_variable }'| &&
       | with value '{ is_action-evidence_value }'. This is source-reading, not runtime evidence.|.

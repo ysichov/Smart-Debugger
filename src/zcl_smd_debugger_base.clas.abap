@@ -188,11 +188,72 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       "stops at the step where a recorded value matches any of them. Same
       "syntax as search_hist, CHG = stop on every change of the variable.
       arm_live_search IMPORTING it_crit TYPE tt_hist_crit,
-      disarm_live_search.
+      disarm_live_search,
+
+      "! One step of the AI context: #step s<stack> unit:line, and the
+      "! event only when the unit name does not already carry it - a
+      "! method's name is part of the label, START-OF-SELECTION is not.
+      ctx_step_text IMPORTING is_step       TYPE zcl_smd_appl=>t_step_counter
+                    RETURNING VALUE(r_text) TYPE string,
+
+      "! The label the trace uses for an include, so a source block and
+      "! the steps inside it carry the same name. Empty when the recording
+      "! never stopped in that include, or stopped in more than one routine
+      "! of it - then only the technical include name is exact.
+      ctx_include_label IMPORTING i_include      TYPE clike
+                        RETURNING VALUE(r_label) TYPE string,
+
+      "! The recording for the AI context: one line per step, the variables
+      "! recorded at that step underneath it, oldest step first. Steps below
+      "! I_FROM_STEP are listed only when a value was recorded at them - the
+      "! live prompt wants the recent control flow but every recorded value,
+      "! which is the evidence it reasons from.
+      ctx_trace_lines IMPORTING i_from_step     TYPE i DEFAULT 0
+                      RETURNING VALUE(rt_lines) TYPE string_table.
+
+    CLASS-METHODS:
+      "! A code unit as a short readable name: a class-pool method include
+      "! becomes CLASS=>METHOD. SAP reports the pair as the same 30-character
+      "! class name twice, padded with '=' - 70 characters of it on every
+      "! step and every recorded value.
+      ctx_unit_label IMPORTING i_program      TYPE clike
+                               i_include      TYPE clike
+                               i_eventtype    TYPE clike OPTIONAL
+                               i_eventname    TYPE clike OPTIONAL
+                     RETURNING VALUE(r_label) TYPE string,
+
+      "! One variable of the AI context: leaf, name, short type, value.
+      "! PATH is printed only when it differs from the name - for a plain
+      "! variable it is the same string twice.
+      ctx_var_text IMPORTING is_var        TYPE zcl_smd_appl=>var_table
+                   RETURNING VALUE(r_text) TYPE string,
+
+      "! The readable tail of a type's absolute name: \TYPE=CHAR10 is
+      "! CHAR10, \INTERFACE=ZIF\TYPE=TY_X is ZIF=>TY_X. An absolute name
+      "! that carries no \TYPE= is left as it is rather than guessed at.
+      ctx_type_name IMPORTING i_type        TYPE clike
+                    RETURNING VALUE(r_type) TYPE string,
+
+      "! The value of a recorded variable on one line: an elementary value
+      "! as it is, a table as its row count, a structure not at all - its
+      "! components are recorded as variables of their own. A table in the
+      "! history holds only the rows that changed, and that is what is
+      "! written, instead of passing a delta off as the whole table.
+      ctx_value_text IMPORTING is_var         TYPE zcl_smd_appl=>var_table
+                     RETURNING VALUE(r_value) TYPE string.
 
   PRIVATE SECTION.
 
     METHODS note_activation.
+
+    CLASS-METHODS:
+      "! Blank the '=' SAP pads a class name with up to 30 characters.
+      ctx_strip_pad IMPORTING i_name        TYPE clike
+                    RETURNING VALUE(r_name) TYPE string,
+
+      "! X when the include is a section of a class/interface pool.
+      ctx_is_pool_include IMPORTING i_include     TYPE clike
+                          RETURNING VALUE(r_pool) TYPE xfeld.
 
     METHODS: collect_hist_leaves IMPORTING ir_data   TYPE REF TO data
                                            i_path    TYPE string
@@ -3054,6 +3115,277 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDCASE.
       CATCH cx_root.
     ENDTRY.
+
+  ENDMETHOD.
+
+
+  METHOD ctx_strip_pad.
+
+    r_name = condense( CONV string( i_name ) ).
+    WHILE r_name CP '*='.
+      r_name = substring( val = r_name len = strlen( r_name ) - 1 ).
+    ENDWHILE.
+
+  ENDMETHOD.
+
+
+  METHOD ctx_is_pool_include.
+
+    DATA(lv_include) = condense( CONV string( i_include ) ).
+
+    "a class/interface pool include is the class name padded to 30
+    "characters plus the section: CM002 a method, CCIMP the local classes
+    IF strlen( lv_include ) > 30
+   AND substring( val = lv_include off = 30 len = 1 ) = 'C'.
+      r_pool = abap_true.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD ctx_unit_label.
+
+    DATA(lv_include) = condense( CONV string( i_include ) ).
+    DATA(lv_program) = condense( CONV string( i_program ) ).
+
+    IF ctx_is_pool_include( lv_include ) = abap_true.
+      r_label = ctx_strip_pad( substring( val = lv_include off = 0 len = 30 ) ).
+      IF i_eventtype = 'METHOD' AND i_eventname IS NOT INITIAL.
+        r_label = |{ r_label }=>{ condense( CONV string( i_eventname ) ) }|.
+      ELSE.
+        "no method name for this include - name the section instead of
+        "borrowing the name of another routine of the same pool
+        r_label = |{ r_label }=>{ substring( val = lv_include off = 30 ) }|.
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    "everything else is addressed by its include; the main program is only
+    "worth naming when it is another object
+    r_label = lv_include.
+    IF lv_program IS NOT INITIAL AND lv_program <> lv_include.
+      r_label = |{ ctx_strip_pad( lv_program ) }/{ lv_include }|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD ctx_step_text.
+
+    r_text = |#{ is_step-step } s{ is_step-stacklevel } | &&
+             |{ ctx_unit_label( i_program   = is_step-program
+                                i_include   = is_step-include
+                                i_eventtype = is_step-eventtype
+                                i_eventname = is_step-eventname ) }| &&
+             |:{ is_step-line }|.
+
+    "the method name is already in the label - any other event is not, and
+    "neither is a method of a local class, whose include names the section
+    IF is_step-eventname IS NOT INITIAL
+   AND ( is_step-eventtype <> 'METHOD'
+      OR ctx_is_pool_include( is_step-include ) = abap_false ).
+      r_text = |{ r_text } { condense( is_step-eventname ) }|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD ctx_include_label.
+
+    DATA(lv_include) = condense( CONV string( i_include ) ).
+
+    LOOP AT mt_steps INTO DATA(ls_step).
+      IF condense( CONV string( ls_step-include ) ) <> lv_include.
+        CONTINUE.
+      ENDIF.
+
+      DATA(lv_label) = ctx_unit_label( i_program   = ls_step-program
+                                       i_include   = ls_step-include
+                                       i_eventtype = ls_step-eventtype
+                                       i_eventname = ls_step-eventname ).
+      IF r_label IS INITIAL.
+        r_label = lv_label.
+      ELSEIF r_label <> lv_label.
+        "more than one routine of that include was stepped through - a
+        "single label would name the wrong one
+        CLEAR r_label.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD ctx_type_name.
+
+    DATA lv_owner TYPE string.
+    DATA lv_name  TYPE string.
+    DATA lt_part  TYPE string_table.
+
+    r_type = condense( CONV string( i_type ) ).
+    IF r_type IS INITIAL OR r_type NS '\'.
+      RETURN.
+    ENDIF.
+
+    SPLIT r_type AT '\' INTO TABLE lt_part.
+    LOOP AT lt_part INTO DATA(lv_part) WHERE table_line IS NOT INITIAL.
+      SPLIT lv_part AT '=' INTO DATA(lv_key) DATA(lv_value).
+      CASE lv_key.
+        WHEN 'TYPE'.
+          lv_name = lv_value.
+        WHEN 'CLASS' OR 'INTERFACE'.
+          lv_owner = lv_value.
+        WHEN OTHERS.
+          "TYPE-POOL and the METHOD a local type lives in add nothing
+      ENDCASE.
+    ENDLOOP.
+
+    IF lv_name IS INITIAL.
+      RETURN. "nothing recognised - leave the absolute name alone
+    ENDIF.
+
+    IF lv_owner IS INITIAL.
+      r_type = lv_name.
+    ELSE.
+      r_type = |{ lv_owner }=>{ lv_name }|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD ctx_value_text.
+
+    CONSTANTS c_max_len TYPE i VALUE 200.
+
+    FIELD-SYMBOLS <tab> TYPE ANY TABLE.
+
+    IF is_var-ref IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        CASE cl_abap_typedescr=>describe_by_data_ref( is_var-ref )->kind.
+          WHEN cl_abap_typedescr=>kind_table.
+            ASSIGN is_var-ref->* TO <tab>.
+            IF sy-subrc <> 0.
+              r_value = `<value unreadable>`.
+              RETURN.
+            ENDIF.
+            IF is_var-is_delta = abap_true.
+              r_value = |<{ lines( <tab> ) } row(s) replace { is_var-delta_del } | &&
+                        |from row { is_var-delta_from }>|.
+            ELSE.
+              r_value = |<table, { lines( <tab> ) } row(s)>|.
+            ENDIF.
+
+          WHEN cl_abap_typedescr=>kind_elem.
+            ASSIGN is_var-ref->* TO FIELD-SYMBOL(<any>).
+            IF sy-subrc <> 0.
+              r_value = `<value unreadable>`.
+              RETURN.
+            ENDIF.
+            r_value = condense( |{ <any> }| ).
+            IF strlen( r_value ) > c_max_len.
+              r_value = |{ r_value(c_max_len) }...[{ strlen( r_value ) } chars]|.
+            ENDIF.
+
+          WHEN OTHERS.
+            "a structure is written as its components, each recorded as a
+            "variable of its own; a reference is identified by its name
+            RETURN.
+        ENDCASE.
+      CATCH cx_root.
+        r_value = `<value unreadable>`.
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+  METHOD ctx_var_text.
+
+    DATA(lv_name) = condense( CONV string( is_var-name ) ).
+
+    r_text = |{ condense( is_var-leaf ) } { lv_name }|.
+
+    DATA(lv_type) = ctx_type_name( is_var-type ).
+    IF lv_type IS NOT INITIAL.
+      r_text = |{ r_text } : { lv_type }|.
+    ENDIF.
+
+    DATA(lv_value) = ctx_value_text( is_var ).
+    IF lv_value IS NOT INITIAL.
+      r_text = |{ r_text } = { lv_value }|.
+    ENDIF.
+
+    "PATH says something only where NAME cannot: a component of an object
+    "is recorded under the instance handle
+    DATA(lv_path) = condense( is_var-path ).
+    IF lv_path IS NOT INITIAL AND lv_path <> lv_name.
+      r_text = |{ r_text } path={ lv_path }|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD ctx_trace_lines.
+
+    TYPES tt_by_step TYPE SORTED TABLE OF zcl_smd_appl=>var_table
+                       WITH NON-UNIQUE KEY step.
+
+    DATA lt_hist   TYPE tt_by_step.
+    DATA lt_known  TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
+    DATA lv_index  TYPE i.
+    DATA lv_line   TYPE string.
+    DATA lv_header TYPE xfeld.
+    DATA lv_orphan TYPE xfeld.
+
+    "MT_VARS_HIST is kept newest-first; read backwards into a table sorted
+    "by step it comes out in the order the values were recorded in
+    lv_index = lines( mt_vars_hist ).
+    WHILE lv_index > 0.
+      DATA(ls_recorded) = mt_vars_hist[ lv_index ].
+      INSERT ls_recorded INTO TABLE lt_hist.
+      lv_index = lv_index - 1.
+    ENDWHILE.
+
+    LOOP AT mt_steps INTO DATA(ls_step).
+      INSERT ls_step-step INTO TABLE lt_known.
+
+      CLEAR lv_header.
+      DATA(lv_step_line) = ctx_step_text( ls_step ).
+      IF ls_step-step >= i_from_step.
+        APPEND lv_step_line TO rt_lines.
+        lv_header = abap_true.
+      ENDIF.
+
+      LOOP AT lt_hist INTO DATA(ls_hist) WHERE step = ls_step-step.
+        IF lv_header = abap_false.
+          APPEND lv_step_line TO rt_lines.
+          lv_header = abap_true.
+        ENDIF.
+
+        lv_line = |  { ctx_var_text( ls_hist ) }|.
+        "one step can record what the caller and the callee see - then the
+        "value belongs to another frame than the step's own
+        IF ls_hist-stack <> ls_step-stacklevel.
+          lv_line = |  s{ ls_hist-stack } { ctx_var_text( ls_hist ) }|.
+        ENDIF.
+        APPEND lv_line TO rt_lines.
+      ENDLOOP.
+    ENDLOOP.
+
+    "a value recorded at a step the recording has no line for would drop
+    "out of a trace built per step - it is listed instead of lost
+    LOOP AT lt_hist INTO ls_hist.
+      IF line_exists( lt_known[ table_line = ls_hist-step ] ).
+        CONTINUE.
+      ENDIF.
+      IF lv_orphan = abap_false.
+        APPEND `values recorded at steps the trace has no line for:` TO rt_lines.
+        lv_orphan = abap_true.
+      ENDIF.
+      APPEND |  #{ ls_hist-step } s{ ls_hist-stack } { ctx_var_text( ls_hist ) }| TO rt_lines.
+    ENDLOOP.
 
   ENDMETHOD.
 
