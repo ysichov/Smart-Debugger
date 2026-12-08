@@ -1168,10 +1168,17 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             CONTINUE.
           ENDIF.
 
-          IF hist-step = hist_step AND hist-first IS INITIAL.
-            CONTINUE.
-          ENDIF.
-
+          "The rows of this stop are this stop's state: SAVE_HIST dates a row
+          "by the stop its value was read at, and the debugger reads before
+          "the line runs - so the row holds what the line before produced.
+          "Skipping them is left from the days a row was dated one stop back,
+          "and it put the whole panel a stop behind: a value appeared only at
+          "the stop after the one that wrote it. What a routine wrote with
+          "its last statement was never shown at all - that row belongs to
+          "the closing stop, and the stop after it is already the caller's
+          "frame, where the stack test above drops it. FIRST was the patch
+          "that kept the values a routine is entered with visible, and it
+          "goes with the skip.
           IF hist-del IS INITIAL.
             READ TABLE vars_history WITH KEY name = hist-name ASSIGNING FIELD-SYMBOL(<hist>).
             IF sy-subrc = 0.
