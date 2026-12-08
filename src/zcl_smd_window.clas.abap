@@ -1088,9 +1088,14 @@ CLASS zcl_smd_window IMPLEMENTATION.
     "location once, the values it recorded follow it indented
     APPEND `` TO lt_text.
     APPEND `## Trace` TO lt_text.
-    APPEND `#step s<stack> unit:line, then the values recorded at that step` &&
-           ` as "leaf name : type = value".` TO lt_text.
-    APPEND `s<n> on a value means another stack level than the step's own.` TO lt_text.
+    APPEND `#step s<stack> a<call> unit:line, then the values recorded at` &&
+           ` that step as "leaf name : type = value".` TO lt_text.
+    APPEND `a<call> is the run of that routine: the same method called again,` &&
+           ` or recursively, gets a new one, and values of one run must not be` &&
+           ` read as another's. s<n> on a value means another stack level than` &&
+           ` the step's own.` TO lt_text.
+    APPEND `A reference is written as <CLASS instance> or <unbound>, a table` &&
+           ` as its row count followed by the changed rows, capped.` TO lt_text.
     DATA(lt_trace) = mo_debugger->ctx_trace_lines( ).
     APPEND LINES OF lt_trace TO lt_text.
 

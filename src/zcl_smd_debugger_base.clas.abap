@@ -271,10 +271,13 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       ctx_is_pool_include IMPORTING i_include     TYPE clike
                           RETURNING VALUE(r_pool) TYPE xfeld.
 
-    METHODS: collect_hist_leaves IMPORTING ir_data   TYPE REF TO data
-                                           i_path    TYPE string
-                                 CHANGING  ct_leaves TYPE tt_hist_leaves,
+    "pure: it works on the passed reference only, so the context
+    "formatters - which are class-methods - can flatten a value too
+    CLASS-METHODS collect_hist_leaves IMPORTING ir_data   TYPE REF TO data
+                                                i_path    TYPE string
+                                      CHANGING  ct_leaves TYPE tt_hist_leaves.
 
+    METHODS:
       hist_leaf_matches IMPORTING is_leaf        TYPE t_hist_leaf
                                   i_operator     TYPE string
                                   i_value        TYPE string
@@ -3271,7 +3274,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD ctx_step_text.
 
-    r_text = |#{ is_step-step } s{ is_step-stacklevel } | &&
+    "the activation is the identity of this run of the routine - the same
+    "method called twice, or recursively, is two activations at the same
+    "stack level, and values of one must not be read as the other's
+    r_text = |#{ is_step-step } s{ is_step-stacklevel } a{ is_step-activation } | &&
              |{ ctx_unit_label( i_program   = is_step-program
                                 i_include   = is_step-include
                                 i_eventtype = is_step-eventtype
@@ -3354,11 +3360,49 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD ctx_value_text.
 
-    CONSTANTS c_max_len TYPE i VALUE 200.
+    CONSTANTS c_max_len   TYPE i VALUE 200.
+    CONSTANTS c_max_pairs TYPE i VALUE 12.
 
     FIELD-SYMBOLS <tab> TYPE ANY TABLE.
 
+    DATA lt_leaves TYPE tt_hist_leaves.
+    DATA lt_part   TYPE string_table.
+    DATA lv_pairs  TYPE i.
+    DATA lv_row    TYPE i.
+    DATA lv_offset TYPE i.
+    "a row of an ANY TABLE is generic - it cannot be declared inline from
+    DATA lr_row    TYPE REF TO data.
+
+    "a reference holds no value of its own, so the debugger records the
+    "instance it points to - and that one string carries all three things
+    "a polymorphism or object-reuse bug needs: whether it is bound, the
+    "class the instance really has, and which instance it is. Only where
+    "there is no value: a member of an object carries the instance too,
+    "and there the value is the point
     IF is_var-ref IS NOT BOUND.
+      IF is_var-instance IS INITIAL.
+        RETURN.
+      ENDIF.
+
+      DATA(lv_inst) = condense( is_var-instance ).
+      REPLACE ALL OCCURRENCES OF '{' IN lv_inst WITH ``.
+      REPLACE ALL OCCURRENCES OF '}' IN lv_inst WITH ``.
+      REPLACE ALL OCCURRENCES OF '*' IN lv_inst WITH ``.
+
+      IF lv_inst = 'O:initial' OR lv_inst = 'A:initial' OR lv_inst = 'R:initial'.
+        r_value = `<unbound>`.
+        RETURN.
+      ENDIF.
+
+      "{O:24*\CLASS=ZCL_CALC_LOG} - the same shape the variables tree shows
+      REPLACE ALL OCCURRENCES OF '\CLASS' IN lv_inst WITH ``.
+      REPLACE ALL OCCURRENCES OF '\PROGRAM' IN lv_inst WITH ``.
+      SPLIT lv_inst AT '=' INTO TABLE lt_part.
+      IF lines( lt_part ) > 1.
+        r_value = |<{ lt_part[ lines( lt_part ) ] } { lt_part[ 1 ] }>|.
+      ELSE.
+        r_value = |<{ lv_inst }>|.
+      ENDIF.
       RETURN.
     ENDIF.
 
@@ -3373,9 +3417,35 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             IF is_var-is_delta = abap_true.
               r_value = |<{ lines( <tab> ) } row(s) replace { is_var-delta_del } | &&
                         |from row { is_var-delta_from }>|.
+              lv_offset = is_var-delta_from - 1.
             ELSE.
               r_value = |<table, { lines( <tab> ) } row(s)>|.
             ENDIF.
+
+            "the row count alone cannot show a data-processing bug, so the
+            "rows themselves follow - capped, and the cap is on the values
+            "written, so neither a long table nor a wide row runs away
+            LOOP AT <tab> ASSIGNING FIELD-SYMBOL(<row>).
+              lv_row = lv_row + 1.
+              GET REFERENCE OF <row> INTO lr_row.
+              CLEAR lt_leaves.
+              collect_hist_leaves( EXPORTING ir_data   = lr_row
+                                             i_path    = |[{ lv_offset + lv_row }]|
+                                   CHANGING  ct_leaves = lt_leaves ).
+
+              LOOP AT lt_leaves INTO DATA(ls_leaf).
+                IF lv_pairs >= c_max_pairs.
+                  r_value = |{ r_value } ...(more)|.
+                  RETURN.
+                ENDIF.
+                lv_pairs = lv_pairs + 1.
+                DATA(lv_leaf) = condense( ls_leaf-value ).
+                IF strlen( lv_leaf ) > 40.
+                  lv_leaf = |{ lv_leaf(40) }...|.
+                ENDIF.
+                r_value = |{ r_value } { ls_leaf-path }={ lv_leaf }|.
+              ENDLOOP.
+            ENDLOOP.
 
           WHEN cl_abap_typedescr=>kind_elem.
             ASSIGN is_var-ref->* TO FIELD-SYMBOL(<any>).

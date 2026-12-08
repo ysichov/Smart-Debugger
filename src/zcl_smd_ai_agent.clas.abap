@@ -291,7 +291,7 @@ METHOD build_prompt.
       append_line( EXPORTING i_line = `` CHANGING ct_lines = lt_lines ).
       append_line(
         EXPORTING
-          i_line = `Trace: #step s<stack> unit:line, and under each step the ` &&
+          i_line = `Trace: #step s<stack> a<call> unit:line, and under each step the ` &&
                    `values recorded there as "leaf name : type = value". ` &&
                    `s<n> on a value means another stack level than the step's ` &&
                    `own. A step older than the last 50 appears only when a ` &&
@@ -303,7 +303,12 @@ METHOD build_prompt.
                    `and is evidence like any other; a structure or a ` &&
                    `reference is not listed on its own, only the fields ` &&
                    `under it. Of SYST only the fields that decide a branch ` &&
-                   `or carry a message are kept.`
+                   `or carry a message are kept. a<call> is the run of that ` &&
+                   `routine - the same method called again, or recursively, ` &&
+                   `gets a new one, and values of one run must not be read as ` &&
+                   `another's. A reference is written as <CLASS instance> or ` &&
+                   `<unbound>, a table as its row count followed by the ` &&
+                   `changed rows, capped.`
         CHANGING
           ct_lines = lt_lines ).
 
