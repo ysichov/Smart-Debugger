@@ -1167,27 +1167,39 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   METHOD copy_context.
 
-    DATA lv_rc TYPE i.
+    "a flat character table, not a STRING_TABLE: with a string line type
+    "the call never came back from the GUI. The width is the table's, so
+    "a longer line is split over rows rather than cut off
+    DATA lt_clip TYPE STANDARD TABLE OF text1024.
+    DATA lv_rc   TYPE i.
 
     DATA(lt_text) = context_text( ).
     CHECK lt_text IS NOT INITIAL.
+
+    LOOP AT lt_text INTO DATA(lv_line).
+      WHILE strlen( lv_line ) > 1024.
+        APPEND lv_line(1024) TO lt_clip.
+        SHIFT lv_line LEFT BY 1024 PLACES.
+      ENDWHILE.
+      APPEND lv_line TO lt_clip.
+    ENDLOOP.
 
     "DATA is declared EXPORTING by CL_GUI_FRONTEND_SERVICES, so the table
     "the caller fills is passed with IMPORTING - the method sends it on to
     "the GUI
     cl_gui_frontend_services=>clipboard_export(
       IMPORTING
-        data = lt_text
+        data   = lt_clip
       CHANGING
-        rc   = lv_rc
+        rc     = lv_rc
       EXCEPTIONS
-        OTHERS = 1 ).
-    IF sy-subrc <> 0 OR lv_rc <> 0.
-      MESSAGE |Could not put the debug context on the clipboard (rc={ lv_rc })| TYPE 'S' DISPLAY LIKE 'E'.
+        OTHERS = 4 ).
+    IF sy-subrc <> 0.
+      MESSAGE 'Could not access the clipboard' TYPE 'S' DISPLAY LIKE 'E'.
       RETURN.
     ENDIF.
 
-    MESSAGE |Debug context on the clipboard: { lines( lt_text ) } lines| TYPE 'S'.
+    MESSAGE |Debug context copied to clipboard ({ lines( lt_clip ) } lines)| TYPE 'S'.
 
   ENDMETHOD.
 
