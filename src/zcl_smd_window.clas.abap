@@ -226,6 +226,11 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       "! that it can be read outside the debugger or handed to a model
       "! other than the one behind the AI panel. Nothing is cut short.
       export_context,
+      "! The same context on the clipboard instead of in a file.
+      copy_context,
+      "! The exported context as lines - shared by the file and the
+      "! clipboard variant. Empty when no debugger session is bound.
+      context_text RETURNING VALUE(rt_text) TYPE string_table,
       create_code_viewer,
       show_stack.
 
@@ -627,6 +632,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'AI' icon = CONV #( icon_wizard ) quickinfo = 'AI debugger agent' text = 'AI' )
      ( function = 'AI_LOG' icon = CONV #( icon_list ) quickinfo = 'AI call/action log' text = 'AI Log' )
      ( function = 'EXPCTX' icon = CONV #( icon_export ) quickinfo = 'Export the whole debug context - source, steps, variables, change history - to a file' text = 'Export' )
+     ( function = 'CPYCTX' icon = CONV #( icon_system_copy ) quickinfo = 'Put the same debug context on the clipboard instead of writing a file' text = 'To buffer' )
      ( butn_type = 3  )
      ( function = 'F5' icon = CONV #( icon_debugger_step_into ) quickinfo = 'Step into' text = 'Step into' )
      ( function = 'F6' icon = CONV #( icon_debugger_step_over ) quickinfo = 'Step over' text = 'Step over' )
@@ -1013,15 +1019,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD export_context.
-
-    DATA lt_text TYPE string_table.
-    DATA lv_name TYPE string.
-    DATA lv_path TYPE string.
-    DATA lv_full TYPE string.
-    DATA lv_action TYPE i.
+  METHOD context_text.
 
     CHECK mo_debugger IS BOUND.
+
+    DATA lt_text TYPE string_table.
 
     APPEND `# Smart Debugger context` TO lt_text.
     APPEND |Exported { sy-datum DATE = ISO } { sy-uzeit TIME = ISO } | &&
@@ -1042,6 +1044,14 @@ CLASS zcl_smd_window IMPLEMENTATION.
            ` source-reading, not evidence. Name the step, the variable and the` &&
            ` value from the trace that prove what you claim, or say plainly that` &&
            ` the recording does not prove it.` TO lt_text.
+    APPEND `The trace records deltas: a value is listed when the variable` &&
+           ` enters scope and after that only at the steps where it changed.` &&
+           ` A step that does not list a variable did not change it - carry` &&
+           ` the last listed value forward within the same scope.` TO lt_text.
+    APPEND `An empty value is written as '' and is evidence like any other.` &&
+           ` A structure or a reference is not listed on its own, only the` &&
+           ` fields under it. Of SYST only the fields that decide a branch or` &&
+           ` carry a message are kept; the rest of it is not recorded here.` TO lt_text.
     APPEND `Answer with the diagnosis, that evidence, and the fix you suggest.` TO lt_text.
     APPEND `` TO lt_text.
     APPEND |Current step: { mo_debugger->m_step }, | &&
@@ -1101,6 +1111,21 @@ CLASS zcl_smd_window IMPLEMENTATION.
       ENDLOOP.
     ENDIF.
 
+    rt_text = lt_text.
+
+  ENDMETHOD.
+
+
+  METHOD export_context.
+
+    DATA lv_name TYPE string.
+    DATA lv_path TYPE string.
+    DATA lv_full TYPE string.
+    DATA lv_action TYPE i.
+
+    DATA(lt_text) = context_text( ).
+    CHECK lt_text IS NOT INITIAL.
+
     cl_gui_frontend_services=>file_save_dialog(
       EXPORTING
         window_title         = 'Export debug context'
@@ -1136,6 +1161,33 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDIF.
 
     MESSAGE |Debug context written to { lv_full }| TYPE 'S'.
+
+  ENDMETHOD.
+
+
+  METHOD copy_context.
+
+    DATA lv_rc TYPE i.
+
+    DATA(lt_text) = context_text( ).
+    CHECK lt_text IS NOT INITIAL.
+
+    "DATA is declared EXPORTING by CL_GUI_FRONTEND_SERVICES, so the table
+    "the caller fills is passed with IMPORTING - the method sends it on to
+    "the GUI
+    cl_gui_frontend_services=>clipboard_export(
+      IMPORTING
+        data = lt_text
+      CHANGING
+        rc   = lv_rc
+      EXCEPTIONS
+        OTHERS = 1 ).
+    IF sy-subrc <> 0 OR lv_rc <> 0.
+      MESSAGE |Could not put the debug context on the clipboard (rc={ lv_rc })| TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    MESSAGE |Debug context on the clipboard: { lines( lt_text ) } lines| TYPE 'S'.
 
   ENDMETHOD.
 
@@ -1482,6 +1534,10 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
       WHEN 'EXPCTX'.
         export_context( ).
+        RETURN.
+
+      WHEN 'CPYCTX'.
+        copy_context( ).
         RETURN.
 
       WHEN 'SETTINGS'.

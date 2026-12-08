@@ -295,7 +295,15 @@ METHOD build_prompt.
                    `values recorded there as "leaf name : type = value". ` &&
                    `s<n> on a value means another stack level than the step's ` &&
                    `own. A step older than the last 50 appears only when a ` &&
-                   `value was recorded at it; every recorded value is listed.`
+                   `value was recorded at it; every recorded value is listed. ` &&
+                   `The trace records deltas: a value is listed when the ` &&
+                   `variable enters scope and after that only at the steps ` &&
+                   `where it changed, so carry the last listed value forward ` &&
+                   `within the same scope. An empty value is written as '' ` &&
+                   `and is evidence like any other; a structure or a ` &&
+                   `reference is not listed on its own, only the fields ` &&
+                   `under it. Of SYST only the fields that decide a branch ` &&
+                   `or carry a message are kept.`
         CHANGING
           ct_lines = lt_lines ).
 

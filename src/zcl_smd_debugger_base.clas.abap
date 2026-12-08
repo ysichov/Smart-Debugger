@@ -3188,7 +3188,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                        ( low = `SYST-MSGV1` )
                        ( low = `SYST-MSGV2` )
                        ( low = `SYST-MSGV3` )
-                       ( low = `SYST-MSGV4` ) ).
+                       ( low = `SYST-MSGV4` )
+                       ( low = `SYST-MANDT` ) ).
 
   ENDMETHOD.
 
@@ -3206,11 +3207,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
-    "a row without a value of its own is not evidence: a structure and a
-    "reference carry none - their components are recorded separately - and
-    "a blank character field prints nothing. A value that did not change is
-    "not in the recording to begin with, so what is left here is the empty
-    "one that was never filled
+    "what is left out is only a row that has no value of its own: a
+    "structure and a reference carry none, their components and values are
+    "recorded separately. An empty elementary value is kept and written as
+    "'' - see CTX_VALUE_TEXT
     IF ctx_value_text( is_var ) IS INITIAL.
       CLEAR r_keep.
     ENDIF.
@@ -3384,6 +3384,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
               RETURN.
             ENDIF.
             r_value = condense( |{ <any> }| ).
+            IF r_value IS INITIAL.
+              "an empty value is evidence as much as any other: a reader
+              "has to tell a field that was never filled, or that was just
+              "cleared, from one the step never recorded
+              r_value = `''`.
+              RETURN.
+            ENDIF.
             IF strlen( r_value ) > c_max_len.
               r_value = |{ r_value(c_max_len) }...[{ strlen( r_value ) } chars]|.
             ENDIF.
