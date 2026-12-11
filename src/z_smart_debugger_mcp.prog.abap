@@ -106,7 +106,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_click.
-    CHECK busy = abap_false AND output IS BOUND AND snapshot-status <> 'ended'.
+    CHECK busy = abap_false AND output IS BOUND.
     CHECK fcode = 'SMD_MCP_V1' OR snapshot-status = 'stopped'.
     busy = abap_true.
     TRY.
@@ -122,7 +122,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
               advance( fcode ).
           ENDCASE.
         ENDIF.
-        IF snapshot-status <> 'ended'.
+        IF fcode = 'SMD_MCP_V1' OR snapshot-status <> 'ended'.
           publish( 'stopped' ).
         ENDIF.
       CATCH cx_root INTO DATA(error).
@@ -298,7 +298,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD end.
-    publish( 'ended' ).
+    "SINGLE_RUN ends the script invocation after break( ), not the debuggee.
+    "Keep the snapshot and toolbar alive. collect detects an empty stack.
   ENDMETHOD.
 
   METHOD on_close.
