@@ -171,7 +171,8 @@ METHOD build_prompt.
     DATA lv_history_instruction TYPE string.
 
     lv_newline = cl_abap_char_utilities=>newline.
-    lv_history_instruction = `MANDATORY FIRST ACTION: analyze the Trace - the values recorded under each step - against the source before proposing any breakpoint or step. If the Trace proves the defect, report it as confirmed immediately; do not set a breakpoint.`.
+    lv_history_instruction = `MANDATORY FIRST ACTION: analyze the Trace - the values recorded under each step - against the source before proposing any breakpoint or step. ` &&
+      `If the Trace proves the defect, report it as confirmed immediately; do not set a breakpoint.`.
 
     append_line( EXPORTING i_line = |Task: { i_task }| CHANGING ct_lines = lt_lines ).
     append_line(

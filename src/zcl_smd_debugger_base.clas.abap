@@ -258,6 +258,12 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       ctx_value_text IMPORTING is_var         TYPE zcl_smd_appl=>var_table
                      RETURNING VALUE(r_value) TYPE string.
 
+  PROTECTED SECTION.
+
+    "The caller supplies MS_STACK and MS_STACK_PREV. No GUI access here.
+    METHODS record_step IMPORTING i_marker TYPE tpda_sc_line OPTIONAL
+                                  i_last   TYPE xfeld OPTIONAL.
+
   PRIVATE SECTION.
 
     METHODS note_activation.
@@ -1326,6 +1332,33 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD record_step.
+    note_activation( ).
+    GET TIME.
+    IF i_marker IS NOT INITIAL.
+      ADD 1 TO m_step.
+      APPEND INITIAL LINE TO mt_steps ASSIGNING FIELD-SYMBOL(<marker>).
+      MOVE-CORRESPONDING ms_stack TO <marker>.
+      <marker>-activation = m_act_now.
+      <marker>-line = i_marker.
+      <marker>-time = sy-uzeit.
+      <marker>-step = m_step.
+    ENDIF.
+
+    ADD 1 TO m_step.
+    m_hist_step = m_step.
+    APPEND INITIAL LINE TO mt_steps ASSIGNING FIELD-SYMBOL(<step>).
+    MOVE-CORRESPONDING ms_stack TO <step>.
+    <step>-activation = m_act_now.
+    <step>-time = sy-uzeit.
+    <step>-step = m_step.
+    IF mv_stack_changed = abap_true AND ms_stack_prev-stacklevel < ms_stack-stacklevel.
+      <step>-first = abap_true.
+    ENDIF.
+    <step>-last = i_last.
+    CLEAR is_step.
+  ENDMETHOD.
+
   METHOD run_script.
 
     DATA: type TYPE string.
@@ -1340,17 +1373,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         READ TABLE mo_window->mt_stack INDEX 1 ASSIGNING FIELD-SYMBOL(<stack>).
         <stack>-step = m_step.
         ms_stack = <stack>.
-        note_activation( ).
 
         CALL METHOD cl_tpda_script_bp_services=>get_all_bps RECEIVING p_bps_it = mo_window->mt_breaks.
 
         IF is_step = abap_true.
-          ADD 1 TO m_step.
-          m_hist_step = m_step.
-          GET TIME.
-          "add missed ELSE/ENDIF/ENDCASE
-          IF m_step > 2.
-            READ TABLE mt_steps INDEX m_step - 1 INTO DATA(one_step).
+          "Only the interactive source viewer supplies synthetic control-flow lines.
+          DATA marker_line TYPE tpda_sc_line.
+          IF m_step >= 2.
+            READ TABLE mt_steps INDEX m_step INTO DATA(one_step).
 
             IF ms_stack-line > one_step-line.
               READ TABLE mo_window->mt_source WITH KEY include = ms_stack-include INTO DATA(source).
@@ -1362,30 +1392,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
                 IF key-name = 'ELSE' OR key-name = 'ENDIF' OR key-name = 'ENDCASE'.
 
-                  APPEND INITIAL LINE TO mt_steps ASSIGNING FIELD-SYMBOL(<step>).
-                  MOVE-CORRESPONDING ms_stack TO <step>.
-                  <step>-activation = m_act_now.
-                  <step>-line = key-line.
-                  <step>-time = sy-uzeit.
-                  <step>-step = m_step.
-                  ADD 1 TO m_step.
+                  marker_line = key-line.
                 ENDIF.
               ENDIF.
             ENDIF.
           ENDIF.
 
-          APPEND INITIAL LINE TO mt_steps ASSIGNING <step>.
-          MOVE-CORRESPONDING ms_stack TO <step>.
-          <step>-activation = m_act_now.
-          <step>-time = sy-uzeit.
-          <step>-step = m_step.
-          CLEAR is_step.
-          IF mv_stack_changed = abap_true AND  ms_stack_prev-stacklevel < ms_stack-stacklevel.
-            <step>-first = abap_true.
-          ENDIF.
-          IF mo_window->m_prg-flag_eoev = abap_true.
-            <step>-last = abap_true.
-          ENDIF.
+          record_step( i_marker = marker_line i_last = mo_window->m_prg-flag_eoev ).
+        ELSE.
+          note_activation( ).
         ENDIF.
 
         "Show the exact step before variable collection, which may itself
@@ -2474,7 +2489,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           name2(100),
           full_name  TYPE string.
 
-    CHECK m_hist_step = m_step AND mo_window->m_direction IS INITIAL.
+    CHECK m_hist_step = m_step.
+    IF mo_window IS BOUND.
+      CHECK mo_window->m_direction IS INITIAL.
+    ENDIF.
     IF ir_up IS SUPPLIED.
       ASSIGN ir_up->* TO FIELD-SYMBOL(<ir_up>).
       IF sy-subrc <> 0.
