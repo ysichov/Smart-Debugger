@@ -163,8 +163,6 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mt_breaks              TYPE tpda_bp_persistent_it,
           mt_watch               TYPE tt_watch,
           mt_coverage            TYPE tt_watch,
-          m_hist_depth           TYPE i,
-          m_start_stack          TYPE i,
           mt_source              TYPE STANDARD  TABLE OF ts_progs,
           mt_params              TYPE STANDARD  TABLE OF ts_params,
           mt_locals_set          TYPE STANDARD TABLE OF ts_locals,
@@ -241,9 +239,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     super->constructor( ).
     mo_debugger = i_debugger.
     m_history = m_zcode = m_varhist = '01'.
-    m_hist_depth = 9.
 
-    mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer beta v. 0.9' i_width = 1400 i_hight = 400 ).
+    mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer v. 2.0' i_width = 1400 i_hight = 400 ).
     SET HANDLER on_box_close FOR mo_box.
     "row 1 toolbar, row 2 the history-search strip (collapsed until the
     "Search button is pressed), row 3 code + variables, row 4 stack
@@ -596,7 +593,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'F8' icon = CONV #( icon_debugger_continue ) quickinfo = 'to the next Breakpoint' text = 'Continue' )
      ( function = 'DIRECTION' icon = CONV #( icon_column_right ) quickinfo = 'Forward' text = 'Forward' )
      ( butn_type = 3  )
-     ( function = 'DEPTH' icon = CONV #( icon_next_hierarchy_level ) quickinfo = 'History depth level' text = |Depth { m_hist_depth }| )
      ( function = 'VARS' text = 'Variables' quickinfo = 'Show or hide all variable areas' )
      ( function = 'VSTACK' text = 'Stack' quickinfo = 'Show or hide the call stack' )
      ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
@@ -1197,14 +1193,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
         ENDIF.
 
-      WHEN 'DEPTH'.
-        IF m_hist_depth < 9.
-          ADD 1 TO m_hist_depth.
-        ELSE.
-          CLEAR m_hist_depth.
-        ENDIF.
-        mo_toolbar->set_button_info( EXPORTING fcode = 'DEPTH' text = |Depth { m_hist_depth }| ).
-
       WHEN 'LIVEDBG'.
         "Open the recorded calls graph for playback.
         IF mo_debugger->mo_live_graph IS INITIAL.
@@ -1310,10 +1298,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDCASE.
 
     IF m_direction IS INITIAL AND mo_debugger->m_hist_step = mo_debugger->m_step.
-      IF fcode = 'F8'.
-        m_start_stack = stack-stacklevel.
-
-      ENDIF.
       CASE fcode.
         WHEN 'F5' OR 'F6' OR 'F6END' OR 'F6BEG' OR 'F7' OR 'F8'.
 

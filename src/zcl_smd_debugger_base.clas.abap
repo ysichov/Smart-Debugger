@@ -1982,14 +1982,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         IF mo_window->m_debug_button = 'F6BEG' AND m_target_stack = ms_stack-stacklevel.
           stop = abap_true.
-        ELSE.
-          IF mo_window->m_history IS NOT INITIAL.
-            IF ms_stack-stacklevel = mo_window->m_hist_depth +  mo_window->m_start_stack.
-              "f6( )."to refactor
-            ELSE.
-              "f5( )."to refactor
-            ENDIF.
-          ENDIF.
         ENDIF.
       ENDIF.
     ELSE.
@@ -2222,7 +2214,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ELSE.
             "always dive with F5 (which itself steps OUT of standard code via
             "F7 only). The former depth cap did F6 (step over) beyond
-            "m_hist_depth, which stepped over - and thus dropped - Z methods
+            "its limit, which stepped over - and thus dropped - Z methods
             "deeper than the limit, leaving gaps in the call graph.
             stop = f5( ).
           ENDIF.

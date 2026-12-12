@@ -592,8 +592,6 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
           mt_breaks              TYPE tpda_bp_persistent_it,
           mt_watch               TYPE tt_watch,
           mt_coverage            TYPE tt_watch,
-          m_hist_depth           TYPE i,
-          m_start_stack          TYPE i,
           mt_source              TYPE STANDARD  TABLE OF ts_progs,
           mt_params              TYPE STANDARD  TABLE OF ts_params,
           mt_locals_set          TYPE STANDARD TABLE OF ts_locals,
@@ -3820,9 +3818,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     super->constructor( ).
     mo_debugger = i_debugger.
     m_history = m_zcode = m_varhist = '01'.
-    m_hist_depth = 9.
 
-    mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer beta v. 0.9' i_width = 1400 i_hight = 400 ).
+    mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer v. 2.0' i_width = 1400 i_hight = 400 ).
     SET HANDLER on_box_close FOR mo_box.
     "row 1 toolbar, row 2 the history-search strip (collapsed until the
     "Search button is pressed), row 3 code + variables, row 4 stack
@@ -4167,7 +4164,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'F8' icon = CONV #( icon_debugger_continue ) quickinfo = 'to the next Breakpoint' text = 'Continue' )
      ( function = 'DIRECTION' icon = CONV #( icon_column_right ) quickinfo = 'Forward' text = 'Forward' )
      ( butn_type = 3  )
-     ( function = 'DEPTH' icon = CONV #( icon_next_hierarchy_level ) quickinfo = 'History depth level' text = |Depth { m_hist_depth }| )
      ( function = 'VARS' text = 'Variables' quickinfo = 'Show or hide all variable areas' )
      ( function = 'VSTACK' text = 'Stack' quickinfo = 'Show or hide the call stack' )
      ( COND #( WHEN zcl_smd_appl=>is_mermaid_active = abap_true
@@ -4759,14 +4755,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
         ENDIF.
 
-      WHEN 'DEPTH'.
-        IF m_hist_depth < 9.
-          ADD 1 TO m_hist_depth.
-        ELSE.
-          CLEAR m_hist_depth.
-        ENDIF.
-        mo_toolbar->set_button_info( EXPORTING fcode = 'DEPTH' text = |Depth { m_hist_depth }| ).
-
       WHEN 'LIVEDBG'.
         "Open the recorded calls graph for playback.
         IF mo_debugger->mo_live_graph IS INITIAL.
@@ -4870,10 +4858,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDCASE.
 
     IF m_direction IS INITIAL AND mo_debugger->m_hist_step = mo_debugger->m_step.
-      IF fcode = 'F8'.
-        m_start_stack = stack-stacklevel.
-
-      ENDIF.
       CASE fcode.
         WHEN 'F5' OR 'F6' OR 'F6END' OR 'F6BEG' OR 'F7' OR 'F8'.
 
@@ -20344,14 +20328,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         IF mo_window->m_debug_button = 'F6BEG' AND m_target_stack = ms_stack-stacklevel.
           stop = abap_true.
-        ELSE.
-          IF mo_window->m_history IS NOT INITIAL.
-            IF ms_stack-stacklevel = mo_window->m_hist_depth +  mo_window->m_start_stack.
-              "f6( )."to refactor
-            ELSE.
-              "f5( )."to refactor
-            ENDIF.
-          ENDIF.
         ENDIF.
       ENDIF.
     ELSE.
@@ -20584,7 +20560,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ELSE.
             "always dive with F5 (which itself steps OUT of standard code via
             "F7 only). The former depth cap did F6 (step over) beyond
-            "m_hist_depth, which stepped over - and thus dropped - Z methods
+            "its limit, which stepped over - and thus dropped - Z methods
             "deeper than the limit, leaving gaps in the call graph.
             stop = f5( ).
           ENDIF.
@@ -23217,7 +23193,7 @@ ENDCLASS.
 *  & Smart  Debugger (Project ARIADNA - Advanced Reverse Ingeneering Abap Debugger with New Analytycs )
 *  & Multi-windows program for viewing all objects and data structures in debug
 *  &---------------------------------------------------------------------*
-*  & version: beta 0.9.600
+*  & version: 2.0
 *  & Git https://github.com/ysichov/SDDE
 *  & RU description - https://ysychov.wordpress.com/2020/07/27/abap-simple-debugger-data-explorer/
 *  & EN description - https://github.com/ysichov/SDDE/wiki
@@ -23312,8 +23288,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-12T12:24:57.959Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-12T12:24:57.959Z`.
+* abapmerge 0.16.7 - 2026-12-12T12:58:56.319Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-12T12:58:56.319Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
