@@ -150,7 +150,7 @@ The agent runs your report, records it with Smart Debugger and explains the resu
 VS Code and SAP GUI.
 
 1. Do steps 1–3 of [Set up](#set-up) once: save the script `Z_SMART_DEBUGGER_MCP`, enable SAP GUI
-   Scripting and build `sap-gui-mcp.exe`.
+   Scripting and download `sap-gui-mcp.exe`.
 2. Install [VERTEX](https://marketplace.visualstudio.com/items?itemName=YuriiSychov.vertex-abap) in
    VS Code and choose a provider and model in **LLM Providers**. In the VS Code settings, set
    `vertex.chat.sapGuiMcpPath` to the full path of `sap-gui-mcp.exe`.
@@ -461,8 +461,8 @@ AI assistant  ──MCP──  SAP-GUI-MCP  ──SAP GUI Scripting──  Z_SMA
      `vertex.chat.sapGuiMcpScript` in VERTEX, or the environment variable `SMD_MCP_SCRIPT` in the
      configuration of another MCP client.
 2. Enable SAP GUI Scripting on the SAP system and in SAP GUI.
-3. Clone [SAP-GUI-MCP](https://github.com/ysichov/SAP-GUI-MCP) and run `build.ps1` (64-bit Windows,
-   .NET Framework 4.8). It builds `sap-gui-mcp.exe`.
+3. Download [`sap-gui-mcp.exe`](https://github.com/ysichov/SAP-GUI-MCP/raw/main/sap-gui-mcp.exe) from
+   [SAP-GUI-MCP](https://github.com/ysichov/SAP-GUI-MCP) (64-bit Windows, .NET Framework 4.8).
 4. Register the server in your MCP client:
 
    ```json
