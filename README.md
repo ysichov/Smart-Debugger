@@ -5,7 +5,7 @@
 **Project ARIADNA** — *Advanced Reverse Engineering ABAP Debugger with New Analytics*
 Version: beta 0.9.600 · SAP GUI debugger script · no modification of the inspected code
 
-<img width="621" height="616" alt="Smart Debugger" src="https://github.com/user-attachments/assets/dd3108d6-a3ee-4a2e-9a0b-66b91cb03e9b" />
+<img width="621" alt="Smart Debugger²" src="docs/smart-debugger-2.png" />
 
 Smart Debugger is a **debugger script** for the SAP GUI New Debugger. It opens its own multi-window
 workspace that shows *all* variables, structures, internal tables and object instances of the current
