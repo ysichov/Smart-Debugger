@@ -23694,6 +23694,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD read_values.
     CLEAR names.
+    "Read debuggee system fields explicitly; locals/globals omit SYST.
+    "Keep the same names as the full Smart Debugger history.
+    DATA(system_fields) = ctx_syst_keep( ).
+    LOOP AT system_fields INTO DATA(system_field).
+      add_variable( system_field-low ).
+    ENDLOOP.
     TRY.
         DATA(locals) = cl_tpda_script_data_descr=>locals( ).
         LOOP AT locals INTO DATA(local).
