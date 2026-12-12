@@ -53,13 +53,10 @@ abapmerge --version
 The standalone program combines:
 - `z_smart_debugger.prog.abap` (main entry point, renamed to `z_smart_debugger_script.prog.abap`
   during the build so abapmerge matches its `REPORT z_smart_debugger_script.` statement)
-- All remaining `zcl_smd_*.clas.abap` classes
+- All `zcl_smd_*.clas.abap` classes
 - All interfaces and helper classes
 
 **Excluded:**
-- `zcl_smd_ai_agent` and `zcl_smd_aitool_breakpoint` — they depend on ~40 classes of the separate
-  ABAP-AI-Code repo. The AI wiring inside `zcl_smd_window` is stripped from the working copy by
-  `strip_ai_support.py`, so the merged program still compiles. **The standalone build has no AI support.**
 - `z_smart_debugger_standalone.prog.abap` itself
 - Documentation files
 - Test/example programs
@@ -69,7 +66,7 @@ The standalone program combines:
 - Classes are reordered by cross-references (`fix_class_ref_order.py`); abapmerge only orders by
   `INHERITING FROM`
 
-Only the working copy under `/c/soft/GitHub/src` is touched — the repository files keep full AI support.
+Only the working copy under `/c/soft/GitHub/src` is touched.
 
 ## Output
 
@@ -91,8 +88,7 @@ files are serialized in lower case):
 grep -cEi "^class +zcl_smd_[a-z_]+ +implementation" src/z_smart_debugger_standalone.prog.abap
 ```
 
-Should equal the number of `src/zcl_smd_*.clas.abap` files **minus the two AI classes** that the
-build excludes (currently 17).
+Should equal the number of `src/zcl_smd_*.clas.abap` files (currently 24).
 
 ## Troubleshooting
 

@@ -190,7 +190,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       arm_live_search IMPORTING it_crit TYPE tt_hist_crit,
       disarm_live_search,
 
-      "! One step of the AI context: #step s<stack> unit:line, and the
+      "! One step of the exported context: #step s<stack> unit:line, and the
       "! event only when the unit name does not already carry it - a
       "! method's name is part of the label, START-OF-SELECTION is not.
       ctx_step_text IMPORTING is_step       TYPE zcl_smd_appl=>t_step_counter
@@ -203,25 +203,21 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       ctx_include_label IMPORTING i_include      TYPE clike
                         RETURNING VALUE(r_label) TYPE string,
 
-      "! The recording for the AI context: one line per step, the variables
-      "! recorded at that step underneath it, oldest step first. Steps below
-      "! I_FROM_STEP are listed only when a value was recorded at them - the
-      "! live prompt wants the recent control flow but every recorded value,
-      "! which is the evidence it reasons from.
-      ctx_trace_lines IMPORTING i_from_step     TYPE i DEFAULT 0
-                      RETURNING VALUE(rt_lines) TYPE string_table.
+      "! The recording for the exported context: one line per step, the
+      "! variables recorded at that step underneath it, oldest step first.
+      ctx_trace_lines RETURNING VALUE(rt_lines) TYPE string_table.
 
     TYPES tt_name_range TYPE RANGE OF string.
 
     CLASS-METHODS:
-      "! The system fields worth recording and worth putting in a prompt:
+      "! The system fields worth recording and worth exporting:
       "! the ones that decide a branch and the message a failed call left
       "! behind. Used both when the System variables snapshot is off - then
-      "! these are recorded on their own - and as the filter of the AI
-      "! context when it is on.
+      "! these are recorded on their own - and as the filter of the
+      "! exported context when it is on.
       ctx_syst_keep RETURNING VALUE(rt_keep) TYPE tt_name_range,
 
-      "! Blank when the variable does not belong in the AI context. With
+      "! Blank when the variable does not belong in the exported context. With
       "! the System variables snapshot on, the whole of SYST is recorded:
       "! 170 rows per frame change of printer parameters, window
       "! coordinates, ULINE, ABCDE and TVAR0..9 that say nothing about a
@@ -238,7 +234,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
                                i_eventname    TYPE clike OPTIONAL
                      RETURNING VALUE(r_label) TYPE string,
 
-      "! One variable of the AI context: leaf, name, short type, value.
+      "! One variable of the exported context: leaf, name, short type, value.
       "! PATH is printed only when it differs from the name - for a plain
       "! variable it is the same string twice.
       ctx_var_text IMPORTING is_var        TYPE zcl_smd_appl=>var_table
@@ -3530,7 +3526,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     DATA lt_known  TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
     DATA lv_index  TYPE i.
     DATA lv_line   TYPE string.
-    DATA lv_header TYPE xfeld.
     DATA lv_orphan TYPE xfeld.
 
     "MT_VARS_HIST is kept newest-first; read backwards into a table sorted
@@ -3545,21 +3540,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     LOOP AT mt_steps INTO DATA(ls_step).
       INSERT ls_step-step INTO TABLE lt_known.
 
-      CLEAR lv_header.
-      DATA(lv_step_line) = ctx_step_text( ls_step ).
-      IF ls_step-step >= i_from_step.
-        APPEND lv_step_line TO rt_lines.
-        lv_header = abap_true.
-      ENDIF.
+      APPEND ctx_step_text( ls_step ) TO rt_lines.
 
       LOOP AT lt_hist INTO DATA(ls_hist) WHERE step = ls_step-step.
         IF ctx_in_context( ls_hist ) = abap_false.
           CONTINUE.
-        ENDIF.
-
-        IF lv_header = abap_false.
-          APPEND lv_step_line TO rt_lines.
-          lv_header = abap_true.
         ENDIF.
 
         lv_line = |  { ctx_var_text( ls_hist ) }|.

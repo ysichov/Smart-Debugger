@@ -82,7 +82,9 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     DATA page_offset TYPE i.
     DATA estimated_bytes TYPE int8.
     DATA names TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
+    METHODS send IMPORTING json TYPE string.
     METHODS send_page.
+    METHODS send_source.
     DATA box TYPE REF TO cl_gui_dialogbox_container.
     DATA bar TYPE REF TO cl_gui_toolbar.
     DATA request TYPE REF TO cl_gui_textedit.
@@ -94,6 +96,10 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     METHODS collect RAISING cx_root.
     METHODS run_to RAISING cx_root.
     METHODS advance IMPORTING action TYPE ui_func RAISING cx_root.
+    METHODS step IMPORTING command TYPE i RAISING cx_root.
+    DATA control TYPE REF TO cl_tpda_control.
+    "The debuggee is gone. Any further debugger call would close this window.
+    DATA ended TYPE abap_bool.
     METHODS capture_stop IMPORTING frame TYPE ty_frame.
     METHODS export_history.
     DATA reason TYPE string.
@@ -129,7 +135,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'F8' text = 'F8 Trace' )
                        ( function = 'RUN_TO' text = 'Run to' )
                        ( function = 'FAST' text = 'Continue' )
-                       ( function = 'MCP_PAGE' text = 'Page' ) ).
+                       ( function = 'MCP_PAGE' text = 'Page' )
+                       ( function = 'MCP_SOURCE' text = 'Source' )
+                       ( function = 'MCP_CLOSE' text = 'Close' ) ).
     bar->add_button_group( buttons ).
     DATA events TYPE cntl_simple_events.
     APPEND VALUE #( eventid = bar->m_id_function_selected ) TO events.
@@ -158,6 +166,16 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       send_page( ).
       RETURN.
     ENDIF.
+    IF ended = abap_true.
+      "The last block is on the panel. The server closes the window after reading it.
+      CASE fcode.
+        WHEN 'MCP_SOURCE'.
+          send_source( ).
+        WHEN 'MCP_CLOSE'.
+          cl_tpda_ctrl_handler=>handle_comm_dbgsess_ended( ).
+      ENDCASE.
+      RETURN.
+    ENDIF.
     CHECK fcode = 'SMD_MCP_V1' OR snapshot-status = 'stopped'.
     busy = abap_true.
     TRY.
@@ -170,14 +188,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
               run_to( ).
             WHEN 'FAST'.
               reason = 'continue'.
-              debugger_controller->debug_step( p_command = cl_tpda_script_debugger_ctrl=>debug_continue ).
+              step( cl_tpda_script_debugger_ctrl=>debug_continue ).
             WHEN OTHERS.
               advance( fcode ).
           ENDCASE.
         ENDIF.
-        IF fcode = 'SMD_MCP_V1' OR snapshot-status <> 'ended'.
-          publish( 'stopped' ).
-        ENDIF.
+        publish( COND #( WHEN ended = abap_true THEN `ended` ELSE `stopped` ) ).
       CATCH cx_root INTO DATA(error).
         publish( state = 'error' detail = error->get_text( ) ).
     ENDTRY.
@@ -211,7 +227,37 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       title = |{ title } { pos-program }:{ pos-line } { pos-eventname }|.
     ENDIF.
     box->set_caption( title ).
-    DATA(json) = /ui2/cl_json=>serialize( data = snapshot ).
+    send( /ui2/cl_json=>serialize( data = snapshot ) ).
+  ENDMETHOD.
+
+  METHOD send_source.
+    "For a system without ADT: the sources of the includes named in the request
+    "field. A source that cannot be read comes back without lines.
+    TYPES: BEGIN OF ty_source,
+             include TYPE progname,
+             lines TYPE string_table,
+           END OF ty_source.
+    DATA: BEGIN OF answer,
+            protocol TYPE string,
+            revision TYPE i,
+            sources TYPE STANDARD TABLE OF ty_source WITH EMPTY KEY,
+          END OF answer.
+    DATA includes TYPE string_table.
+    DATA payload TYPE string.
+    request->get_textstream( IMPORTING text = payload ).
+    cl_gui_cfw=>flush( ).
+    /ui2/cl_json=>deserialize( EXPORTING json = payload CHANGING data = includes ).
+    snapshot-revision = snapshot-revision + 1.
+    answer-protocol = 'smd-source/1'.
+    answer-revision = snapshot-revision.
+    LOOP AT includes INTO DATA(include).
+      APPEND VALUE #( include = include ) TO answer-sources ASSIGNING FIELD-SYMBOL(<source>).
+      READ REPORT <source>-include INTO <source>-lines.
+    ENDLOOP.
+    send( /ui2/cl_json=>serialize( data = answer ) ).
+  ENDMETHOD.
+
+  METHOD send.
     CLEAR: packet, page_offset.
     DATA(bytes) = cl_abap_codepage=>convert_to( source = json ).
     IF xstrlen( bytes ) <= page_bytes.
@@ -268,12 +314,32 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
     reason = 'run_to'.
     TRY.
-        debugger_controller->debug_step( p_command = cl_tpda_script_debugger_ctrl=>debug_continue ).
+        step( cl_tpda_script_debugger_ctrl=>debug_continue ).
       CATCH cx_root INTO DATA(failure).
         cl_tpda_script_bp_services=>delete_bp( owned_id ).
         RAISE EXCEPTION failure.
     ENDTRY.
+    CHECK ended = abap_false.
     cl_tpda_script_bp_services=>delete_bp( owned_id ).
+  ENDMETHOD.
+
+  METHOD step.
+    "DEBUGGER_CONTROLLER->DEBUG_STEP closes the debugger window as soon as the
+    "debuggee ends, and the unsent block goes with it. The same kernel call
+    "through an own controller leaves the window open for the last block.
+    IF control IS NOT BOUND.
+      control = NEW #( ).
+    ENDIF.
+    TRY.
+        control->if_tpda_control~debug_step( cmd = command ).
+      CATCH cx_tpda_sys_comm_dbgsessionend.
+        ended = abap_true.
+        reason = 'ended'.
+        RETURN.
+      CATCH cx_tpda_sys_rtctrl_status ##NO_HANDLER.
+        "Why the debuggee stopped, such as a breakpoint. The caller reads the stack.
+    ENDTRY.
+    cl_tpda_ctrl_handler=>raise_event_script_action( p_cmd = command ).
   ENDMETHOD.
 
   METHOD advance.
@@ -290,11 +356,11 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     capture_stop( snapshot-stack[ 1 ] ).
     DO 1000 TIMES.
       IF skip = abap_true.
-        debugger_controller->debug_step( p_command = cl_tpda_script_debugger_ctrl=>debug_step_out ).
+        step( cl_tpda_script_debugger_ctrl=>debug_step_out ).
       ELSE.
-        debugger_controller->debug_step( p_command = cl_tpda_script_debugger_ctrl=>debug_step_into ).
+        step( cl_tpda_script_debugger_ctrl=>debug_step_into ).
       ENDIF.
-      IF snapshot-status = 'ended'.
+      IF ended = abap_true.
         RETURN.
       ENDIF.
       DATA(frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).

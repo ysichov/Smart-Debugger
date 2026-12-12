@@ -1,0 +1,3 @@
+# TODO
+
+- [ ] Remove the built-in AI Run integration with ABAP-AI-Code completely. Remove its agent, prompts, tool bindings, configuration, dependencies, AI Run and AI Log controls and related handlers. Remove setup and usage instructions, examples and references throughout the documentation. Check generation templates and tests for dependencies. Verify that manual replay, history navigation and search, file and clipboard export for external LLMs and MCP debugger scripting all work independently.

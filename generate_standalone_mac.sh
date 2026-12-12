@@ -16,18 +16,6 @@ mkdir -p "$TARGET_SRC"
 cp "$SD_SRC"/*.clas.abap "$TARGET_SRC/" 2>/dev/null || true
 cp "$SD_SRC"/*.intf.abap "$TARGET_SRC/" 2>/dev/null || true
 
-echo "Removing AI-agent classes (they pull in the whole separate ABAP-AI-Code"
-echo "repo, which is not usable in a standalone build anyway)..."
-# zcl_smd_ai_agent / zcl_smd_aitool_breakpoint depend on ~40 classes in
-# ABAP-AI-Code (zcl_aitool_base, zcl_abapai_llm_client, ...). Merging that
-# whole repo in just for a debugger-script AI panel isn't worth the extra
-# cross-repo class-ordering risk. zcl_smd_window's AI wiring is stripped
-# separately below (strip_ai_support.py) so it still compiles without them.
-rm -f "$TARGET_SRC/zcl_smd_ai_agent.clas.abap" "$TARGET_SRC/zcl_smd_aitool_breakpoint.clas.abap"
-
-echo "Stripping AI wiring from the working copy of zcl_smd_window..."
-python3 "$SD_SRC/../strip_ai_support.py" "$TARGET_SRC/zcl_smd_window.clas.abap"
-
 echo "Removing CLEAR_LINE_MARKERS call (cl_gui_abapedit on 7.50 doesn't have it,"
 echo "only CREATE_MARKER) - only the standalone working copy is touched."
 sed -i '' "/mo_code_viewer->clear_line_markers( 'S' )\./d" "$TARGET_SRC/zcl_smd_window.clas.abap"

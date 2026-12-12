@@ -53,7 +53,7 @@ Time is money.
 - [Diagrams (Mermaid)](#diagrams-mermaid)
 - [Flow path](#flow-path)
 - [Coverage](#coverage)
-- [AI assistant (optional)](#ai-assistant-optional)
+- [Exporting the context](#exporting-the-context)
 - [Performance tips](#performance-tips)
 - [Repository layout](#repository-layout)
 - [For developers](#for-developers)
@@ -87,7 +87,7 @@ Clone this repository with [abapGit](https://abapgit.org) into any package, then
 **[`src/z_smart_debugger.prog.abap`](src/z_smart_debugger.prog.abap)** — the thin script that
 instantiates the installed `ZCL_SMD_*` classes — into the `Script` tab.
 
-Use this option if you want the AI panel, or if several developers should share one installed version.
+Use this option if several developers should share one installed version.
 
 ---
 
@@ -115,7 +115,6 @@ Use this option if you want the AI panel, or if several developers should share 
 | **Right, lower left** | `Importing parameters` |
 | **Right, lower right** | `Exporting & Returning parameters` |
 | **Bottom** | Call stack / execution history ALV |
-| **Left** | AI panel — hidden until the `AI` button is pressed |
 
 Importing and exporting/returning parameters live in their own panels on purpose: when you debug a
 method or function module, that is exactly the split you care about.
@@ -170,7 +169,6 @@ recording off and the label becomes `History OFF`).
 |---|---|
 | `Visualization OFF/ON` | When ON, the source view follows execution line by line during long runs (light refresh only — variables and trees are not rebuilt on every step) |
 | `Clear vars` | Remove all selected variables / watchpoints |
-| `AI Run`, `AI Log` | See [AI assistant](#ai-assistant-optional). Hidden when no AI configuration is present |
 | `Export` | Write the whole recorded context to a file on the frontend — see [Exporting the context](#exporting-the-context) |
 | `Debug` | Activate the internal `BREAK-POINT`s of the debugger script itself — for developing Smart Debugger, not for debugging your program |
 | `Info` (globe icon) | Opens the documentation links in a browser |
@@ -330,59 +328,6 @@ So you get code coverage across all stack levels, from a normal debugging sessio
 
 ---
 
-## AI assistant (optional)
-
-`AI Run` opens a panel where an LLM is given the recorded run and the source together and names the
-most likely cause of the bug. Every call and every action it takes is written to a log (`AI Log`).
-
-- Requires the separate **ABAP-AI-Code** project, which supplies the LLM client and the tool factory,
-  and writes the provider/model/API-key configuration that Smart Debugger reads at start-up.
-- Without that configuration the `AI Run` button is **not displayed** at all.
-- The tool contract used by the agent is documented in [`TOOLS/set_breakpoint.md`](TOOLS/set_breakpoint.md).
-
-### The recording is the evidence, not a round of stepping
-
-The agent does not step its way towards the bug. Because the debugger has already recorded every step
-and every variable change, the whole run goes into the prompt at once, next to the source, and the
-first instruction the agent is given is to read it:
-
-> MANDATORY FIRST ACTION: analyze Variable history against the source before proposing any breakpoint
-> or step. If the history proves the defect, report it as confirmed immediately; do not set a
-> breakpoint.
-
-So a defect the recording already proves is answered in one call, with the step and the values that
-show it, instead of a loop of break-point-and-look-again. Stepping is what is left for the cases the
-recording does not cover.
-
-What one prompt carries:
-
-| Part | What goes in |
-|---|---|
-| Task | the question you typed |
-| Position | current step and history step, program / include / line / event of the current stack |
-| Source | every include loaded in the viewer, with real line numbers; `set_source_window` narrows it to one include and a line range when the whole source is too much |
-| Steps | the last 50 recorded steps - stack level, program, include, line, event |
-| State | current variables, their short value, type and path |
-| Variable history | every recorded change, each tagged with its step, stack level and the program / include / line it was made at |
-| Selected variables | the names you picked in the variables tree, if any |
-
-Nothing of the state or the history is cut: a run trimmed to a row count loses exactly the change
-that proves the defect. The limit is the model's own context window, so a long run is narrowed while
-it is recorded - `Only Z`, a smaller `Depth`, `Vars History OFF` for the parts you do not care about -
-and not on the way into the prompt.
-
-A finding has to be backed by the recording: `validate_evidence` accepts it when the variable history
-holds it, otherwise it looks for the named variable and value in the last tool result or in a live
-read. With no evidence behind it the finding is not reported as confirmed.
-
-Besides reporting, the agent can `step_debugger`, `read_variable`, `set_source_window` and
-`set_breakpoint`; before it drives the run it sets a guard break-point on the last line of the current
-include, so the program cannot run away from it, and its own break-points are cleared afterwards.
-
-This part is the youngest and least finished piece of the project.
-
----
-
 ## Exporting the context
 
 `Export` writes everything the debugger has recorded to a file on the frontend: the current step and
@@ -391,9 +336,8 @@ variables as they stand, and the whole change history - each entry tagged with t
 level and the program / include / line it was made at. The file is Markdown (UTF-8), the name is
 offered as `smd_context_<date>_<time>.md`, and nothing in it is truncated.
 
-The button does not need the AI configuration and is shown even when the `AI Run` button is not. Use
-it to read a run outside the debugger, to attach it to a ticket, or to hand the same context to a
-model other than the one behind the AI panel.
+Use it to read a run outside the debugger, to attach it to a ticket, or to hand the context to an
+external LLM.
 
 For one table alone - the step list or the change history - the `Steps` and `History` ALVs export
 themselves the usual way, through the standard ALV list export.
@@ -430,9 +374,7 @@ src/
   zcl_smd_value_origin.clas.abap         where a value comes from (BSE slice, formula)
   zcl_smd_flow_view.clas.abap            flow panel left of the source
   zcl_smd_mermaid.clas.abap              diagram windows
-  zcl_smd_ai_agent.clas.abap             AI agent
-  zcl_smd_*.clas.abap                    text viewer, popups, RTTI, HTML, helpers
-TOOLS/                                   AI tool contracts
+  zcl_smd_*.clas.abap                    text viewer, popups, RTTI, helpers
 docs/                                    code review and analysis documents
 ```
 

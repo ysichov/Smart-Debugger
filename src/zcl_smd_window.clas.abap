@@ -116,8 +116,6 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
 
     TYPES tt_table TYPE STANDARD TABLE OF ts_table
           WITH NON-UNIQUE DEFAULT KEY.
-    TYPES tt_html TYPE STANDARD TABLE OF w3html
-          WITH NON-UNIQUE DEFAULT KEY.
 
     DATA: m_version              TYPE x, " 0 - alpha, 01 - beta
           m_history              TYPE x,
@@ -144,19 +142,11 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mv_slider_visible      TYPE xfeld,
           mo_exporting_container TYPE REF TO cl_gui_container,
           mo_code_container      TYPE REF TO cl_gui_container,
-          mo_ai_container        TYPE REF TO cl_gui_container,
-          mo_ai_prompt_container TYPE REF TO cl_gui_container,
-          mo_ai_result_container TYPE REF TO cl_gui_container,
           mo_imp_exp_container   TYPE REF TO cl_gui_container,
           mo_editor_container    TYPE REF TO cl_gui_container,
           mo_steps_container     TYPE REF TO cl_gui_container,
           mo_stack_container     TYPE REF TO cl_gui_container,
           mo_hist_container      TYPE REF TO cl_gui_container,
-          mo_ai_splitter         TYPE REF TO cl_gui_splitter_container,
-          mo_ai_prompt           TYPE REF TO cl_gui_textedit,
-          mo_ai_result           TYPE REF TO cl_gui_html_viewer,
-          mo_ai_agent            TYPE REF TO zcl_smd_ai_agent,
-          mo_ai_log_viewer       TYPE REF TO zcl_smd_html_viewer,
           mo_hist_search         TYPE REF TO zcl_smd_hist_search,
           mo_flow_view           TYPE REF TO zcl_smd_flow_view,
           mo_search_container    TYPE REF TO cl_gui_container,
@@ -164,7 +154,6 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mo_settings            TYPE REF TO zcl_smd_settings,
           m_search_open          TYPE xfeld,
           m_flow_open            TYPE xfeld,
-          mt_ai_pending_actions  TYPE zif_smd_ai_agent_types=>tt_action,
           mo_code_viewer         TYPE REF TO cl_gui_abapedit,
           mt_stack               TYPE TABLE OF zcl_smd_appl=>t_stack,
           mo_toolbar             TYPE REF TO cl_gui_toolbar,
@@ -174,10 +163,6 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mt_breaks              TYPE tpda_bp_persistent_it,
           mt_watch               TYPE tt_watch,
           mt_coverage            TYPE tt_watch,
-          mv_ai_provider         TYPE string,
-          mv_ai_model            TYPE text255,
-          mv_ai_apikey           TYPE string,
-          m_ai_open              TYPE xfeld,
           m_hist_depth           TYPE i,
           m_start_stack          TYPE i,
           mt_source              TYPE STANDARD  TABLE OF ts_progs,
@@ -216,15 +201,10 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       on_editor_border_click  FOR EVENT border_click OF cl_gui_abapedit IMPORTING line cntrl_pressed_set shift_pressed_set,
 
       set_program_line IMPORTING i_line LIKE sy-index OPTIONAL,
-      create_ai_panel,
-      run_ai_agent,
-      set_ai_text IMPORTING io_text TYPE REF TO cl_gui_textedit i_text TYPE string,
-      set_ai_result IMPORTING i_text TYPE string,
-      show_ai_log,
       "! Writes the whole recorded context - position, source, steps,
       "! variables and the change history - to a file on the frontend, so
-      "! that it can be read outside the debugger or handed to a model
-      "! other than the one behind the AI panel. Nothing is cut short.
+      "! that it can be read outside the debugger or handed to an external
+      "! LLM. Nothing is cut short.
       export_context,
       "! The same context on the clipboard instead of in a file.
       copy_context,
@@ -260,20 +240,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
   METHOD constructor.
     super->constructor( ).
     mo_debugger = i_debugger.
-    DATA: BEGIN OF ls_ai_config,
-            provider TYPE string,
-            model    TYPE text255,
-            apikey   TYPE string,
-            tools_path TYPE string,
-            max_tokens TYPE i,
-            thinking_budget TYPE i,
-          END OF ls_ai_config.
-    DATA lv_ai_config_id TYPE indx-srtfd.
-    lv_ai_config_id = |ZSMDBG{ sy-uname }|.
-    IMPORT ai_config = ls_ai_config FROM DATABASE indx(st) ID lv_ai_config_id.
-    mv_ai_provider = ls_ai_config-provider.
-    mv_ai_model    = ls_ai_config-model.
-    mv_ai_apikey   = ls_ai_config-apikey.
     m_history = m_zcode = m_varhist = '01'.
     m_hist_depth = 9.
 
@@ -325,13 +291,13 @@ CLASS zcl_smd_window IMPLEMENTATION.
                                type  = 0
                                value = 0 ).
 
-    "column 1 AI panel, column 2 the search hits, both collapsed until
-    "their button is pressed; column 3 the source, column 4 the variables
+    "column 1 the search hits, collapsed until their button is pressed;
+    "column 2 the source, column 3 the variables
     CREATE OBJECT mo_splitter_code
       EXPORTING
         parent  = mo_code_container
         rows    = 1
-        columns = 4
+        columns = 3
       EXCEPTIONS
         OTHERS  = 1.
 
@@ -340,32 +306,24 @@ CLASS zcl_smd_window IMPLEMENTATION.
         row       = 1
         column    = 1
       RECEIVING
-        container = mo_ai_container ).
+        container = mo_hits_container ).
 
     mo_splitter_code->get_container(
       EXPORTING
         row       = 1
         column    = 2
       RECEIVING
-        container = mo_hits_container ).
+        container = mo_editor_container ).
 
     mo_splitter_code->get_container(
       EXPORTING
         row       = 1
         column    = 3
       RECEIVING
-        container = mo_editor_container ).
-
-    mo_splitter_code->get_container(
-      EXPORTING
-        row       = 1
-        column    = 4
-      RECEIVING
         container = mo_variables_container ).
 
     mo_splitter_code->set_column_width( EXPORTING id = 1 width = '0' ).
-    mo_splitter_code->set_column_width( EXPORTING id = 2 width = '0' ).
-    mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_code_width ).
 
     CREATE OBJECT mo_splitter_var
       EXPORTING
@@ -552,9 +510,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
     "the left column is the one the hit list uses; the flow trees take it
     "over while they are open
-    mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_hits_width ).
+    mo_splitter_code->set_column_width( EXPORTING id = 1 width = c_hits_width ).
     IF mv_hide_variables IS INITIAL.
-      mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_narrow ).
+      mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_code_narrow ).
     ENDIF.
 
     IF mo_hist_search IS BOUND.
@@ -591,9 +549,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
+    mo_splitter_code->set_column_width( EXPORTING id = 1 width = 0 ).
     IF mv_hide_variables IS INITIAL.
-      mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+      mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_code_width ).
     ENDIF.
 
   ENDMETHOD.
@@ -606,8 +564,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     "criteria strip on top, hit list left of the source
     mo_splitter->set_row_height( id = 2 height = c_search_height ).
     mo_splitter->set_row_height( id = 3 height = c_code_small ).
-    mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_hits_width ).
-    mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_narrow ).
+    mo_splitter_code->set_column_width( EXPORTING id = 1 width = c_hits_width ).
+    mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_code_narrow ).
 
     IF mo_hist_search IS NOT BOUND.
       mo_hist_search = NEW zcl_smd_hist_search( io_debugger       = mo_debugger
@@ -629,8 +587,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
     "the script breakpoints - live in the settings popup, not here
     button  = VALUE #(
      ( function = 'SETTINGS' icon = CONV #( icon_tools ) quickinfo = 'Recording and engine settings' text = 'Settings' )
-     ( function = 'AI' icon = CONV #( icon_wizard ) quickinfo = 'AI debugger agent' text = 'AI' )
-     ( function = 'AI_LOG' icon = CONV #( icon_list ) quickinfo = 'AI call/action log' text = 'AI Log' )
      ( function = 'EXPCTX' icon = CONV #( icon_export ) quickinfo = 'Export the whole debug context - source, steps, variables, change history - to a file' text = 'Export' )
      ( function = 'CPYCTX' icon = CONV #( icon_system_copy ) quickinfo = 'Put the same debug context on the clipboard instead of writing a file' text = 'To buffer' )
      ( butn_type = 3  )
@@ -652,12 +608,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( butn_type = 3  )
      ( function = 'INFO' icon = CONV #( icon_bw_gis ) quickinfo = 'Documentation' text = '' )
                     ).
-    IF mv_ai_provider IS INITIAL
-       OR mv_ai_model IS INITIAL
-       OR mv_ai_apikey IS INITIAL.
-      DELETE button WHERE function = 'AI'.
-    ENDIF.
-
     mo_toolbar->add_button_group( button ).
 
 *   Register events
@@ -769,256 +719,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD create_ai_panel.
-
-    CHECK mo_ai_splitter IS INITIAL.
-
-    CREATE OBJECT mo_ai_splitter
-      EXPORTING
-        parent  = mo_ai_container
-        rows    = 2
-        columns = 1
-      EXCEPTIONS
-        OTHERS  = 1.
-
-    mo_ai_splitter->set_row_height( id = 1 height = '35' ).
-
-    mo_ai_splitter->get_container(
-      EXPORTING
-        row       = 1
-        column    = 1
-      RECEIVING
-        container = mo_ai_prompt_container ).
-
-    mo_ai_splitter->get_container(
-      EXPORTING
-        row       = 2
-        column    = 1
-      RECEIVING
-        container = mo_ai_result_container ).
-
-    CREATE OBJECT mo_ai_prompt
-      EXPORTING
-        parent = mo_ai_prompt_container
-      EXCEPTIONS
-        OTHERS = 1.
-
-    CREATE OBJECT mo_ai_result
-      EXPORTING
-        parent = mo_ai_result_container
-      EXCEPTIONS
-        OTHERS = 1.
-
-    set_ai_text(
-      io_text = mo_ai_prompt
-      i_text  = |Find the most likely cause of the bug. Use the current step, stack, variables, and change history.| ).
-
-    set_ai_result( |AI agent ready. Press AI again to analyze the current debugger state.| ).
-
-    cl_gui_cfw=>flush( ).
-
-  ENDMETHOD.
-
-  METHOD run_ai_agent.
-    CONSTANTS c_llm_stop_interval TYPE i VALUE 5.
-
-    DATA: lv_prompt        TYPE string,
-          lv_result        TYPE string,
-          lv_step_command  TYPE string,
-          lv_batch_summary    TYPE string,
-          lv_llm_calls        TYPE i,
-          lv_stop_after_chain TYPE abap_bool.
-
-    IF mo_ai_prompt IS BOUND.
-      mo_ai_prompt->get_textstream( IMPORTING text = lv_prompt ).
-    ENDIF.
-
-    IF lv_prompt IS INITIAL.
-      lv_prompt = 'Find the most likely bug from the current debugger state.'.
-    ENDIF.
-
-    IF mo_ai_agent IS INITIAL.
-      mo_ai_agent = zcl_smd_ai_agent=>create( io_debugger = mo_debugger ).
-    ENDIF.
-
-    WHILE abap_true = abap_true.
-
-      IF mt_ai_pending_actions IS INITIAL.
-        set_ai_result( |AI is analyzing current debug state...| ).
-        cl_gui_cfw=>flush( ).
-
-        ADD 1 TO lv_llm_calls.
-        mo_ai_agent->run(
-          EXPORTING
-            i_task     = lv_prompt
-          IMPORTING
-            et_actions = mt_ai_pending_actions
-            ev_text    = lv_result ).
-
-        set_ai_result( lv_result ).
-        cl_gui_cfw=>flush( ).
-
-        IF mt_ai_pending_actions IS INITIAL.
-          RETURN.
-        ENDIF.
-
-        lv_stop_after_chain = xsdbool( lv_llm_calls MOD c_llm_stop_interval = 0 ).
-      ENDIF.
-
-      IF lines( mt_ai_pending_actions ) = 1
-      AND mt_ai_pending_actions[ 1 ]-tool = 'set_source_window'.
-        mo_ai_agent->reset_last_tool_result( ).
-        mo_ai_agent->execute_action( mt_ai_pending_actions[ 1 ] ).
-        CLEAR mt_ai_pending_actions.
-        CONTINUE.
-      ENDIF.
-
-      mo_ai_agent->reset_last_tool_result( ).
-      CLEAR lv_step_command.
-
-      LOOP AT mt_ai_pending_actions INTO DATA(ls_break_action) WHERE tool = 'set_breakpoint'.
-        mo_ai_agent->execute_action( ls_break_action ).
-      ENDLOOP.
-
-      READ TABLE mt_ai_pending_actions INTO DATA(ls_step_action) WITH KEY tool = 'step_debugger'.
-      IF sy-subrc = 0.
-        mo_ai_agent->execute_action( ls_step_action ).
-        lv_step_command = ls_step_action-command.
-        IF lv_step_command IS NOT INITIAL.
-          CLEAR m_direction.
-          mo_debugger->m_hist_step = mo_debugger->m_step.
-          hnd_toolbar( fcode = CONV ui_func( lv_step_command ) ).
-        ENDIF.
-      ENDIF.
-
-      LOOP AT mt_ai_pending_actions INTO DATA(ls_other_action)
-        WHERE tool <> 'set_breakpoint' AND tool <> 'step_debugger'.
-        mo_ai_agent->execute_action( ls_other_action ).
-      ENDLOOP.
-
-      lv_batch_summary = mo_ai_agent->get_last_tool_result( ).
-      IF lv_step_command IS NOT INITIAL.
-        lv_batch_summary = lv_batch_summary &&
-          cl_abap_char_utilities=>newline &&
-          |Current position after { lv_step_command }: { m_prg-include }:{ m_prg-line }|.
-      ENDIF.
-
-      CLEAR mt_ai_pending_actions.
-
-      IF mo_ai_agent->has_confirmed_findings( ) = abap_true.
-        set_ai_result( lv_result &&
-          cl_abap_char_utilities=>newline &&
-          cl_abap_char_utilities=>newline &&
-          |Findings confirmed. AI run stopped.| ).
-        cl_gui_cfw=>flush( ).
-        RETURN.
-      ENDIF.
-
-      IF mo_ai_agent->is_at_guard_breakpoint( ) = abap_true.
-        set_ai_result( lv_batch_summary &&
-          cl_abap_char_utilities=>newline &&
-          cl_abap_char_utilities=>newline &&
-          |Guard breakpoint reached. AI run stopped.| ).
-        cl_gui_cfw=>flush( ).
-        RETURN.
-      ENDIF.
-
-      IF lv_stop_after_chain = abap_true.
-        set_ai_result( lv_batch_summary &&
-          cl_abap_char_utilities=>newline &&
-          cl_abap_char_utilities=>newline &&
-          |Stopped after { lv_llm_calls } LLM calls. Chain executed.| ).
-        cl_gui_cfw=>flush( ).
-        RETURN.
-      ENDIF.
-
-      set_ai_result( lv_batch_summary &&
-        cl_abap_char_utilities=>newline &&
-        cl_abap_char_utilities=>newline &&
-        |Chain executed. Asking AI for the next step...| ).
-      cl_gui_cfw=>flush( ).
-
-    ENDWHILE.
-
-*   Temporary stop after each LLM/action cycle. Uncomment this block later
-*   to restore automatic LLM continuation.
-*   CONSTANTS c_max_auto_iterations TYPE i VALUE 25.
-*   DATA lv_iteration TYPE i.
-*
-*   WHILE mt_ai_pending_actions IS NOT INITIAL AND lv_iteration < c_max_auto_iterations.
-*     ADD 1 TO lv_iteration.
-*
-*     mo_ai_agent->reset_last_tool_result( ).
-*     CLEAR lv_step_command.
-*
-*     LOOP AT mt_ai_pending_actions INTO DATA(ls_break_action_auto) WHERE tool = 'set_breakpoint'.
-*       mo_ai_agent->execute_action( ls_break_action_auto ).
-*     ENDLOOP.
-*
-*     READ TABLE mt_ai_pending_actions INTO DATA(ls_step_action_auto) WITH KEY tool = 'step_debugger'.
-*     IF sy-subrc = 0.
-*       mo_ai_agent->execute_action( ls_step_action_auto ).
-*       lv_step_command = ls_step_action_auto-command.
-*       IF lv_step_command IS NOT INITIAL.
-*         CLEAR m_direction.
-*         mo_debugger->m_hist_step = mo_debugger->m_step.
-*         hnd_toolbar( fcode = CONV ui_func( lv_step_command ) ).
-*       ENDIF.
-*     ENDIF.
-*
-*     LOOP AT mt_ai_pending_actions INTO DATA(ls_other_action_auto)
-*       WHERE tool <> 'set_breakpoint' AND tool <> 'step_debugger'.
-*       mo_ai_agent->execute_action( ls_other_action_auto ).
-*     ENDLOOP.
-*
-*     lv_batch_summary = mo_ai_agent->get_last_tool_result( ).
-*     IF lv_step_command IS NOT INITIAL.
-*       lv_batch_summary = lv_batch_summary &&
-*         cl_abap_char_utilities=>newline &&
-*         |Current position after { lv_step_command }: { m_prg-include }:{ m_prg-line }|.
-*     ENDIF.
-*
-*     CLEAR mt_ai_pending_actions.
-*
-*     set_ai_result( lv_batch_summary &&
-*       cl_abap_char_utilities=>newline &&
-*       cl_abap_char_utilities=>newline &&
-*       |Chain executed ({ lv_iteration }/{ c_max_auto_iterations }). Asking AI for the next step...| ).
-*     cl_gui_cfw=>flush( ).
-*
-*     mo_ai_agent->run(
-*       EXPORTING
-*         i_task     = lv_prompt
-*       IMPORTING
-*         et_actions = mt_ai_pending_actions
-*         ev_text    = lv_result ).
-*
-*     set_ai_result( lv_batch_summary &&
-*       cl_abap_char_utilities=>newline &&
-*       cl_abap_char_utilities=>newline &&
-*       lv_result ).
-*     cl_gui_cfw=>flush( ).
-*   ENDWHILE.
-  ENDMETHOD.
-
-  METHOD show_ai_log.
-
-    DATA lv_log TYPE string.
-    IF mo_ai_agent IS INITIAL.
-      lv_log = `# AI Log` && cl_abap_char_utilities=>newline && cl_abap_char_utilities=>newline && `AI log is empty.`.
-    ELSE.
-      lv_log = mo_ai_agent->get_action_log_text( ).
-      IF lv_log IS INITIAL.
-        lv_log = `# AI Log` && cl_abap_char_utilities=>newline && cl_abap_char_utilities=>newline && `AI log is empty.`.
-      ENDIF.
-    ENDIF.
-
-    mo_ai_log_viewer = NEW zcl_smd_html_viewer(
-      i_markdown = lv_log
-      i_title    = 'AI Log' ).
-
-  ENDMETHOD.
-
   METHOD context_text.
 
     CHECK mo_debugger IS BOUND.
@@ -1029,9 +729,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     APPEND |Exported { sy-datum DATE = ISO } { sy-uzeit TIME = ISO } | &&
            |by { sy-uname } from { sy-sysid }/{ sy-mandt }| TO lt_text.
 
-    "the file is read by an AI that has no debugger behind it: no tools, no
-    "next turn, nothing to step. Of the agent's system prompt only the
-    "evidence rules apply here, so only those are written
+    "the file is read by an LLM that has no debugger behind it: no tools, no
+    "next turn, nothing to step. So only the rules of evidence are written
     APPEND `` TO lt_text.
     APPEND `## How to read this file` TO lt_text.
     APPEND `This is the complete recording of one ABAP debugger run: the` &&
@@ -1205,63 +904,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDIF.
 
     MESSAGE |Debug context copied to clipboard ({ lines( lt_clip ) } lines)| TYPE 'S'.
-
-  ENDMETHOD.
-
-  METHOD set_ai_result.
-
-    DATA(lv_html) = zcl_smd_markdown_html=>to_html( i_text ).
-    DATA lt_html TYPE tt_html.
-    DATA ls_html TYPE w3html.
-    DATA lv_offset TYPE i.
-    DATA lv_url TYPE c LENGTH 255.
-
-    CHECK mo_ai_result IS BOUND.
-
-    WHILE lv_offset < strlen( lv_html ).
-      CLEAR ls_html.
-      ls_html-line = substring(
-        val = lv_html
-        off = lv_offset
-        len = nmin( val1 = 255 val2 = strlen( lv_html ) - lv_offset ) ).
-      APPEND ls_html TO lt_html.
-      lv_offset = lv_offset + 255.
-    ENDWHILE.
-
-    mo_ai_result->load_data(
-      EXPORTING
-        type         = 'text'
-        subtype      = 'html'
-      IMPORTING
-        assigned_url = lv_url
-      CHANGING
-        data_table   = lt_html
-      EXCEPTIONS
-        OTHERS       = 1 ).
-
-    mo_ai_result->show_url(
-      EXPORTING
-        url = lv_url
-      EXCEPTIONS
-        OTHERS = 1 ).
-
-  ENDMETHOD.
-
-  METHOD set_ai_text.
-
-    DATA lt_text TYPE STANDARD TABLE OF char255.
-    DATA lv_text TYPE string.
-
-    CHECK io_text IS BOUND.
-
-    lv_text = i_text.
-    WHILE strlen( lv_text ) > 255.
-      APPEND lv_text+0(255) TO lt_text.
-      SHIFT lv_text LEFT BY 255 PLACES.
-    ENDWHILE.
-    APPEND lv_text TO lt_text.
-
-    io_text->set_text_as_r3table( lt_text ).
 
   ENDMETHOD.
 
@@ -1466,24 +1108,20 @@ CLASS zcl_smd_window IMPLEMENTATION.
       WHEN 'VARS'.
         mv_hide_variables = xsdbool( mv_hide_variables IS INITIAL ).
 
-        "what stands left of the source: the AI pane in the first column,
-        "the hit list or the flow trees in the second
-        DATA(lv_ai_width) = COND i( WHEN m_ai_open IS NOT INITIAL THEN 28 ).
+        "what stands left of the source: the hit list or the flow trees
         DATA(lv_left_width) = COND i( WHEN m_search_open IS NOT INITIAL
                                         OR m_flow_open IS NOT INITIAL
                                       THEN c_hits_width ).
 
         DATA lv_code_width TYPE i.
         IF mv_hide_variables = abap_true.
-          lv_code_width = 100 - lv_ai_width - lv_left_width.
+          lv_code_width = 100 - lv_left_width.
         ELSEIF m_search_open IS NOT INITIAL.
           lv_code_width = c_code_narrow.
-        ELSEIF m_ai_open IS NOT INITIAL.
-          lv_code_width = 45.
         ELSE.
           lv_code_width = c_code_width.
         ENDIF.
-        mo_splitter_code->set_column_width( id = 3 width = lv_code_width ).
+        mo_splitter_code->set_column_width( id = 2 width = lv_code_width ).
 
         IF mv_hide_variables IS INITIAL.
           "while they were hidden their column was squeezed to nothing,
@@ -1491,11 +1129,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
           "- the splitter leaves every other column as it stands. So the
           "column is set to what is left over, and never to less than a
           "strip wide enough to take hold of
-          DATA(lv_vars_width) = 100 - lv_ai_width - lv_left_width - lv_code_width.
+          DATA(lv_vars_width) = 100 - lv_left_width - lv_code_width.
           IF lv_vars_width < c_vars_min.
             lv_vars_width = c_vars_min.
           ENDIF.
-          mo_splitter_code->set_column_width( id = 4 width = lv_vars_width ).
+          mo_splitter_code->set_column_width( id = 3 width = lv_vars_width ).
         ENDIF.
 
         CLEAR m_debug_button.
@@ -1526,27 +1164,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
         ENDTRY.
         mt_stack = lt_stack.
         CLEAR m_debug_button.
-        RETURN.
-
-*      WHEN 'AI'.
-*
-*        READ TABLE mo_debugger->mo_window->mt_source INDEX 1 INTO DATA(source).
-*        NEW lcl_ai( io_source = source-source io_parent =  mo_debugger->mo_window->mo_box ).
-
-      WHEN 'AI'.
-        IF m_ai_open IS INITIAL.
-          create_ai_panel( ).
-          m_ai_open = abap_true.
-          mo_splitter_code->set_column_width( EXPORTING id = 1 width = '28' ).
-          mo_splitter_code->set_column_width( EXPORTING id = 3 width = '45' ).
-          mo_toolbar->set_button_info( EXPORTING fcode = 'AI' text = 'AI Run' quickinfo = 'Run AI debugger agent' ).
-        ELSE.
-          run_ai_agent( ).
-        ENDIF.
-        RETURN.
-
-      WHEN 'AI_LOG'.
-        show_ai_log( ).
         RETURN.
 
       WHEN 'EXPCTX'.
@@ -1683,8 +1300,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
           mo_splitter->set_row_height( id = 2 height = 0 ).
           mo_splitter->set_row_height( id = 3 height = c_code_height ).
           IF m_flow_open IS INITIAL.
-            mo_splitter_code->set_column_width( EXPORTING id = 2 width = 0 ).
-            mo_splitter_code->set_column_width( EXPORTING id = 3 width = c_code_width ).
+            mo_splitter_code->set_column_width( EXPORTING id = 1 width = 0 ).
+            mo_splitter_code->set_column_width( EXPORTING id = 2 width = c_code_width ).
           ENDIF.
           CLEAR m_search_open.
         ENDIF.
