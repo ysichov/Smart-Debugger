@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -e
 
+# Usage: generate_standalone.sh [<script program> <standalone program>]
+# Without arguments it builds the main debugger script. generate_standalone_mcp.sh
+# passes the names of the MCP script.
+SCRIPT="${1:-z_smart_debugger}"
+STANDALONE="${2:-z_smart_debugger_standalone}"
+
 SD_SRC="/c/soft/GitHub/Smart-Debugger/src"
 TARGET_SRC="/c/soft/GitHub/src"
 TARGET_DIR="/c/soft/GitHub"
@@ -18,34 +24,38 @@ sed -i "/mo_code_viewer->clear_line_markers( 'S' )\./d" "$TARGET_SRC/zcl_smd_win
 echo "Preparing entrypoint..."
 # abapmerge derives the "main report" name from the entrypoint filename
 # (everything before the first dot) and only injects classes once it finds a
-# matching "REPORT <name>." line in the file. z_smart_debugger.prog.abap is a
-# SAP GUI debugger-script container whose actual REPORT statement is
-# "z_smart_debugger_script", not "z_smart_debugger" - so the working copy must
-# be renamed to match, otherwise abapmerge silently passes the file through
-# unmerged (no error, just no classes injected).
-cp "$SD_SRC/z_smart_debugger.prog.abap" "$TARGET_SRC/z_smart_debugger_script.prog.abap"
+# matching "REPORT <name>." line in the file. The script program is a SAP GUI
+# debugger-script container, so the working copy is named "<script>_script" and
+# its REPORT statement is set to match, otherwise abapmerge silently passes the
+# file through unmerged (no error, just no classes injected).
+cp "$SD_SRC/$SCRIPT.prog.abap" "$TARGET_SRC/${SCRIPT}_script.prog.abap"
 # The script source carries "REPORT rstpda_script_template." - that is what the
 # SAP debugger wants to see in a persistent script. abapmerge wants the name of
 # the entrypoint file instead, so the working copy gets it here. The build then
 # does not care what stands in line 2 of the script.
-sed -i '2s/.*/REPORT  z_smart_debugger_script./' "$TARGET_SRC/z_smart_debugger_script.prog.abap"
+sed -i "2s/.*/REPORT  ${SCRIPT}_script./" "$TARGET_SRC/${SCRIPT}_script.prog.abap"
+# abapmerge takes a line that starts with "include" for an INCLUDE statement,
+# also when it is a structure component, and folds everything up to the next
+# full stop into one line - longer than the 255 characters ABAP allows. Such a
+# component goes to the end of the line before it.
+sed -i -E ':a;N;$!ba;s/\r?\n[[:space:]]*(include TYPE )/ \1/g' "$TARGET_SRC/${SCRIPT}_script.prog.abap"
 
 echo "Running abapmerge..."
 cd "$TARGET_DIR"
-abapmerge -f src/z_smart_debugger_script.prog.abap -o z_smart_debugger_standalone.prog.abap
+abapmerge -f "src/${SCRIPT}_script.prog.abap" -o "$STANDALONE.prog.abap"
 
 echo "Copying result back to Smart-Debugger/src..."
-cp "$TARGET_DIR/z_smart_debugger_standalone.prog.abap" "$SD_SRC/z_smart_debugger_standalone.prog.abap"
+cp "$TARGET_DIR/$STANDALONE.prog.abap" "$SD_SRC/$STANDALONE.prog.abap"
 
 echo "Fixing cross-class reference ordering (abapmerge only orders by INHERITING FROM)..."
-python "$SD_SRC/../fix_class_ref_order.py" "$SD_SRC/z_smart_debugger_standalone.prog.abap"
+python "$SD_SRC/../fix_class_ref_order.py" "$SD_SRC/$STANDALONE.prog.abap"
 
 echo "Restoring header comments..."
-# Extract comment/blank lines from z_smart_debugger.prog.abap after line 1, stop at first code line
-header=$(awk 'NR==1{next} /^[[:space:]]*($|")/{print; next} {exit}' "$SD_SRC/z_smart_debugger.prog.abap")
+# Extract comment/blank lines from the script program after line 1, stop at first code line
+header=$(awk 'NR==1{next} /^[[:space:]]*($|")/{print; next} {exit}' "$SD_SRC/$SCRIPT.prog.abap")
 # Insert header between line 1 and the rest of standalone
-{ head -1 "$SD_SRC/z_smart_debugger_standalone.prog.abap"; echo "$header"; tail -n +2 "$SD_SRC/z_smart_debugger_standalone.prog.abap"; } \
-  > /tmp/z_smart_debugger_standalone_fixed.abap
-cp /tmp/z_smart_debugger_standalone_fixed.abap "$SD_SRC/z_smart_debugger_standalone.prog.abap"
+{ head -1 "$SD_SRC/$STANDALONE.prog.abap"; echo "$header"; tail -n +2 "$SD_SRC/$STANDALONE.prog.abap"; } \
+  > "/tmp/${STANDALONE}_fixed.abap"
+cp "/tmp/${STANDALONE}_fixed.abap" "$SD_SRC/$STANDALONE.prog.abap"
 
-echo "Done. Generated z_smart_debugger_standalone.prog.abap"
+echo "Done. Generated $STANDALONE.prog.abap"

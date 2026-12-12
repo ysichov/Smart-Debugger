@@ -40,8 +40,8 @@ See `zcl_smd_appl=>var_table` for delta fields: `is_delta`, `delta_from`, `delta
 
 ### Generated Code
 
-**`z_smart_debugger_standalone.prog.abap`** is generated from the `zcl_smd_*` classes — never edit
-it. All fixes and features go into the classes.
+**`z_smart_debugger_standalone.prog.abap`** and **`z_smd_mcp_standalone.prog.abap`** are generated from
+the `zcl_smd_*` classes — never edit them. All fixes and features go into the classes.
 
 ## Testing & Verification
 

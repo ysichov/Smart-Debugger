@@ -106,9 +106,9 @@ Time is money.
 
 | | Option A — standalone | Option B — abapGit |
 |---|---|---|
-| Objects created in the system | none | the `ZCL_SMD_*` classes and the scripts |
+| Objects created in the system | none; for MCP, the saved script | the `ZCL_SMD_*` classes and the scripts |
 | The debugger window with everything described here | ✓ | ✓ |
-| [AI assistants over MCP](#ai-assistants-over-mcp) | — | ✓ |
+| [AI assistants over MCP](#ai-assistants-over-mcp) | ✓, a file of its own | ✓ |
 
 ### Option A — copy & paste (nothing to install)
 
@@ -119,13 +119,17 @@ nothing is transported.
 Use it on release 7.50 as well: the editor control there lacks one method the classes call, and the
 standalone build leaves that call out.
 
+For MCP there is a second file of the same kind,
+**[`src/z_smd_mcp_standalone.prog.abap`](src/z_smd_mcp_standalone.prog.abap)** — see
+[AI assistants over MCP](#set-up).
+
 ### Option B — abapGit
 
 Clone this repository with [abapGit](https://abapgit.org) into any package, then paste
 **[`src/z_smart_debugger.prog.abap`](src/z_smart_debugger.prog.abap)** — the thin script that
 instantiates the installed `ZCL_SMD_*` classes — into the `Script` tab.
 
-Use this option for MCP, or if several developers should share one installed version.
+Use this option if several developers should share one installed version.
 
 ---
 
@@ -429,8 +433,13 @@ AI assistant  ──MCP──  SAP-GUI-MCP  ──SAP GUI Scripting──  Z_SMA
 
 ### Set up
 
-1. Install Smart Debugger with [abapGit](#option-b--abapgit). The script needs the installed
-   `ZCL_SMD_*` classes; the standalone file does not include it.
+1. Get the script into the SAP system, in one of two ways:
+   - with [abapGit](#option-b--abapgit): it comes with the repository and uses the installed `ZCL_SMD_*`
+     classes;
+   - without installing the classes: paste
+     [`src/z_smd_mcp_standalone.prog.abap`](src/z_smd_mcp_standalone.prog.abap) into the debugger
+     `Script` tab and press **Save script**. Save it in the database under the name
+     `Z_SMART_DEBUGGER_MCP`: that is the name SAP-GUI-MCP loads.
 2. Enable SAP GUI Scripting on the SAP system and in SAP GUI.
 3. Clone [SAP-GUI-MCP](https://github.com/ysichov/SAP-GUI-MCP) and run `build.ps1` (64-bit Windows,
    .NET Framework 4.8). It builds `sap-gui-mcp.exe`.
@@ -503,6 +512,7 @@ src/
   z_smart_debugger.prog.abap             thin debugger script (entry point)
   z_smart_debugger_standalone.prog.abap  single-file variant (see Installation)
   z_smart_debugger_mcp.prog.abap         debugger script for AI assistants
+  z_smd_mcp_standalone.prog.abap         single-file variant of it
   zcl_smd_debugger_base.clas.abap        step engine, history, watchpoints
   zcl_smd_window.clas.abap               main window, toolbar, source viewer, export
   zcl_smd_settings.clas.abap             settings window

@@ -2,12 +2,12 @@
 
 ## Overview
 
-Smart Debugger exists in two forms:
+Smart Debugger and its MCP script each exist in two forms:
 
 | Form | Files | Usage | Maintenance |
 |------|-------|-------|-------------|
 | **Modular** | `zcl_smd_*.clas.abap` | Development, testing, version control | Primary — edit these |
-| **Standalone** | `z_smart_debugger_standalone.prog.abap` | Single-file deployment, transport | **Generated — do not edit** |
+| **Standalone** | `z_smart_debugger_standalone.prog.abap`, `z_smd_mcp_standalone.prog.abap` | Single-file deployment, transport | **Generated — do not edit** |
 
 ## When to Generate
 
@@ -16,25 +16,31 @@ Generate a new standalone version when you:
 - Release a new version for distribution
 - Need a transportable single-file artifact
 
-**Do NOT manually edit** `z_smart_debugger_standalone.prog.abap`. Changes will be lost on the next
-generation.
+**Do NOT manually edit** the standalone files. Changes will be lost on the next generation.
+
+A change in the classes affects both files, so run both generators.
 
 ## Generation Process
 
 ### Windows
 
-Double-click `generate_standalone.bat` or run:
+Double-click the `.bat` files or run:
 ```batch
 generate_standalone.bat
+generate_standalone_mcp.bat
 ```
 
 ### Linux/macOS/WSL
 
 ```bash
 ./generate_standalone.sh
+./generate_standalone_mcp.sh
 ```
 
-Both scripts perform the same steps in platform-native shells.
+The `.bat` files start the `.sh` scripts in Git Bash. `generate_standalone_mcp.sh` calls
+`generate_standalone.sh` with the names of the MCP script and its standalone file.
+
+`generate_standalone_mac.sh` is the macOS variant. It builds the main file only.
 
 ### Prerequisites
 
@@ -53,11 +59,12 @@ abapmerge --version
 The standalone program combines:
 - `z_smart_debugger.prog.abap` (main entry point, renamed to `z_smart_debugger_script.prog.abap`
   during the build so abapmerge matches its `REPORT z_smart_debugger_script.` statement)
+- For the MCP file, `z_smart_debugger_mcp.prog.abap` instead, as `z_smart_debugger_mcp_script`
 - All `zcl_smd_*.clas.abap` classes
 - All interfaces and helper classes
 
 **Excluded:**
-- `z_smart_debugger_standalone.prog.abap` itself
+- The standalone files themselves
 - Documentation files
 - Test/example programs
 
@@ -65,13 +72,17 @@ The standalone program combines:
 - The `clear_line_markers` call is removed — `cl_gui_abapedit` does not have it on 7.50
 - Classes are reordered by cross-references (`fix_class_ref_order.py`); abapmerge only orders by
   `INHERITING FROM`
+- A structure component named `include` is moved to the end of the line before it — at the start of a line
+  abapmerge takes it for an `INCLUDE` statement and produces a line longer than 255 characters
 
 Only the working copy under `/c/soft/GitHub/src` is touched.
 
 ## Output
 
 On success, the script generates:
-- `src/z_smart_debugger_standalone.prog.abap` — the merged single file
+- `src/z_smart_debugger_standalone.prog.abap` — the debugger window
+- `src/z_smd_mcp_standalone.prog.abap` — the MCP script. The name is short because a report name has at most
+  30 characters
 
 If abapmerge is not installed or bash is not available, you will see an error. Check prerequisites above.
 
@@ -79,16 +90,17 @@ If abapmerge is not installed or bash is not available, you will see an error. C
 
 After generation:
 1. Line count should be significantly larger than any single class
-2. Header comments from `z_smart_debugger.prog.abap` should be preserved
+2. Header comments from the script program should be preserved
 3. All class content should be concatenated in dependency order
 
 To verify all classes were merged, count the implementation blocks (case-insensitive — some class
 files are serialized in lower case):
 ```bash
 grep -cEi "^class +zcl_smd_[a-z_]+ +implementation" src/z_smart_debugger_standalone.prog.abap
+grep -cEi "^class +zcl_smd_[a-z_]+ +implementation" src/z_smd_mcp_standalone.prog.abap
 ```
 
-Should equal the number of `src/zcl_smd_*.clas.abap` files (currently 24).
+Both should equal the number of `src/zcl_smd_*.clas.abap` files (currently 24).
 
 ## Troubleshooting
 
@@ -115,15 +127,16 @@ Should equal the number of `src/zcl_smd_*.clas.abap` files (currently 24).
 
 When committing changes:
 1. Edit modular classes in feature branch
-2. Run `generate_standalone.sh` locally
-3. Commit both class changes **and** updated standalone file
+2. Run `generate_standalone.sh` and `generate_standalone_mcp.sh` locally
+3. Commit both class changes **and** updated standalone files
 4. Push together (ensures consistency)
 
 Example:
 ```bash
 git add src/zcl_smd_debugger_base.clas.abap
 ./generate_standalone.sh
-git add src/z_smart_debugger_standalone.prog.abap
+./generate_standalone_mcp.sh
+git add src/z_smart_debugger_standalone.prog.abap src/z_smd_mcp_standalone.prog.abap
 git commit -m "Feature: auto-refresh table popups"
 git push
 ```
