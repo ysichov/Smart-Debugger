@@ -22,6 +22,9 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
              type_name TYPE string,
              value TYPE string,
              available TYPE abap_bool,
+             issue TYPE string,
+             is_table TYPE abap_bool,
+             rows_json TYPE string_table,
            END OF ty_variable,
            BEGIN OF ty_frame,
              activation TYPE i,
@@ -40,7 +43,24 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
              new_value TYPE string,
            END OF ty_change,
            ty_changes TYPE STANDARD TABLE OF ty_change WITH EMPTY KEY,
+           BEGIN OF ty_initial,
+             step TYPE i,
+             activation TYPE i,
+             name TYPE string,
+             value TYPE string,
+           END OF ty_initial,
+           BEGIN OF ty_table_event,
+             step TYPE i,
+             activation TYPE i,
+             name TYPE string,
+             is_delta TYPE abap_bool,
+             delta_from TYPE i,
+             delta_del TYPE i,
+             rows_json TYPE string_table,
+           END OF ty_table_event,
            BEGIN OF ty_snapshot,
+             tables TYPE STANDARD TABLE OF ty_table_event WITH EMPTY KEY,
+             initial_values TYPE STANDARD TABLE OF ty_initial WITH EMPTY KEY,
              changes TYPE ty_changes,
              history_truncated TYPE abap_bool,
              protocol TYPE string,
@@ -56,6 +76,13 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
              truncated TYPE abap_bool,
            END OF ty_snapshot.
     DATA snapshot TYPE ty_snapshot.
+    "A page is a transport unit. It never limits a debuggee value.
+    CONSTANTS page_bytes TYPE i VALUE 196608.
+    DATA packet TYPE xstring.
+    DATA page_offset TYPE i.
+    DATA estimated_bytes TYPE int8.
+    DATA names TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
+    METHODS send_page.
     DATA box TYPE REF TO cl_gui_dialogbox_container.
     DATA bar TYPE REF TO cl_gui_toolbar.
     DATA request TYPE REF TO cl_gui_textedit.
@@ -70,7 +97,7 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     METHODS capture_stop IMPORTING frame TYPE ty_frame.
     METHODS export_history.
     DATA reason TYPE string.
-    METHODS add_variable IMPORTING var_name TYPE string depth TYPE i DEFAULT 0.
+    METHODS add_variable IMPORTING var_name TYPE string.
     METHODS read_values IMPORTING frame TYPE ty_frame.
     DATA clipped TYPE abap_bool.
 ENDCLASS.
@@ -101,7 +128,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'F7' text = 'F7 Out' )
                        ( function = 'F8' text = 'F8 Trace' )
                        ( function = 'RUN_TO' text = 'Run to' )
-                       ( function = 'FAST' text = 'Continue' ) ).
+                       ( function = 'FAST' text = 'Continue' )
+                       ( function = 'MCP_PAGE' text = 'Page' ) ).
     bar->add_button_group( buttons ).
     DATA events TYPE cntl_simple_events.
     APPEND VALUE #( eventid = bar->m_id_function_selected ) TO events.
@@ -121,6 +149,15 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD on_click.
     CHECK busy = abap_false AND output IS BOUND.
+    IF fcode = 'MCP_PAGE'.
+      CHECK packet IS NOT INITIAL.
+      page_offset = page_offset + page_bytes.
+      IF page_offset >= xstrlen( packet ).
+        CLEAR page_offset.
+      ENDIF.
+      send_page( ).
+      RETURN.
+    ENDIF.
     CHECK fcode = 'SMD_MCP_V1' OR snapshot-status = 'stopped'.
     busy = abap_true.
     TRY.
@@ -175,6 +212,33 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     ENDIF.
     box->set_caption( title ).
     DATA(json) = /ui2/cl_json=>serialize( data = snapshot ).
+    CLEAR: packet, page_offset.
+    DATA(bytes) = cl_abap_codepage=>convert_to( source = json ).
+    IF xstrlen( bytes ) <= page_bytes.
+      output->set_textstream( text = json ).
+      cl_gui_cfw=>flush( ).
+      RETURN.
+    ENDIF.
+    packet = bytes.
+    send_page( ).
+  ENDMETHOD.
+
+  METHOD send_page.
+    DATA: BEGIN OF page,
+            protocol TYPE string,
+            revision TYPE i,
+            total TYPE i,
+            offset TYPE i,
+            payload TYPE string,
+          END OF page.
+    page-protocol = 'smd-page/1'.
+    page-revision = snapshot-revision.
+    page-total = xstrlen( packet ).
+    page-offset = page_offset.
+    DATA(size) = nmin( val1 = page_bytes val2 = page-total - page_offset ).
+    DATA(chunk) = packet+page_offset(size).
+    page-payload = cl_http_utility=>encode_x_base64( chunk ).
+    DATA(json) = /ui2/cl_json=>serialize( data = page ).
     output->set_textstream( text = json ).
     cl_gui_cfw=>flush( ).
   ENDMETHOD.
@@ -221,6 +285,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     initial_depth = snapshot-stack[ 1 ]-stacklevel.
     breaks = cl_tpda_script_bp_services=>get_all_bps( ).
 
+    CLEAR estimated_bytes.
     reason = 'limit'.
     capture_stop( snapshot-stack[ 1 ] ).
     DO 1000 TIMES.
@@ -249,6 +314,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       skip = xsdbool( frame-stacklevel > initial_depth AND
                        is_z_or_custom_code( frame-program ) = abap_false ).
       CHECK skip = abap_false.
+      IF action = 'F8' AND estimated_bytes >= page_bytes.
+        reason = 'volume'.
+        RETURN.
+      ENDIF.
       IF action = 'F5' OR ( action = 'F6' AND frame-stacklevel <= initial_depth )
                        OR ( action = 'F7' AND frame-stacklevel < initial_depth ).
         reason = 'step'.
@@ -264,6 +333,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       OR ms_stack-program <> ms_stack_prev-program OR ms_stack-eventtype <> ms_stack_prev-eventtype
       OR ms_stack-eventname <> ms_stack_prev-eventname ).
     record_step( ).
+    DATA(before) = lines( mt_vars_hist ).
+    estimated_bytes = estimated_bytes + 160.
 
     "SAVE_HIST owns value identity, comparisons and snapshots. MT_STATE is
     "scratch space for this stop. Keep the caller's view while in a callee.
@@ -274,11 +345,32 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       clipped = abap_true.
     ENDIF.
     LOOP AT snapshot-variables INTO DATA(item) WHERE available = abap_true.
-      "Each observed scalar needs a distinct allocation, including empty strings.
-      DATA(value_ref) = NEW string( item-value ).
+      DATA value_ref TYPE REF TO data.
+      IF item-is_table = abap_true.
+        value_ref = NEW string_table( item-rows_json ).
+      ELSE.
+        value_ref = NEW string( item-value ).
+      ENDIF.
       save_hist( i_name = item-name i_fullname = item-name i_type = 'LOCAL'
                  i_cl_leaf = 0 i_parent_calculated = '' ir_up = value_ref ).
     ENDLOOP.
+    "Only account for new history entries. Never interrupt a partial step.
+    DATA(added) = lines( mt_vars_hist ) - before.
+    IF added > 0.
+      LOOP AT mt_vars_hist ASSIGNING FIELD-SYMBOL(<new>) FROM 1 TO added.
+        ASSIGN <new>-ref->* TO FIELD-SYMBOL(<value>).
+        estimated_bytes = estimated_bytes + 160 + strlen( <new>-name ).
+        IF cl_abap_typedescr=>describe_by_data_ref( <new>-ref )->kind = cl_abap_typedescr=>kind_table.
+          FIELD-SYMBOLS <rows> TYPE string_table.
+          ASSIGN <new>-ref->* TO <rows>.
+          LOOP AT <rows> ASSIGNING FIELD-SYMBOL(<row>).
+            estimated_bytes = estimated_bytes + strlen( <row> ).
+          ENDLOOP.
+        ELSE.
+          estimated_bytes = estimated_bytes + strlen( <value> ).
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
   ENDMETHOD.
 
   METHOD export_history.
@@ -316,18 +408,24 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           EXIT.
         ENDIF.
         SUBTRACT 1 FROM cursor_index.
+        IF cl_abap_typedescr=>describe_by_data_ref( <entry>-ref )->kind = cl_abap_typedescr=>kind_table.
+          FIELD-SYMBOLS <rows> TYPE string_table.
+          ASSIGN <entry>-ref->* TO <rows>.
+          APPEND VALUE #( step = stop-step - 1 activation = <entry>-activation name = <entry>-name
+                          is_delta = <entry>-is_delta delta_from = <entry>-delta_from
+                          delta_del = <entry>-delta_del rows_json = <rows> ) TO snapshot-tables.
+          CONTINUE.
+        ENDIF.
         ASSIGN <entry>-ref->* TO <text>.
         READ TABLE seen WITH TABLE KEY activation = <entry>-activation name = <entry>-name
           ASSIGNING FIELD-SYMBOL(<old>).
         IF sy-subrc <> 0.
           INSERT VALUE #( activation = <entry>-activation name = <entry>-name value = <text> ) INTO TABLE seen.
+          APPEND VALUE #( step = stop-step - 1 activation = <entry>-activation
+                          name = <entry>-name value = <text> ) TO snapshot-initial_values.
         ELSE.
-          IF lines( snapshot-changes ) < 512.
-            APPEND VALUE #( step = stop-step - 1 location = <prior>-position name = <entry>-name
+          APPEND VALUE #( step = stop-step - 1 location = <prior>-position name = <entry>-name
                             old_value = <old>-value new_value = <text> ) TO snapshot-changes.
-          ELSE.
-            snapshot-history_truncated = abap_true.
-          ENDIF.
           <old>-value = <text>.
         ENDIF.
       ENDWHILE.
@@ -356,21 +454,16 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD read_values.
+    CLEAR names.
     TRY.
         DATA(locals) = cl_tpda_script_data_descr=>locals( ).
         LOOP AT locals INTO DATA(local).
           add_variable( local-name ).
-          IF snapshot-truncated = abap_true.
-            RETURN.
-          ENDIF.
         ENDLOOP.
         IF frame-eventtype = 'EVENT'.
           DATA(globals) = cl_tpda_script_data_descr=>globals( ).
           LOOP AT globals INTO DATA(global).
             add_variable( global-name ).
-            IF snapshot-truncated = abap_true.
-              EXIT.
-            ENDIF.
           ENDLOOP.
         ENDIF.
       CATCH cx_root INTO DATA(error).
@@ -380,42 +473,51 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD add_variable.
     CHECK var_name IS NOT INITIAL.
-    CHECK NOT line_exists( snapshot-variables[ name = var_name ] ).
-    IF lines( snapshot-variables ) >= 64.
-      snapshot-truncated = abap_true.
-      RETURN.
-    ENDIF.
+    INSERT var_name INTO TABLE names.
+    CHECK sy-subrc = 0.
     APPEND INITIAL LINE TO snapshot-variables ASSIGNING FIELD-SYMBOL(<var>).
     <var>-name = var_name.
     TRY.
         DATA(info) = cl_tpda_script_data_descr=>get_quick_info( var_name ).
         <var>-type_name = info-abstypename.
-        IF depth < 2 AND info-metatype = cl_tpda_script_data_descr=>mt_struct.
+        IF info-metatype = cl_tpda_script_data_descr=>mt_struct.
           DATA structure TYPE REF TO cl_tpda_script_structdescr.
           DATA parts TYPE tpda_script_struc_componentsit.
           structure ?= cl_tpda_script_data_descr=>factory( var_name ).
           structure->components( IMPORTING p_components_it = parts ).
           LOOP AT parts INTO DATA(part).
-            add_variable( var_name = |{ var_name }-{ part-compname }| depth = depth + 1 ).
-            IF lines( snapshot-variables ) >= 64.
-              snapshot-truncated = abap_true.
-              EXIT.
-            ENDIF.
+            add_variable( var_name = |{ var_name }-{ part-compname }| ).
           ENDLOOP.
           RETURN.
-        ELSEIF depth = 0 AND info-metatype = cl_tpda_script_data_descr=>mt_tab.
+        ELSEIF info-metatype = cl_tpda_script_data_descr=>mt_tab.
           DATA tab TYPE REF TO cl_tpda_script_tabledescr.
           tab ?= cl_tpda_script_data_descr=>factory( var_name ).
           DATA(count) = tab->linecnt( ).
           <var>-value = |{ count }|.
           <var>-available = abap_true.
-          IF count > 5.
-            snapshot-truncated = abap_true.
-          ENDIF.
-          DATA(limit) = nmin( val1 = count val2 = 5 ).
-          DO limit TIMES.
-            add_variable( var_name = |{ var_name }[ { sy-index } ]| depth = 1 ).
+          <var>-is_table = abap_true.
+          "Rows have relative names so an insertion does not rename the whole suffix.
+          DATA cells LIKE snapshot-variables.
+          DO count TIMES.
+            DATA(path) = |{ var_name }[{ sy-index }]|.
+            DATA(first) = lines( snapshot-variables ) + 1.
+            add_variable( var_name = path ).
+            CLEAR cells.
+            LOOP AT snapshot-variables INTO DATA(cell) FROM first.
+              cell-name = substring( val = cell-name off = strlen( path ) ).
+              IF cell-issue IS NOT INITIAL.
+                snapshot-truncated = abap_true.
+              ENDIF.
+              APPEND cell TO cells.
+            ENDLOOP.
+            DELETE snapshot-variables FROM first.
+            APPEND /ui2/cl_json=>serialize( data = cells ) TO <var>-rows_json.
           ENDDO.
+          RETURN.
+        ENDIF.
+        IF info-metatype <> cl_tpda_script_data_descr=>mt_simple AND
+           info-metatype <> cl_tpda_script_data_descr=>mt_string.
+          <var>-issue = 'No scalar representation'.
           RETURN.
         ENDIF.
         ASSIGN info-quickdata TO FIELD-SYMBOL(<data>).
@@ -430,13 +532,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
             CHECK str IS BOUND.
             <var>-value = str->valstring.
         ENDTRY.
-        IF strlen( <var>-value ) > 512.
-          <var>-value = substring( val = <var>-value len = 512 ).
-          snapshot-truncated = abap_true.
-        ENDIF.
         <var>-available = abap_true.
-      CATCH cx_root.
-        "Structures and references have no scalar preview.
+      CATCH cx_root INTO DATA(read_error).
+        <var>-issue = read_error->get_text( ).
+        snapshot-truncated = abap_true.
     ENDTRY.
   ENDMETHOD.
 
