@@ -58,11 +58,20 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
              delta_del TYPE i,
              rows_json TYPE string_table,
            END OF ty_table_event,
+           BEGIN OF ty_trace_source,
+             include TYPE progname,
+             lines TYPE string_table,
+           END OF ty_trace_source,
            BEGIN OF ty_snapshot,
              tables TYPE STANDARD TABLE OF ty_table_event WITH EMPTY KEY,
              initial_values TYPE STANDARD TABLE OF ty_initial WITH EMPTY KEY,
              changes TYPE ty_changes,
              history_truncated TYPE abap_bool,
+             trace_target_supported TYPE abap_bool,
+             z_exit_supported TYPE abap_bool,
+             recording_id TYPE string,
+             recording_program TYPE progname,
+             trace_sources TYPE STANDARD TABLE OF ty_trace_source WITH EMPTY KEY,
              protocol TYPE string,
              revision TYPE i,
              status TYPE string,
@@ -91,6 +100,17 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     DATA output TYPE REF TO cl_gui_textedit.
     DATA busy TYPE abap_bool.
     DATA steps_only TYPE abap_bool.
+    DATA recording_id TYPE string.
+    DATA recording_program TYPE progname.
+    DATA: BEGIN OF trace_target,
+            progname TYPE progname,
+            inclname TYPE progname,
+            line TYPE i,
+            stop_on_z_exit TYPE abap_bool,
+            include_sources TYPE abap_bool,
+          END OF trace_target.
+    DATA sent_sources TYPE HASHED TABLE OF progname WITH UNIQUE KEY table_line.
+    METHODS is_application_frame IMPORTING frame TYPE ty_frame RETURNING VALUE(result) TYPE abap_bool.
     METHODS on_click FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode.
     METHODS on_close FOR EVENT close OF cl_gui_dialogbox_container.
     METHODS publish IMPORTING state TYPE string detail TYPE string OPTIONAL.
@@ -115,6 +135,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD init.
+    TRY.
+        recording_id = cl_system_uuid=>create_uuid_c36_static( ).
+      CATCH cx_uuid_error ##NO_HANDLER.
+    ENDTRY.
     CREATE OBJECT box EXPORTING width = 610 height = 150 top = 10 left = 10
       caption = 'Smart Debugger MCP' lifetime = 2.
     SET HANDLER on_close FOR box.
@@ -185,9 +209,16 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           "One trace per movement command. Refresh preserves the last trace.
           CLEAR: mt_steps, mt_vars_hist, mt_vars_hist_view, mt_state, mt_activation,
                  ms_stack, ms_stack_prev, m_step, m_hist_step, m_act_now, clipped.
+          CLEAR trace_target.
           steps_only = xsdbool( fcode = 'F8_STEPS' ).
           CASE fcode.
             WHEN 'F8_STEPS'.
+              DATA payload TYPE string.
+              request->get_textstream( IMPORTING text = payload ).
+              cl_gui_cfw=>flush( ).
+              IF payload IS NOT INITIAL.
+                /ui2/cl_json=>deserialize( EXPORTING json = payload CHANGING data = trace_target ).
+              ENDIF.
               advance( 'F8' ).
             WHEN 'RUN_TO'.
               run_to( ).
@@ -212,6 +243,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     CHECK output IS BOUND.
     DATA(next_revision) = snapshot-revision + 1.
     snapshot = VALUE #( protocol = 'smd-mcp/1' revision = next_revision
+                        trace_target_supported = abap_true z_exit_supported = abap_true
                         reason = reason status = state message = detail ).
     IF state = 'stopped'.
       TRY.
@@ -221,7 +253,25 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           snapshot-message = error->get_text( ).
       ENDTRY.
     ENDIF.
+    IF recording_program IS INITIAL AND snapshot-stack IS NOT INITIAL.
+      recording_program = snapshot-stack[ 1 ]-program.
+    ENDIF.
+    snapshot-recording_id = recording_id.
+    snapshot-recording_program = recording_program.
     export_history( ).
+    IF steps_only = abap_true AND trace_target-include_sources = abap_true.
+      LOOP AT snapshot-mcp_trace INTO DATA(source_frame) WHERE include IS NOT INITIAL.
+        IF line_exists( sent_sources[ table_line = source_frame-include ] ).
+          CONTINUE.
+        ENDIF.
+        DATA(source_entry) = VALUE ty_trace_source( include = source_frame-include ).
+        READ REPORT source_entry-include INTO source_entry-lines.
+        INSERT source_entry-include INTO TABLE sent_sources.
+        IF sy-subrc = 0 AND source_entry-lines IS NOT INITIAL.
+          APPEND source_entry TO snapshot-trace_sources.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
     IF snapshot-stack IS NOT INITIAL AND mt_steps IS NOT INITIAL.
       snapshot-stack[ 1 ]-activation = m_act_now.
     ENDIF.
@@ -347,6 +397,11 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     cl_tpda_ctrl_handler=>raise_event_script_action( p_cmd = command ).
   ENDMETHOD.
 
+  METHOD is_application_frame.
+    result = xsdbool( frame-include IS NOT INITIAL AND frame-include <> '<SYSINI>'
+      AND frame-eventname <> 'SYSTEM-EXIT' AND is_z_or_custom_code( frame-program ) = abap_true ).
+  ENDMETHOD.
+
   METHOD advance.
     CHECK action = 'F5' OR action = 'F6' OR action = 'F7' OR action = 'F8'.
     DATA breaks TYPE tpda_bp_persistent_it.
@@ -359,7 +414,22 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     CLEAR estimated_bytes.
     reason = 'limit'.
     capture_stop( snapshot-stack[ 1 ] ).
-    DO 1000 TIMES.
+    IF trace_target-line > 0 AND snapshot-stack[ 1 ]-program = trace_target-progname
+       AND snapshot-stack[ 1 ]-include = trace_target-inclname AND snapshot-stack[ 1 ]-line = trace_target-line.
+      reason = 'trace_target'.
+      RETURN.
+    ENDIF.
+    DATA(saw_application) = abap_false.
+    IF trace_target-stop_on_z_exit = abap_true.
+      LOOP AT snapshot-stack INTO DATA(initial_frame).
+        IF is_application_frame( initial_frame ) = abap_true.
+          saw_application = abap_true.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+    DATA(step_limit) = COND i( WHEN steps_only = abap_true THEN 5000 ELSE 1000 ).
+    DO step_limit TIMES.
       IF skip = abap_true.
         step( cl_tpda_script_debugger_ctrl=>debug_step_out ).
       ELSE.
@@ -379,12 +449,34 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       IF steps_only = abap_false.
         read_values( frame ).
       ENDIF.
-      capture_stop( frame ).
+      IF steps_only = abap_false OR is_application_frame( frame ) = abap_true.
+        capture_stop( frame ).
+      ENDIF.
+      IF trace_target-line > 0 AND frame-program = trace_target-progname
+         AND frame-include = trace_target-inclname AND frame-line = trace_target-line.
+        reason = 'trace_target'.
+        RETURN.
+      ENDIF.
       IF line_exists( breaks[ inclnamesrc = frame-include linesrc = frame-line ] ).
         reason = 'breakpoint'.
         RETURN.
       ENDIF.
-      skip = xsdbool( frame-stacklevel > initial_depth AND
+      IF trace_target-stop_on_z_exit = abap_true.
+        DATA(in_application) = abap_false.
+        LOOP AT frames INTO DATA(active_frame).
+          IF is_application_frame( CORRESPONDING #( active_frame ) ) = abap_true.
+            in_application = abap_true.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+        IF saw_application = abap_true AND in_application = abap_false.
+          reason = 'left_z_code'.
+          RETURN.
+        ENDIF.
+        saw_application = in_application.
+      ENDIF.
+      "F7 over a standard frame could miss a callback into custom code.
+      skip = xsdbool( steps_only = abap_false AND frame-stacklevel > initial_depth AND
                        is_z_or_custom_code( frame-program ) = abap_false ).
       CHECK skip = abap_false.
       IF action = 'F8' AND steps_only = abap_false AND estimated_bytes >= page_bytes.
@@ -516,8 +608,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       RETURN.
     ENDIF.
     DATA lines_of_code TYPE string_table.
-    READ REPORT frame-include INTO lines_of_code.
-    IF sy-subrc = 0.
+    IF steps_only = abap_false.
+      READ REPORT frame-include INTO lines_of_code.
+    ENDIF.
+    IF lines_of_code IS NOT INITIAL.
       snapshot-source_start = nmax( val1 = 1 val2 = frame-line - 3 ).
       DATA(last) = frame-line + 3.
       LOOP AT lines_of_code INTO DATA(code_line) FROM snapshot-source_start TO last.
