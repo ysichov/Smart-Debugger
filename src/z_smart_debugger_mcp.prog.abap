@@ -35,6 +35,12 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
              eventtype TYPE string,
              eventname TYPE string,
            END OF ty_frame,
+           ty_frames TYPE STANDARD TABLE OF ty_frame WITH EMPTY KEY,
+           BEGIN OF ty_flow_change,
+             removed TYPE i,
+             pushed TYPE ty_frames,
+           END OF ty_flow_change,
+           ty_flow_changes TYPE STANDARD TABLE OF ty_flow_change WITH EMPTY KEY,
            BEGIN OF ty_change,
              step TYPE i,
              location TYPE ty_frame,
@@ -70,6 +76,9 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
              trace_target_supported TYPE abap_bool,
              z_exit_supported TYPE abap_bool,
              breakpoint_supported TYPE abap_bool,
+             flow_supported TYPE abap_bool,
+             flow_changes TYPE ty_flow_changes,
+             flow_steps TYPE i,
              recording_id TYPE string,
              recording_program TYPE progname,
              trace_sources TYPE STANDARD TABLE OF ty_trace_source WITH EMPTY KEY,
@@ -101,6 +110,10 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     DATA output TYPE REF TO cl_gui_textedit.
     DATA busy TYPE abap_bool.
     DATA steps_only TYPE abap_bool.
+    DATA flow_changes TYPE ty_flow_changes.
+    DATA flow_steps TYPE i.
+    DATA flow_stack TYPE ty_frames.
+    METHODS capture_flow IMPORTING frames TYPE ty_frames.
     DATA recording_id TYPE string.
     DATA recording_program TYPE progname.
     DATA: BEGIN OF trace_target,
@@ -160,6 +173,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'F7' text = 'F7 Out' )
                        ( function = 'F8' text = 'F8 Trace' )
                        ( function = 'F8_STEPS' text = 'Rec steps' )
+                       ( function = 'FLOW' text = 'Flow' )
                        ( function = 'RUN_TO' text = 'Run to' )
                        ( function = 'SET_BREAKPOINT' text = 'Set breakpoint' )
                        ( function = 'FAST' text = 'Continue' )
@@ -214,7 +228,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           CLEAR: mt_steps, mt_vars_hist, mt_vars_hist_view, mt_state, mt_activation,
                  ms_stack, ms_stack_prev, m_step, m_hist_step, m_act_now, clipped.
           CLEAR trace_target.
-          steps_only = xsdbool( fcode = 'F8_STEPS' ).
+          CLEAR: flow_changes, flow_stack, flow_steps.
+          steps_only = xsdbool( fcode = 'F8_STEPS' OR fcode = 'FLOW' ).
           CASE fcode.
             WHEN 'F8_STEPS'.
               DATA payload TYPE string.
@@ -223,6 +238,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
               IF payload IS NOT INITIAL.
                 /ui2/cl_json=>deserialize( EXPORTING json = payload CHANGING data = trace_target ).
               ENDIF.
+              advance( 'F8' ).
+            WHEN 'FLOW'.
+              flow_stack = snapshot-stack.
               advance( 'F8' ).
             WHEN 'RUN_TO'.
               run_to( ).
@@ -248,6 +266,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     DATA(next_revision) = snapshot-revision + 1.
     snapshot = VALUE #( protocol = 'smd-mcp/1' revision = next_revision
                         trace_target_supported = abap_true z_exit_supported = abap_true breakpoint_supported = abap_true
+                        flow_supported = abap_true flow_changes = flow_changes flow_steps = flow_steps
                         reason = reason status = state message = detail ).
     IF state = 'stopped'.
       TRY.
@@ -422,7 +441,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
     CLEAR estimated_bytes.
     reason = 'limit'.
-    capture_stop( snapshot-stack[ 1 ] ).
+    IF flow_stack IS INITIAL.
+      capture_stop( snapshot-stack[ 1 ] ).
+    ENDIF.
     IF trace_target-line > 0 AND snapshot-stack[ 1 ]-program = trace_target-progname
        AND snapshot-stack[ 1 ]-include = trace_target-inclname AND snapshot-stack[ 1 ]-line = trace_target-line.
       reason = 'trace_target'.
@@ -437,20 +458,35 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         ENDIF.
       ENDLOOP.
     ENDIF.
-    DATA(step_limit) = COND i( WHEN steps_only = abap_true THEN 5000 ELSE 1000 ).
+    DATA(flow_mode) = xsdbool( flow_stack IS NOT INITIAL ).
+    DATA flow_frames TYPE ty_frames.
+    DATA(step_limit) = COND i( WHEN flow_mode = abap_true THEN 10000
+                                WHEN steps_only = abap_true THEN 5000 ELSE 1000 ).
     DO step_limit TIMES.
+      IF flow_mode = abap_true.
+        flow_steps = flow_steps + 1.
+      ENDIF.
       IF skip = abap_true.
         step( cl_tpda_script_debugger_ctrl=>debug_step_out ).
       ELSE.
         step( cl_tpda_script_debugger_ctrl=>debug_step_into ).
       ENDIF.
       IF ended = abap_true.
+        IF flow_mode = abap_true.
+          CLEAR flow_frames.
+          capture_flow( flow_frames ).
+        ENDIF.
         RETURN.
       ENDIF.
       DATA(frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
       READ TABLE frames INDEX 1 INTO DATA(current).
       IF sy-subrc <> 0.
         reason = 'ended'.
+        ended = abap_true.
+        IF flow_mode = abap_true.
+          CLEAR flow_frames.
+          capture_flow( flow_frames ).
+        ENDIF.
         RETURN.
       ENDIF.
       MOVE-CORRESPONDING current TO frame.
@@ -458,7 +494,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       IF steps_only = abap_false.
         read_values( frame ).
       ENDIF.
-      capture_stop( frame ).
+      IF flow_mode = abap_true.
+        MOVE-CORRESPONDING frames TO flow_frames.
+        capture_flow( flow_frames ).
+      ELSE.
+        capture_stop( frame ).
+      ENDIF.
       IF trace_target-line > 0 AND frame-program = trace_target-progname
          AND frame-include = trace_target-inclname AND frame-line = trace_target-line.
         reason = 'trace_target'.
@@ -496,6 +537,32 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         RETURN.
       ENDIF.
     ENDDO.
+  ENDMETHOD.
+
+  METHOD capture_flow.
+    "Stacks are innermost first. Retain the common caller suffix and ignore
+    "line changes inside an invocation.
+    DATA(previous) = lines( flow_stack ).
+    DATA(current) = lines( frames ).
+    WHILE previous > 0 AND current > 0.
+      DATA(old_frame) = flow_stack[ previous ].
+      DATA(new_frame) = frames[ current ].
+      IF old_frame-program <> new_frame-program OR old_frame-include <> new_frame-include
+         OR old_frame-stacklevel <> new_frame-stacklevel OR old_frame-eventtype <> new_frame-eventtype
+         OR old_frame-eventname <> new_frame-eventname.
+        EXIT.
+      ENDIF.
+      previous = previous - 1.
+      current = current - 1.
+    ENDWHILE.
+    IF previous > 0 OR current > 0.
+      DATA(change) = VALUE ty_flow_change( removed = previous ).
+      IF current > 0.
+        APPEND LINES OF frames FROM 1 TO current TO change-pushed.
+      ENDIF.
+      APPEND change TO flow_changes.
+    ENDIF.
+    flow_stack = frames.
   ENDMETHOD.
 
   METHOD capture_stop.
