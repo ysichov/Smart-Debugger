@@ -90,6 +90,7 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     DATA request TYPE REF TO cl_gui_textedit.
     DATA output TYPE REF TO cl_gui_textedit.
     DATA busy TYPE abap_bool.
+    DATA steps_only TYPE abap_bool.
     METHODS on_click FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode.
     METHODS on_close FOR EVENT close OF cl_gui_dialogbox_container.
     METHODS publish IMPORTING state TYPE string detail TYPE string OPTIONAL.
@@ -133,6 +134,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'F6' text = 'F6 Over' )
                        ( function = 'F7' text = 'F7 Out' )
                        ( function = 'F8' text = 'F8 Trace' )
+                       ( function = 'F8_STEPS' text = 'Rec steps' )
                        ( function = 'RUN_TO' text = 'Run to' )
                        ( function = 'FAST' text = 'Continue' )
                        ( function = 'MCP_PAGE' text = 'Page' )
@@ -183,7 +185,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           "One trace per movement command. Refresh preserves the last trace.
           CLEAR: mt_steps, mt_vars_hist, mt_vars_hist_view, mt_state, mt_activation,
                  ms_stack, ms_stack_prev, m_step, m_hist_step, m_act_now, clipped.
+          steps_only = xsdbool( fcode = 'F8_STEPS' ).
           CASE fcode.
+            WHEN 'F8_STEPS'.
+              advance( 'F8' ).
             WHEN 'RUN_TO'.
               run_to( ).
             WHEN 'FAST'.
@@ -371,7 +376,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       ENDIF.
       MOVE-CORRESPONDING current TO frame.
       CLEAR: snapshot-variables, snapshot-truncated, snapshot-message.
-      read_values( frame ).
+      IF steps_only = abap_false.
+        read_values( frame ).
+      ENDIF.
       capture_stop( frame ).
       IF line_exists( breaks[ inclnamesrc = frame-include linesrc = frame-line ] ).
         reason = 'breakpoint'.
@@ -380,7 +387,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       skip = xsdbool( frame-stacklevel > initial_depth AND
                        is_z_or_custom_code( frame-program ) = abap_false ).
       CHECK skip = abap_false.
-      IF action = 'F8' AND estimated_bytes >= page_bytes.
+      IF action = 'F8' AND steps_only = abap_false AND estimated_bytes >= page_bytes.
         reason = 'volume'.
         RETURN.
       ENDIF.
@@ -399,6 +406,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       OR ms_stack-program <> ms_stack_prev-program OR ms_stack-eventtype <> ms_stack_prev-eventtype
       OR ms_stack-eventname <> ms_stack_prev-eventname ).
     record_step( ).
+    CHECK steps_only = abap_false.
     DATA(before) = lines( mt_vars_hist ).
     estimated_bytes = estimated_bytes + 160.
 
@@ -516,7 +524,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         APPEND code_line TO snapshot-source.
       ENDLOOP.
     ENDIF.
-    read_values( frame ).
+    IF steps_only = abap_false.
+      read_values( frame ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD read_values.
