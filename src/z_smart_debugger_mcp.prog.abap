@@ -69,6 +69,7 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
              history_truncated TYPE abap_bool,
              trace_target_supported TYPE abap_bool,
              z_exit_supported TYPE abap_bool,
+             breakpoint_supported TYPE abap_bool,
              recording_id TYPE string,
              recording_program TYPE progname,
              trace_sources TYPE STANDARD TABLE OF ty_trace_source WITH EMPTY KEY,
@@ -115,7 +116,7 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     METHODS on_close FOR EVENT close OF cl_gui_dialogbox_container.
     METHODS publish IMPORTING state TYPE string detail TYPE string OPTIONAL.
     METHODS collect RAISING cx_root.
-    METHODS run_to RAISING cx_root.
+    METHODS run_to IMPORTING resume TYPE abap_bool DEFAULT abap_true RAISING cx_root.
     METHODS advance IMPORTING action TYPE ui_func RAISING cx_root.
     METHODS step IMPORTING command TYPE i RAISING cx_root.
     DATA control TYPE REF TO cl_tpda_control.
@@ -160,6 +161,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'F8' text = 'F8 Trace' )
                        ( function = 'F8_STEPS' text = 'Rec steps' )
                        ( function = 'RUN_TO' text = 'Run to' )
+                       ( function = 'SET_BREAKPOINT' text = 'Set breakpoint' )
                        ( function = 'FAST' text = 'Continue' )
                        ( function = 'MCP_PAGE' text = 'Page' )
                        ( function = 'MCP_SOURCE' text = 'Source' )
@@ -205,7 +207,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     CHECK fcode = 'SMD_MCP_V1' OR snapshot-status = 'stopped'.
     busy = abap_true.
     TRY.
-        IF fcode <> 'SMD_MCP_V1'.
+        IF fcode = 'SET_BREAKPOINT'.
+          run_to( resume = abap_false ).
+        ELSEIF fcode <> 'SMD_MCP_V1'.
           "One trace per movement command. Refresh preserves the last trace.
           CLEAR: mt_steps, mt_vars_hist, mt_vars_hist_view, mt_state, mt_activation,
                  ms_stack, ms_stack_prev, m_step, m_hist_step, m_act_now, clipped.
@@ -243,7 +247,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     CHECK output IS BOUND.
     DATA(next_revision) = snapshot-revision + 1.
     snapshot = VALUE #( protocol = 'smd-mcp/1' revision = next_revision
-                        trace_target_supported = abap_true z_exit_supported = abap_true
+                        trace_target_supported = abap_true z_exit_supported = abap_true breakpoint_supported = abap_true
                         reason = reason status = state message = detail ).
     IF state = 'stopped'.
       TRY.
@@ -367,6 +371,11 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    IF resume = abap_false.
+      reason = 'breakpoint_set'.
+      RETURN.
+    ENDIF.
+
     reason = 'run_to'.
     TRY.
         step( cl_tpda_script_debugger_ctrl=>debug_continue ).
@@ -449,9 +458,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       IF steps_only = abap_false.
         read_values( frame ).
       ENDIF.
-      IF steps_only = abap_false OR is_application_frame( frame ) = abap_true.
-        capture_stop( frame ).
-      ENDIF.
+      capture_stop( frame ).
       IF trace_target-line > 0 AND frame-program = trace_target-progname
          AND frame-include = trace_target-inclname AND frame-line = trace_target-line.
         reason = 'trace_target'.
