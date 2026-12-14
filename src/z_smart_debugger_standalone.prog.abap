@@ -4664,7 +4664,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     CASE fcode.
 
       WHEN 'VARS'.
-        mv_hide_variables = xsdbool( mv_hide_variables IS INITIAL ).
+        mv_hide_variables = COND abap_bool( WHEN mv_hide_variables IS INITIAL THEN abap_true ELSE abap_false ).
 
         "what stands left of the source: the hit list or the flow trees
         DATA(lv_left_width) = COND i( WHEN m_search_open IS NOT INITIAL
@@ -4698,7 +4698,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
         RETURN.
 
       WHEN 'VSTACK'.
-        mv_hide_stack = xsdbool( mv_hide_stack IS INITIAL ).
+        mv_hide_stack = COND abap_bool( WHEN mv_hide_stack IS INITIAL THEN abap_true ELSE abap_false ).
         IF mv_hide_stack = abap_true.
           mo_splitter->set_row_height( id = 3 height = 100 ).
         ELSE.
@@ -4937,11 +4937,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                        text   = ls_at-text
                        pieces = fold_conv( ls_at-pieces )
                        "a value the walk did not open is as far as it goes
-                       outside = xsdbool( ls_at-kind = c_kind_select
+                       outside = COND abap_bool( WHEN ls_at-kind = c_kind_select
                                        OR ls_at-kind = c_kind_data
                                        OR ls_at-kind = c_kind_open
                                        OR ls_at-kind = c_kind_input
-                                       OR ls_at-pieces IS INITIAL ) ).
+                                       OR ls_at-pieces IS INITIAL THEN abap_true ELSE abap_false ) ).
 
   ENDMETHOD.
   METHOD zif_smd_formula_src~made.
@@ -4997,7 +4997,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD zif_smd_formula_src~is_compound.
     "more than one piece means an operator stands between them
     DATA(ls_node) = zif_smd_formula_src~node( i_id ).
-    rv_yes = xsdbool( lines( ls_node-pieces ) > 1 ).
+    rv_yes = COND abap_bool( WHEN lines( ls_node-pieces ) > 1 THEN abap_true ELSE abap_false ).
   ENDMETHOD.
   METHOD zif_smd_formula_src~named.
 
@@ -5070,7 +5070,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ENDIF.
 
     READ TABLE mt_point TRANSPORTING NO FIELDS WITH KEY parent = i_id.
-    DATA(lv_has_kids) = xsdbool( sy-subrc = 0 ).
+    DATA(lv_has_kids) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
 
     IF lv_has_kids = abap_true.
       READ TABLE it_sign INTO DATA(ls_sign) WITH TABLE KEY id = i_id.
@@ -5106,7 +5106,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         INSERT VALUE ts_twin( key = lv_key id = ls_child-id ) INTO TABLE lt_twin.
       ELSE.
         READ TABLE mt_point TRANSPORTING NO FIELDS WITH KEY parent = ls_child-id.
-        DATA(lv_leaf) = xsdbool( sy-subrc <> 0 ).
+        DATA(lv_leaf) = COND abap_bool( WHEN sy-subrc <> 0 THEN abap_true ELSE abap_false ).
         READ TABLE it_sign INTO DATA(ls_mine) WITH TABLE KEY id = ls_child-id.
         READ TABLE it_sign INTO DATA(ls_first) WITH TABLE KEY id = ls_twin-id.
         IF lv_leaf = abap_true OR ls_mine-sign = ls_first-sign.
@@ -5139,10 +5139,10 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD in_slice.
     READ TABLE mt_place TRANSPORTING NO FIELDS
       WITH KEY include = i_include line = i_line.
-    rv_hit = xsdbool( sy-subrc = 0 ).
+    rv_hit = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
   ENDMETHOD.
   METHOD covers.
-    rv_yes = xsdbool( i_name = i_base OR i_name CP |{ i_base }-*| ).
+    rv_yes = COND abap_bool( WHEN i_name = i_base OR i_name CP |{ i_base }-*| THEN abap_true ELSE abap_false ).
   ENDMETHOD.
   METHOD names_of.
 
@@ -5432,8 +5432,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
             text = ls_stmt-text
             toks = ls_stmt-toks
             line = ls_stmt-line
-            loop = xsdbool( ls_stmt-kw = 'LOOP' OR ls_stmt-kw = 'DO'
-                         OR ls_stmt-kw = 'WHILE' ) ) TO lt_open.
+            loop = COND abap_bool( WHEN ls_stmt-kw = 'LOOP' OR ls_stmt-kw = 'DO'
+                         OR ls_stmt-kw = 'WHILE' THEN abap_true ELSE abap_false ) ) TO lt_open.
 
         WHEN 'ELSEIF' OR 'ELSE' OR 'WHEN' OR 'CATCH'.
           IF lines( lt_open ) > 0.
@@ -6645,7 +6645,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     IF lines( lt_branch ) = 1.
       "one way in, no need to write out that it always holds
       rv_text = lt_branch[ 1 ].
-      REPLACE FIRST OCCURRENCE OF PCRE ` otherwise$` IN rv_text WITH ``.
+      REPLACE FIRST OCCURRENCE OF REGEX ` otherwise$` IN rv_text WITH ``.
       RETURN.
     ENDIF.
 
@@ -6950,9 +6950,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       DATA(lv_pat) = ls_link-var.
       REPLACE ALL OCCURRENCES OF `[` IN lv_pat WITH `\[`.
       REPLACE ALL OCCURRENCES OF `]` IN lv_pat WITH `\]`.
-      REPLACE ALL OCCURRENCES OF PCRE
-        |(?<![A-Z0-9_-]){ lv_pat }(?![A-Z0-9_-])|
-        IN rv_html WITH |<a href="sapevent:SMDFPOINT_{ ls_link-id }">{ ls_link-var }</a>|.
+      REPLACE ALL OCCURRENCES OF REGEX
+        |(^\|[^A-Z0-9_-]){ lv_pat }(?![A-Z0-9_-])|
+        IN rv_html WITH |$1<a href="sapevent:SMDFPOINT_{ ls_link-id }">{ ls_link-var }</a>|.
     ENDLOOP.
 
   ENDMETHOD.
@@ -7106,7 +7106,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     last_change( EXPORTING i_var  = i_var
                            i_step = i_step
                  IMPORTING er_ref = DATA(lr_data) ).
-    rv_yes = xsdbool( lr_data IS BOUND ).
+    rv_yes = COND abap_bool( WHEN lr_data IS BOUND THEN abap_true ELSE abap_false ).
 
   ENDMETHOD.
   METHOD select_query.
@@ -7191,7 +7191,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       ENDCASE.
 
       DATA(lv_parent) = ls_point-id.
-      DATA(lv_parameter) = xsdbool( ls_point-kind = c_kind_param ).
+      DATA(lv_parameter) = COND abap_bool( WHEN ls_point-kind = c_kind_param THEN abap_true ELSE abap_false ).
       CLEAR ls_point.
       LOOP AT mt_point INTO DATA(ls_child) WHERE parent = lv_parent.
         IF ls_point-id > 0.
@@ -7805,16 +7805,18 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
       APPEND VALUE #( function = lang-spras icon = icon_foreign_trade quickinfo = lang-sptxt butn_type = 0 text = lang-sptxt ) TO toolbar.
     ENDLOOP.
 
-    toolbar = VALUE ttb_button( BASE toolbar
+    DATA(lt_new_buttons) = VALUE ttb_button(
      ( function = 'SHOW'  icon = icon_list  quickinfo = 'Show empty columns'   butn_type = 0  )
      ( function = 'TBAR' icon = COND #( WHEN m_std_tbar IS INITIAL THEN icon_column_right ELSE icon_column_left )
         quickinfo = COND #( WHEN m_std_tbar IS INITIAL THEN 'Show standard ALV function'  ELSE 'Hide standard ALV function') )
      ( butn_type = 3 ) ).
+    APPEND LINES OF lt_new_buttons TO toolbar.
 
     IF m_std_tbar IS INITIAL.
       e_object->mt_toolbar =  toolbar.
     ELSE.
-      e_object->mt_toolbar =  toolbar = VALUE ttb_button( BASE toolbar ( LINES OF e_object->mt_toolbar ) ).
+      APPEND LINES OF e_object->mt_toolbar TO toolbar.
+      e_object->mt_toolbar = toolbar.
     ENDIF.
   endmethod.
   method HANDLE_USER_COMMAND.
@@ -8215,7 +8217,7 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
     LOOP AT is_stmt-targets INTO DATA(lv_target).
       IF lv_target = lv_name
         OR lv_target = lv_base
-        OR covers( i_base = lv_target i_name = lv_name ).
+        OR covers( i_base = lv_target i_name = lv_name ) = abap_true.
         rv_yes = abap_true.
         RETURN.
       ENDIF.
@@ -8223,7 +8225,7 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
 
   ENDMETHOD.
   METHOD covers.
-    rv_yes = xsdbool( i_name = i_base OR i_name CP |{ i_base }-*| ).
+    rv_yes = COND abap_bool( WHEN i_name = i_base OR i_name CP |{ i_base }-*| THEN abap_true ELSE abap_false ).
   ENDMETHOD.
   METHOD tail.
     IF i_name CS '-'.
@@ -8519,9 +8521,9 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
     "--- what it reads: every name that does not stand in a written place.
     "--- In a SELECT only the host variables are names of the program; the
     "--- rest are columns and tables of the database.
-    DATA(lv_sql) = xsdbool( lv_kw = 'SELECT' OR lv_kw = 'WITH'
+    DATA(lv_sql) = COND abap_bool( WHEN lv_kw = 'SELECT' OR lv_kw = 'WITH'
                             OR lv_kw = 'UPDATE' OR lv_kw = 'DELETE'
-                            OR lv_kw = 'INSERT' OR lv_kw = 'MODIFY' ).
+                            OR lv_kw = 'INSERT' OR lv_kw = 'MODIFY' THEN abap_true ELSE abap_false ).
     IF lv_sql = abap_true.
       READ TABLE lt_tok TRANSPORTING NO FIELDS
         WITH KEY str = 'FROM'.
@@ -8710,7 +8712,7 @@ CLASS zcl_smd_sql IMPLEMENTATION.
   ENDMETHOD.
   METHOD is_clause.
 
-    rv_yes = xsdbool( i_tok IS NOT INITIAL AND c_clause CS | { i_tok } | ).
+    rv_yes = COND abap_bool( WHEN i_tok IS NOT INITIAL AND c_clause CS | { i_tok } | THEN abap_true ELSE abap_false ).
 
   ENDMETHOD.
   METHOD kind_of.
@@ -8761,7 +8763,7 @@ CLASS zcl_smd_sql IMPLEMENTATION.
       "PART_OF reads an empty LOW as no condition at all, and a condition
       "quietly dropped reads the table wider than the program read it. An
       "empty literal is left to the caller to refuse out loud.
-      ev_yes = xsdbool( rv_value IS NOT INITIAL ).
+      ev_yes = COND abap_bool( WHEN rv_value IS NOT INITIAL THEN abap_true ELSE abap_false ).
       RETURN.
     ENDIF.
 
@@ -8912,7 +8914,7 @@ CLASS zcl_smd_sql IMPLEMENTATION.
 
     "the result keeps every column of every table it reads: the read of
     "the program may take a few of them, the window shows the row
-    DATA(lv_single) = xsdbool( lines( rs_query-tables ) = 1 ).
+    DATA(lv_single) = COND abap_bool( WHEN lines( rs_query-tables ) = 1 THEN abap_true ELSE abap_false ).
     LOOP AT rs_query-tables INTO lv_tab.
       DATA(lv_at) = sy-tabix.
       zcl_smd_rtti=>create_struc_handle( EXPORTING i_tname  = CONV tabname( lv_tab )
@@ -8950,8 +8952,8 @@ CLASS zcl_smd_sql IMPLEMENTATION.
       ENDIF.
       IF lv_tok = '*' OR lv_tok CS '(' OR lv_tok CS '@' OR lv_tok = 'AS'
         OR lv_tok = 'UP' OR lv_tok = 'TO' OR lv_tok = 'ROWS'.
-        rs_query-select_all = xsdbool( lv_tok = '*' AND lv_i = lv_from
-                                      AND rs_query-sel IS INITIAL ).
+        rs_query-select_all = COND abap_bool( WHEN lv_tok = '*' AND lv_i = lv_from
+                                      AND rs_query-sel IS INITIAL THEN abap_true ELSE abap_false ).
         CLEAR rs_query-sel.
         EXIT.
       ENDIF.
@@ -10835,7 +10837,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
           IF i_check_value = abap_true.
             TRY.
                 ASSIGN var-ref->* TO FIELD-SYMBOL(<old>).
-                DATA(lv_old_ok) = xsdbool( sy-subrc = 0 ).
+                DATA(lv_old_ok) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
                 ASSIGN ir_ref->* TO FIELD-SYMBOL(<new>).
                 IF lv_old_ok = abap_true AND sy-subrc = 0 AND <old> NE <new>.
                   lv_changed = abap_true.
@@ -11836,7 +11838,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                             include = ls_step-include
                             line    = ls_step-line
                             owner   = lv_owner
-                            read    = xsdbool( sy-subrc = 0 ) ) TO mt_step.
+                            read    = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ) ) TO mt_step.
     ENDLOOP.
 
     rt_step = mt_step.
@@ -11936,7 +11938,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     ENDLOOP.
 
-    ev_found = xsdbool( ev_step > 0 ).
+    ev_found = COND abap_bool( WHEN ev_step > 0 THEN abap_true ELSE abap_false ).
 
     IF lv_seen_rows IS NOT INITIAL.
       DATA(lv_head) = |{ to_lower( i_name ) } at stop { ls_at-step }|.
@@ -12068,7 +12070,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     CHECK ls_stmt IS NOT INITIAL.
     READ TABLE ls_stmt-binds TRANSPORTING NO FIELDS
       WITH KEY formal = mo_stmt->head( i_name ).
-    rv_yes = xsdbool( sy-subrc = 0 ).
+    rv_yes = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
   METHOD change_of.
@@ -12375,7 +12377,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_int-node-same_as       = ls_memo-id.
       "a name the record never wrote has nothing written out under it
       "anywhere, so there is nothing to point the reader at
-      ls_int-node-repeat        = xsdbool( ls_was-node-outside = abap_false ).
+      ls_int-node-repeat        = COND abap_bool( WHEN ls_was-node-outside = abap_false THEN abap_true ELSE abap_false ).
       APPEND ls_int TO mt_int.
       note( i_why = |asked before: the answer is node { ls_memo-id }| ).
       mv_logvar = lv_caller.
@@ -12470,7 +12472,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ELSE.
       ls_int-node-text = ls_stmt-text.
       ls_int-rhs       = fold_conv( ls_stmt-pieces ).
-      ls_int-node-has_rhs = xsdbool( ls_stmt-pieces IS NOT INITIAL ).
+      ls_int-node-has_rhs = COND abap_bool( WHEN ls_stmt-pieces IS NOT INITIAL THEN abap_true ELSE abap_false ).
     ENDIF.
 
     "set on entering a call: a parameter, given by the call's arguments. In
@@ -12483,8 +12485,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ls_int-node-text      = |parameter of { ls_int-node-text }|.
       note( i_why = |set on entering the routine: a parameter| ).
     ENDIF.
-    ls_int-node-sql_read = xsdbool( ls_stmt-kw = 'SELECT'
-                                   AND ls_int-node-parameter = abap_false ).
+    ls_int-node-sql_read = COND abap_bool( WHEN ls_stmt-kw = 'SELECT'
+                                   AND ls_int-node-parameter = abap_false THEN abap_true ELSE abap_false ).
 
     APPEND ls_int TO mt_int.
 
@@ -12684,7 +12686,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_whole) = abap_false.
     IF lv_part IS NOT INITIAL.
       READ TABLE ls_stmt-targets TRANSPORTING NO FIELDS WITH KEY table_line = lv_head.
-      lv_whole = xsdbool( sy-subrc = 0 ).
+      lv_whole = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
     ENDIF.
 
     LOOP AT ls_stmt-reads INTO DATA(lv_read).
@@ -12765,9 +12767,9 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     DATA(ls_a) = int( i_a ).
     DATA(ls_b) = int( i_b ).
-    rv_yes = xsdbool( ls_a-node-include IS NOT INITIAL
+    rv_yes = COND abap_bool( WHEN ls_a-node-include IS NOT INITIAL
                       AND ls_a-node-include = ls_b-node-include
-                      AND ls_a-node-line = ls_b-node-line ).
+                      AND ls_a-node-line = ls_b-node-line THEN abap_true ELSE abap_false ).
 
   ENDMETHOD.
   METHOD signs.
@@ -13015,7 +13017,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ENDIF.
 
     "a recording of steps alone - no values - still says which statements ran
-    mv_values = xsdbool( mo_debugger->mt_vars_hist IS NOT INITIAL ).
+    mv_values = COND abap_bool( WHEN mo_debugger->mt_vars_hist IS NOT INITIAL THEN abap_true ELSE abap_false ).
 
     mv_at = i_at.
     IF mv_at <= 0 OR mv_at > lines( lt_step ).
@@ -13049,9 +13051,9 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   ENDMETHOD.
   METHOD plain_text.
     rv_text = i_html.
-    REPLACE ALL OCCURRENCES OF PCRE '<span class="rf-value"[^>]*>[^<]*</span>'
+    REPLACE ALL OCCURRENCES OF REGEX '<span class="rf-value"[^>]*>[^<]*</span>'
       IN rv_text WITH ``.
-    REPLACE ALL OCCURRENCES OF PCRE '<[^>]*>' IN rv_text WITH ``.
+    REPLACE ALL OCCURRENCES OF REGEX '<[^>]*>' IN rv_text WITH ``.
     rv_text = condense( rv_text ).
   ENDMETHOD.
   METHOD where.
@@ -13241,8 +13243,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   ENDMETHOD.
   METHOD is_empty.
     DATA(lv_text) = condense( i_value ).
-    rv_yes = xsdbool( lv_text IS INITIAL
-                      OR ( lv_text CO '0.,' AND lv_text CA '0' ) ).
+    rv_yes = COND abap_bool( WHEN lv_text IS INITIAL
+                      OR ( lv_text CO '0.,' AND lv_text CA '0' ) THEN abap_true ELSE abap_false ).
   ENDMETHOD.
   METHOD written_later.
 
@@ -13470,7 +13472,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     mv_show = lv_keep.
     mv_num  = lv_keepn.
 
-    rv_yes = xsdbool( lv_text CS ` ` ).
+    rv_yes = COND abap_bool( WHEN lv_text CS ` ` THEN abap_true ELSE abap_false ).
 
   ENDMETHOD.
   METHOD mark.
@@ -13534,7 +13536,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         DATA(lv_digits) = |{ lv_no }|.
         DATA(lv_d) = 1.
         WHILE lv_d <= strlen( lv_digits ).
-          DATA(lv_one) = CONV i( substring( val = lv_digits off = lv_d - 1 len = 1 ) ).
+          DATA(lv_digit) = substring( val = lv_digits off = lv_d - 1 len = 1 ).
+          DATA(lv_one) = CONV i( lv_digit ).
           lv_text = |{ lv_text }{ substring( val = lc_sub off = lv_one * 7 len = 7 ) }|.
           ADD 1 TO lv_d.
         ENDWHILE.
@@ -13597,7 +13600,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                             i_id    = COND i( WHEN lv_child > 0
                                               THEN made( lv_child ) ELSE 0 )
                             i_mark  = mark( i_name = ls_piece-chain i_id = lv_child )
-                            i_known = xsdbool( lv_child > 0 ) ).
+                            i_known = COND abap_bool( WHEN lv_child > 0 THEN abap_true ELSE abap_false ) ).
         ENDIF.
       ENDIF.
 
@@ -13716,7 +13719,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                 IMPORTING er_ref = DATA(lr_value) ).
       APPEND VALUE #( name  = lv_host
                       value = shown( lr_value )
-                      known = xsdbool( lr_value IS BOUND )
+                      known = COND abap_bool( WHEN lr_value IS BOUND THEN abap_true ELSE abap_false )
                       chain = |{ lv_host } @stop { i_stop }| ) TO lt_values.
     ENDLOOP.
     rs_query = zcl_smd_sql=>parse( it_tok = lt_tokens it_val = lt_values ).
@@ -13779,8 +13782,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     "this line points at the node that holds its answer: the derivation
     "stands there, and so do the rows of a read it rests on
-    DATA(lv_point) = xsdbool( ls_node-repeat = abap_true
-                           OR ls_draw-repeat = abap_true ).
+    DATA(lv_point) = COND abap_bool( WHEN ls_node-repeat = abap_true
+                           OR ls_draw-repeat = abap_true THEN abap_true ELSE abap_false ).
 
     "The rows of one read are drawn once, under the line it first appears
     "on. This line reaches the same read at the same stop, for another of
@@ -14719,12 +14722,12 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       DATA lv_view_text TYPE string.
       SPLIT action+9 AT '_' INTO lv_depth_text lv_view_text.
       mv_detail_depth = CONV i( lv_depth_text ).
-      mv_detail_code = xsdbool( lv_view_text = 'CODE' ).
+      mv_detail_code = COND abap_bool( WHEN lv_view_text = 'CODE' THEN abap_true ELSE abap_false ).
       magic_search( ).
       RETURN.
     ENDIF.
     IF mv_detail = abap_true AND action = 'SMDLOGIC'.
-      mv_detail_logic = xsdbool( mv_detail_logic IS INITIAL ).
+      mv_detail_logic = COND abap_bool( WHEN mv_detail_logic IS INITIAL THEN abap_true ELSE abap_false ).
       magic_search( ).
       RETURN.
     ENDIF.
@@ -15078,7 +15081,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   METHOD hnd_toolbar.
 
     IF fcode = 'COVERAGE'.
-      mv_show_coverage = xsdbool( mv_show_coverage IS INITIAL ).
+      mv_show_coverage = COND abap_bool( WHEN mv_show_coverage IS INITIAL THEN abap_true ELSE abap_false ).
       IF mv_detail = abap_true.
         magic_search( ).
       ENDIF.
@@ -15607,7 +15610,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
   ENDMETHOD.
   METHOD negated.
     LOOP AT it_sum INTO DATA(ls_term).
-      ls_term-neg = xsdbool( ls_term-neg = abap_false ).
+      ls_term-neg = COND abap_bool( WHEN ls_term-neg = abap_false THEN abap_true ELSE abap_false ).
       APPEND ls_term TO rt_sum.
     ENDLOOP.
   ENDMETHOD.
@@ -15618,7 +15621,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
         CLEAR ls_new.
         ls_new-factors = ls_a-factors.
         APPEND LINES OF ls_b-factors TO ls_new-factors.
-        ls_new-neg = xsdbool( ls_a-neg <> ls_b-neg ).
+        ls_new-neg = COND abap_bool( WHEN ls_a-neg <> ls_b-neg THEN abap_true ELSE abap_false ).
         APPEND ls_new TO rt_sum.
       ENDLOOP.
     ENDLOOP.
@@ -15632,10 +15635,10 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
         CLEAR ls_new.
         ls_new-factors = ls_a-factors.
         LOOP AT ls_y-factors INTO DATA(ls_f).
-          ls_f-div = xsdbool( ls_f-div = abap_false ).
+          ls_f-div = COND abap_bool( WHEN ls_f-div = abap_false THEN abap_true ELSE abap_false ).
           APPEND ls_f TO ls_new-factors.
         ENDLOOP.
-        ls_new-neg = xsdbool( ls_a-neg <> ls_y-neg ).
+        ls_new-neg = COND abap_bool( WHEN ls_a-neg <> ls_y-neg THEN abap_true ELSE abap_false ).
         APPEND ls_new TO rt_sum.
       ENDLOOP.
       RETURN.
@@ -15834,7 +15837,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
                       i_mark  = mo_src->mark( i_name   = i_chain
                                       i_id     = lv_child
                                       i_reader = mv_lin_at )
-                      i_known = xsdbool( lv_child > 0 ) ) ) ) ) TO rs_lin-c.
+                      i_known = COND abap_bool( WHEN lv_child > 0 THEN abap_true ELSE abap_false ) ) ) ) ) TO rs_lin-c.
 
   ENDMETHOD.
   METHOD linear_in.
@@ -16031,7 +16034,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
 
     DATA(lv_key) = mo_src->key_of( i_id ).
     READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
-    DATA(lv_again) = xsdbool( sy-subrc = 0 ).
+    DATA(lv_again) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
 
     "a value written out once is named by its value the next time it is read
     IF ls_own-outside = abap_true OR lv_again = abap_true
@@ -16071,7 +16074,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
                             i_id    = COND i( WHEN lv_child > 0
                                               THEN mo_src->made( lv_child ) ELSE 0 )
                             i_mark  = mo_src->mark( i_name = ls_piece-chain i_id = lv_child )
-                            i_known = xsdbool( lv_child > 0 ) ).
+                            i_known = COND abap_bool( WHEN lv_child > 0 THEN abap_true ELSE abap_false ) ).
         ELSE.
           DATA(lv_inner) = inline_text( i_id = lv_child it_seen = lt_path ).
           IF plain_text( lv_inner ) CS ` `.
@@ -16096,9 +16099,9 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
   ENDMETHOD.
   METHOD plain_text.
     rv_text = i_html.
-    REPLACE ALL OCCURRENCES OF PCRE '<span class="rf-value"[^>]*>[^<]*</span>'
+    REPLACE ALL OCCURRENCES OF REGEX '<span class="rf-value"[^>]*>[^<]*</span>'
       IN rv_text WITH ``.
-    REPLACE ALL OCCURRENCES OF PCRE '<[^>]*>' IN rv_text WITH ``.
+    REPLACE ALL OCCURRENCES OF REGEX '<[^>]*>' IN rv_text WITH ``.
     rv_text = condense( rv_text ).
   ENDMETHOD.
 ENDCLASS.
@@ -16301,7 +16304,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     FIELD-SYMBOLS <ls_node> TYPE zcl_smd_flow_model=>ts_node.
 
-    DATA(lv_hist) = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history ).
+    DATA(lv_hist) = COND abap_bool( WHEN mv_source = zcl_smd_flow_model=>c_src_history THEN abap_true ELSE abap_false ).
     IF lv_hist = abap_true.
       CHECK mo_rec IS BOUND.
       DATA(lt_rec) = mo_rec->nodes( ).
@@ -16315,7 +16318,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       IF lv_hist = abap_true.
         READ TABLE lt_rec TRANSPORTING NO FIELDS
           WITH KEY include = <ls_node>-include line = <ls_node>-line.
-        <ls_node>-bse = xsdbool( sy-subrc = 0 ).
+        <ls_node>-bse = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
       ELSE.
         <ls_node>-bse = mo_origin->in_slice( i_include = <ls_node>-include
                                              i_line    = <ls_node>-line ).
@@ -16346,27 +16349,27 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF mv_view = c_view_flow.
       lv_modes = choice( VALUE #(
         ( action = 'SMDFMODE_CLASSES'    text = 'Classes'
-          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_classes ) )
+          active = COND abap_bool( WHEN mv_mode = zcl_smd_flow_model=>c_mode_classes THEN abap_true ELSE abap_false ) )
         ( action = 'SMDFMODE_METHODS'    text = 'Methods'
-          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods ) )
+          active = COND abap_bool( WHEN mv_mode = zcl_smd_flow_model=>c_mode_methods THEN abap_true ELSE abap_false ) )
         ( action = 'SMDFMODE_LOGIC'      text = 'Logic'
           hint   = 'Logic and calculations'
-          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic ) )
+          active = COND abap_bool( WHEN mv_mode = zcl_smd_flow_model=>c_mode_logic THEN abap_true ELSE abap_false ) )
         ( action = 'SMDFMODE_STATEMENTS' text = 'All'
           hint   = 'All statements'
-          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements ) ) ) ).
+          active = COND abap_bool( WHEN mv_mode = zcl_smd_flow_model=>c_mode_statements THEN abap_true ELSE abap_false ) ) ) ).
     ENDIF.
 
     DATA(lt_view) = VALUE tt_option(
       ( action = 'SMDFVIEW_FLOW'    text = 'FLOW'
-        active = xsdbool( mv_view = c_view_flow ) )
+        active = COND abap_bool( WHEN mv_view = c_view_flow THEN abap_true ELSE abap_false ) )
       ( action = 'SMDFVIEW_DERIV'   text = 'Derivation'
-        active = xsdbool( mv_view = c_view_deriv ) )
+        active = COND abap_bool( WHEN mv_view = c_view_deriv THEN abap_true ELSE abap_false ) )
       ( action = 'SMDFVIEW_FORMULA' text = 'Formula'
-        active = xsdbool( mv_view = c_view_formula ) ) ).
+        active = COND abap_bool( WHEN mv_view = c_view_formula THEN abap_true ELSE abap_false ) ) ).
     IF mv_source = zcl_smd_flow_model=>c_src_history.
       APPEND VALUE #( action = 'SMDFVIEW_LOG' text = 'Log'
-                      active = xsdbool( mv_view = c_view_log ) ) TO lt_view.
+                      active = COND abap_bool( WHEN mv_view = c_view_log THEN abap_true ELSE abap_false ) ) TO lt_view.
     ENDIF.
     DATA(lv_views) = choice( lt_view ).
 
@@ -16385,10 +16388,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     DATA(lt_src) = VALUE tt_option(
       ( action = 'SMDFSRC_STATIC' text = 'Static'
-        active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_static ) ) ).
+        active = COND abap_bool( WHEN mv_source = zcl_smd_flow_model=>c_src_static THEN abap_true ELSE abap_false ) ) ).
     IF mo_model IS BOUND AND mo_model->has_history( ) = abap_true.
       APPEND VALUE #( action = 'SMDFSRC_HISTORY' text = 'History'
-                      active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history ) )
+                      active = COND abap_bool( WHEN mv_source = zcl_smd_flow_model=>c_src_history THEN abap_true ELSE abap_false ) )
         TO lt_src.
     ENDIF.
     DATA(lv_src) = choice( lt_src ).
@@ -16461,11 +16464,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
       READ TABLE lt_hidden TRANSPORTING NO FIELDS
         WITH KEY table_line = ls_node-parent.
-      DATA(lv_hide) = xsdbool( sy-subrc = 0 ).
+      DATA(lv_hide) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
       IF lv_hide = abap_false.
         READ TABLE mt_fold TRANSPORTING NO FIELDS
           WITH KEY table_line = ls_node-parent.
-        lv_hide = xsdbool( sy-subrc = 0 ).
+        lv_hide = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
       ENDIF.
       IF lv_hide = abap_true.
         INSERT ls_node-id INTO TABLE lt_hidden.
@@ -17113,7 +17116,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     lv_html = lv_html && |</div>|.
 
     rs_rows-html = lv_html.
-    rs_rows-complete = xsdbool( lv_open IS INITIAL ).
+    rs_rows-complete = COND abap_bool( WHEN lv_open IS INITIAL THEN abap_true ELSE abap_false ).
     APPEND rs_rows TO mt_rows.
 
   ENDMETHOD.
@@ -17245,9 +17248,12 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       DATA(lv_last) = lines( lt_part ).
       IF lv_last >= 3.
         DATA(lv_ln) = lt_part[ lv_last - 1 ].
-        DATA(lv_inc) = concat_lines_of( table = VALUE string_table(
-                         FOR i = 1 UNTIL i > lv_last - 2 ( lt_part[ i ] ) )
-                       sep = `_` ).
+        DATA lt_inc_parts TYPE string_table.
+        DATA lv_inc_count TYPE i.
+        CLEAR lt_inc_parts.
+        lv_inc_count = lv_last - 2.
+        APPEND LINES OF lt_part FROM 1 TO lv_inc_count TO lt_inc_parts.
+        DATA(lv_inc) = concat_lines_of( table = lt_inc_parts sep = `_` ).
         jump( i_include = CONV program( lv_inc ) i_line = CONV i( lv_ln ) ).
       ENDIF.
       RETURN.
@@ -17776,7 +17782,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
           REPLACE ALL OCCURRENCES OF ')' IN lv_left WITH ''.
           "a name followed by '(' is a call; lo_x->attribute and
           "zcl_x=>c_const are not
-          DATA(lv_is_call) = xsdbool( lv_right CS '(' ).
+          DATA(lv_is_call) = COND abap_bool( WHEN lv_right CS '(' THEN abap_true ELSE abap_false ).
           REPLACE ALL OCCURRENCES OF '(' IN lv_right WITH ''.
           REPLACE ALL OCCURRENCES OF ')' IN lv_right WITH ''.
 
@@ -17862,7 +17868,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     LOOP AT ls_source-t_params INTO DATA(ls_param)
       WHERE name = is_unit-uname AND param IS NOT INITIAL.
       DATA(lv_parameter) = ls_param-param.
-      REPLACE FIRST OCCURRENCE OF PCRE `^(VALUE|REFERENCE)\(([^)]+)\)$`
+      REPLACE FIRST OCCURRENCE OF REGEX `^(VALUE|REFERENCE)\(([^)]+)\)$`
         IN lv_parameter WITH `$2`.
       APPEND VALUE #( name = lv_parameter
                       kind = COND #( WHEN ls_param-direction IS NOT INITIAL
@@ -18057,7 +18063,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD set_impl.
 
     LOOP AT mt_impl ASSIGNING FIELD-SYMBOL(<ls_impl>) WHERE intf = i_intf.
-      <ls_impl>-chosen = xsdbool( <ls_impl>-class = i_class ).
+      <ls_impl>-chosen = COND abap_bool( WHEN <ls_impl>-class = i_class THEN abap_true ELSE abap_false ).
     ENDLOOP.
     "the calls of every routine were resolved with the old choice, and
     "so was the depth walked over them
@@ -18450,7 +18456,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD has_history.
-    rv_yes = xsdbool( mo_debugger->mt_steps IS NOT INITIAL ).
+    rv_yes = COND abap_bool( WHEN mo_debugger->mt_steps IS NOT INITIAL THEN abap_true ELSE abap_false ).
   ENDMETHOD.
   METHOD max_depth.
 
@@ -19979,7 +19985,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         LOOP AT source-t_calculated INTO DATA(param) WHERE line = ms_stack_prev-line.
           temp = condense( CONV string( param-name ) ).
-          lr_names = VALUE #( BASE lr_names ( sign = 'I' option = 'EQ' low = temp ) ).
+          APPEND VALUE #( sign = 'I' option = 'EQ' low = temp ) TO lr_names.
 
           "the parser names the component it saw written, CS_CONTEXT-AMOUNT,
           "while LOCALS and GLOBALS hold the structure, CS_CONTEXT. Matching
@@ -19990,7 +19996,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           "structure as everywhere else.
           IF temp CS '-'.
             SPLIT temp AT '-' INTO DATA(lv_head) DATA(lv_rest).
-            lr_names = VALUE #( BASE lr_names ( sign = 'I' option = 'EQ' low = lv_head ) ).
+            APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_head ) TO lr_names.
           ENDIF.
         ENDLOOP.
 
@@ -21341,14 +21347,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       WHEN `BT` OR `NB`.
         "xsdbool, not boolc: boolc returns a STRING, and a blank string is
         "not INITIAL - the NB branch below would never have matched
-        DATA(lv_in) = xsdbool( hist_leaf_matches( is_leaf    = is_leaf
+        DATA(lv_in) = COND abap_bool( WHEN hist_leaf_matches( is_leaf    = is_leaf
                                                   i_operator = `GE`
                                                   i_value    = is_crit-value ) = abap_true
                            AND hist_leaf_matches( is_leaf    = is_leaf
                                                   i_operator = `LE`
-                                                  i_value    = is_crit-high ) = abap_true ).
+                                                  i_value    = is_crit-high ) = abap_true THEN abap_true ELSE abap_false ).
         r_match = COND #( WHEN is_crit-op = `BT` THEN lv_in
-                          ELSE xsdbool( lv_in IS INITIAL ) ).
+                          ELSE COND abap_bool( WHEN lv_in IS INITIAL THEN abap_true ELSE abap_false ) ).
 
       WHEN OTHERS.
         r_match = hist_leaf_matches( is_leaf    = is_leaf
@@ -22089,7 +22095,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDTRY.
         CASE o_descr->type_kind.
           WHEN cl_abap_typedescr=>typekind_int OR cl_abap_typedescr=>typekind_int1
-            OR cl_abap_typedescr=>typekind_int2 OR cl_abap_typedescr=>typekind_int8
+            OR cl_abap_typedescr=>typekind_int2
+            "'8' is cl_abap_typedescr=>typekind_int8, which exists only from 7.50 on
+            OR '8'
             OR cl_abap_typedescr=>typekind_packed OR cl_abap_typedescr=>typekind_float
             OR cl_abap_typedescr=>typekind_decfloat16 OR cl_abap_typedescr=>typekind_decfloat34
             OR cl_abap_typedescr=>typekind_num.
@@ -22728,10 +22736,10 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
       " those stay ordinary nodes.
       " TRY gets a frame of its own too: its CATCH blocks are separate paths
       " out of the protected code, and a frame is what makes that readable.
-      DATA(lv_is_loop) = xsdbool(
+      DATA(lv_is_loop) = COND abap_bool( WHEN
         ls_line-kind = 'O' AND ls_line-all > ls_line-line
         AND ( ls_line-word = 'LOOP' OR ls_line-word = 'DO' OR ls_line-word = 'WHILE'
-           OR ls_line-word = 'TRY' ) ).
+           OR ls_line-word = 'TRY' ) THEN abap_true ELSE abap_false ).
 
       IF lv_is_loop = abap_true.
         DATA(lv_loop_previous) = ops_node( EXPORTING i_from = lv_prev_line
@@ -22990,10 +22998,10 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
         ENDIF.
       ENDLOOP.
       " ELSEIF/ELSE belong to IF, WHEN to CASE, CATCH/CLEANUP to TRY
-      DATA(lv_ok) = xsdbool(
+      DATA(lv_ok) = COND abap_bool( WHEN
         (    ( <ls_line>-word = 'ELSEIF' OR <ls_line>-word = 'ELSE' ) AND lv_owner = 'IF' )
         OR ( <ls_line>-word = 'WHEN' AND lv_owner = 'CASE' )
-        OR ( ( <ls_line>-word = 'CATCH' OR <ls_line>-word = 'CLEANUP' ) AND lv_owner = 'TRY' ) ).
+        OR ( ( <ls_line>-word = 'CATCH' OR <ls_line>-word = 'CLEANUP' ) AND lv_owner = 'TRY' ) THEN abap_true ELSE abap_false ).
       CHECK lv_ok = abap_true.
       <ls_line>-kind  = 'B'.
       <ls_line>-depth = <ls_line>-depth - 1.
@@ -23288,8 +23296,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-12T13:10:17.769Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-12T13:10:17.769Z`.
+* abapmerge 0.16.7 - 2026-12-14T09:24:41.778Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-14T09:24:41.778Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
