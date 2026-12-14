@@ -624,11 +624,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                        text   = ls_at-text
                        pieces = fold_conv( ls_at-pieces )
                        "a value the walk did not open is as far as it goes
-                       outside = xsdbool( ls_at-kind = c_kind_select
+                       outside = COND abap_bool( WHEN ls_at-kind = c_kind_select
                                        OR ls_at-kind = c_kind_data
                                        OR ls_at-kind = c_kind_open
                                        OR ls_at-kind = c_kind_input
-                                       OR ls_at-pieces IS INITIAL ) ).
+                                       OR ls_at-pieces IS INITIAL THEN abap_true ELSE abap_false ) ).
 
   ENDMETHOD.
 
@@ -692,7 +692,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD zif_smd_formula_src~is_compound.
     "more than one piece means an operator stands between them
     DATA(ls_node) = zif_smd_formula_src~node( i_id ).
-    rv_yes = xsdbool( lines( ls_node-pieces ) > 1 ).
+    rv_yes = COND abap_bool( WHEN lines( ls_node-pieces ) > 1 THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
 
@@ -781,7 +781,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ENDIF.
 
     READ TABLE mt_point TRANSPORTING NO FIELDS WITH KEY parent = i_id.
-    DATA(lv_has_kids) = xsdbool( sy-subrc = 0 ).
+    DATA(lv_has_kids) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
 
     IF lv_has_kids = abap_true.
       READ TABLE it_sign INTO DATA(ls_sign) WITH TABLE KEY id = i_id.
@@ -817,7 +817,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         INSERT VALUE ts_twin( key = lv_key id = ls_child-id ) INTO TABLE lt_twin.
       ELSE.
         READ TABLE mt_point TRANSPORTING NO FIELDS WITH KEY parent = ls_child-id.
-        DATA(lv_leaf) = xsdbool( sy-subrc <> 0 ).
+        DATA(lv_leaf) = COND abap_bool( WHEN sy-subrc <> 0 THEN abap_true ELSE abap_false ).
         READ TABLE it_sign INTO DATA(ls_mine) WITH TABLE KEY id = ls_child-id.
         READ TABLE it_sign INTO DATA(ls_first) WITH TABLE KEY id = ls_twin-id.
         IF lv_leaf = abap_true OR ls_mine-sign = ls_first-sign.
@@ -856,12 +856,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD in_slice.
     READ TABLE mt_place TRANSPORTING NO FIELDS
       WITH KEY include = i_include line = i_line.
-    rv_hit = xsdbool( sy-subrc = 0 ).
+    rv_hit = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
 
   METHOD covers.
-    rv_yes = xsdbool( i_name = i_base OR i_name CP |{ i_base }-*| ).
+    rv_yes = COND abap_bool( WHEN i_name = i_base OR i_name CP |{ i_base }-*| THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
 
@@ -1171,8 +1171,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
             text = ls_stmt-text
             toks = ls_stmt-toks
             line = ls_stmt-line
-            loop = xsdbool( ls_stmt-kw = 'LOOP' OR ls_stmt-kw = 'DO'
-                         OR ls_stmt-kw = 'WHILE' ) ) TO lt_open.
+            loop = COND abap_bool( WHEN ls_stmt-kw = 'LOOP' OR ls_stmt-kw = 'DO'
+                         OR ls_stmt-kw = 'WHILE' THEN abap_true ELSE abap_false ) ) TO lt_open.
 
         WHEN 'ELSEIF' OR 'ELSE' OR 'WHEN' OR 'CATCH'.
           IF lines( lt_open ) > 0.
@@ -2414,7 +2414,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     IF lines( lt_branch ) = 1.
       "one way in, no need to write out that it always holds
       rv_text = lt_branch[ 1 ].
-      REPLACE FIRST OCCURRENCE OF PCRE ` otherwise$` IN rv_text WITH ``.
+      REPLACE FIRST OCCURRENCE OF REGEX ` otherwise$` IN rv_text WITH ``.
       RETURN.
     ENDIF.
 
@@ -2733,9 +2733,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       DATA(lv_pat) = ls_link-var.
       REPLACE ALL OCCURRENCES OF `[` IN lv_pat WITH `\[`.
       REPLACE ALL OCCURRENCES OF `]` IN lv_pat WITH `\]`.
-      REPLACE ALL OCCURRENCES OF PCRE
-        |(?<![A-Z0-9_-]){ lv_pat }(?![A-Z0-9_-])|
-        IN rv_html WITH |<a href="sapevent:SMDFPOINT_{ ls_link-id }">{ ls_link-var }</a>|.
+      REPLACE ALL OCCURRENCES OF REGEX
+        |(^\|[^A-Z0-9_-]){ lv_pat }(?![A-Z0-9_-])|
+        IN rv_html WITH |$1<a href="sapevent:SMDFPOINT_{ ls_link-id }">{ ls_link-var }</a>|.
     ENDLOOP.
 
   ENDMETHOD.
@@ -2901,7 +2901,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     last_change( EXPORTING i_var  = i_var
                            i_step = i_step
                  IMPORTING er_ref = DATA(lr_data) ).
-    rv_yes = xsdbool( lr_data IS BOUND ).
+    rv_yes = COND abap_bool( WHEN lr_data IS BOUND THEN abap_true ELSE abap_false ).
 
   ENDMETHOD.
 
@@ -2990,7 +2990,7 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       ENDCASE.
 
       DATA(lv_parent) = ls_point-id.
-      DATA(lv_parameter) = xsdbool( ls_point-kind = c_kind_param ).
+      DATA(lv_parameter) = COND abap_bool( WHEN ls_point-kind = c_kind_param THEN abap_true ELSE abap_false ).
       CLEAR ls_point.
       LOOP AT mt_point INTO DATA(ls_child) WHERE parent = lv_parent.
         IF ls_point-id > 0.

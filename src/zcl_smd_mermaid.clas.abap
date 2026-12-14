@@ -555,12 +555,12 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       DATA lv_view_text TYPE string.
       SPLIT action+9 AT '_' INTO lv_depth_text lv_view_text.
       mv_detail_depth = CONV i( lv_depth_text ).
-      mv_detail_code = xsdbool( lv_view_text = 'CODE' ).
+      mv_detail_code = COND abap_bool( WHEN lv_view_text = 'CODE' THEN abap_true ELSE abap_false ).
       magic_search( ).
       RETURN.
     ENDIF.
     IF mv_detail = abap_true AND action = 'SMDLOGIC'.
-      mv_detail_logic = xsdbool( mv_detail_logic IS INITIAL ).
+      mv_detail_logic = COND abap_bool( WHEN mv_detail_logic IS INITIAL THEN abap_true ELSE abap_false ).
       magic_search( ).
       RETURN.
     ENDIF.
@@ -918,7 +918,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
   METHOD hnd_toolbar.
 
     IF fcode = 'COVERAGE'.
-      mv_show_coverage = xsdbool( mv_show_coverage IS INITIAL ).
+      mv_show_coverage = COND abap_bool( WHEN mv_show_coverage IS INITIAL THEN abap_true ELSE abap_false ).
       IF mv_detail = abap_true.
         magic_search( ).
       ENDIF.

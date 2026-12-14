@@ -1633,7 +1633,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         LOOP AT source-t_calculated INTO DATA(param) WHERE line = ms_stack_prev-line.
           temp = condense( CONV string( param-name ) ).
-          lr_names = VALUE #( BASE lr_names ( sign = 'I' option = 'EQ' low = temp ) ).
+          APPEND VALUE #( sign = 'I' option = 'EQ' low = temp ) TO lr_names.
 
           "the parser names the component it saw written, CS_CONTEXT-AMOUNT,
           "while LOCALS and GLOBALS hold the structure, CS_CONTEXT. Matching
@@ -1644,7 +1644,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           "structure as everywhere else.
           IF temp CS '-'.
             SPLIT temp AT '-' INTO DATA(lv_head) DATA(lv_rest).
-            lr_names = VALUE #( BASE lr_names ( sign = 'I' option = 'EQ' low = lv_head ) ).
+            APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_head ) TO lr_names.
           ENDIF.
         ENDLOOP.
 
@@ -2999,14 +2999,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       WHEN `BT` OR `NB`.
         "xsdbool, not boolc: boolc returns a STRING, and a blank string is
         "not INITIAL - the NB branch below would never have matched
-        DATA(lv_in) = xsdbool( hist_leaf_matches( is_leaf    = is_leaf
+        DATA(lv_in) = COND abap_bool( WHEN hist_leaf_matches( is_leaf    = is_leaf
                                                   i_operator = `GE`
                                                   i_value    = is_crit-value ) = abap_true
                            AND hist_leaf_matches( is_leaf    = is_leaf
                                                   i_operator = `LE`
-                                                  i_value    = is_crit-high ) = abap_true ).
+                                                  i_value    = is_crit-high ) = abap_true THEN abap_true ELSE abap_false ).
         r_match = COND #( WHEN is_crit-op = `BT` THEN lv_in
-                          ELSE xsdbool( lv_in IS INITIAL ) ).
+                          ELSE COND abap_bool( WHEN lv_in IS INITIAL THEN abap_true ELSE abap_false ) ).
 
       WHEN OTHERS.
         r_match = hist_leaf_matches( is_leaf    = is_leaf
@@ -3785,7 +3785,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDTRY.
         CASE o_descr->type_kind.
           WHEN cl_abap_typedescr=>typekind_int OR cl_abap_typedescr=>typekind_int1
-            OR cl_abap_typedescr=>typekind_int2 OR cl_abap_typedescr=>typekind_int8
+            OR cl_abap_typedescr=>typekind_int2
+            "'8' is cl_abap_typedescr=>typekind_int8, which exists only from 7.50 on
+            OR '8'
             OR cl_abap_typedescr=>typekind_packed OR cl_abap_typedescr=>typekind_float
             OR cl_abap_typedescr=>typekind_decfloat16 OR cl_abap_typedescr=>typekind_decfloat34
             OR cl_abap_typedescr=>typekind_num.

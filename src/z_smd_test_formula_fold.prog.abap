@@ -107,7 +107,7 @@ CLASS lcl_src IMPLEMENTATION.
 
   METHOD zif_smd_formula_src~is_compound.
     READ TABLE mt_node INTO DATA(ls_node) WITH KEY id = i_id.
-    rv_yes = xsdbool( sy-subrc = 0 AND lines( ls_node-pieces ) > 1 ).
+    rv_yes = COND abap_bool( WHEN sy-subrc = 0 AND lines( ls_node-pieces ) > 1 THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
   METHOD zif_smd_formula_src~named.

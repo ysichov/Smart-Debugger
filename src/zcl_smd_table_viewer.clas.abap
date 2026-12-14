@@ -510,16 +510,18 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
       APPEND VALUE #( function = lang-spras icon = icon_foreign_trade quickinfo = lang-sptxt butn_type = 0 text = lang-sptxt ) TO toolbar.
     ENDLOOP.
 
-    toolbar = VALUE ttb_button( BASE toolbar
+    DATA(lt_new_buttons) = VALUE ttb_button(
      ( function = 'SHOW'  icon = icon_list  quickinfo = 'Show empty columns'   butn_type = 0  )
      ( function = 'TBAR' icon = COND #( WHEN m_std_tbar IS INITIAL THEN icon_column_right ELSE icon_column_left )
         quickinfo = COND #( WHEN m_std_tbar IS INITIAL THEN 'Show standard ALV function'  ELSE 'Hide standard ALV function') )
      ( butn_type = 3 ) ).
+    APPEND LINES OF lt_new_buttons TO toolbar.
 
     IF m_std_tbar IS INITIAL.
       e_object->mt_toolbar =  toolbar.
     ELSE.
-      e_object->mt_toolbar =  toolbar = VALUE ttb_button( BASE toolbar ( LINES OF e_object->mt_toolbar ) ).
+      APPEND LINES OF e_object->mt_toolbar TO toolbar.
+      e_object->mt_toolbar = toolbar.
     ENDIF.
 
 

@@ -173,7 +173,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
 
   METHOD negated.
     LOOP AT it_sum INTO DATA(ls_term).
-      ls_term-neg = xsdbool( ls_term-neg = abap_false ).
+      ls_term-neg = COND abap_bool( WHEN ls_term-neg = abap_false THEN abap_true ELSE abap_false ).
       APPEND ls_term TO rt_sum.
     ENDLOOP.
   ENDMETHOD.
@@ -186,7 +186,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
         CLEAR ls_new.
         ls_new-factors = ls_a-factors.
         APPEND LINES OF ls_b-factors TO ls_new-factors.
-        ls_new-neg = xsdbool( ls_a-neg <> ls_b-neg ).
+        ls_new-neg = COND abap_bool( WHEN ls_a-neg <> ls_b-neg THEN abap_true ELSE abap_false ).
         APPEND ls_new TO rt_sum.
       ENDLOOP.
     ENDLOOP.
@@ -202,10 +202,10 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
         CLEAR ls_new.
         ls_new-factors = ls_a-factors.
         LOOP AT ls_y-factors INTO DATA(ls_f).
-          ls_f-div = xsdbool( ls_f-div = abap_false ).
+          ls_f-div = COND abap_bool( WHEN ls_f-div = abap_false THEN abap_true ELSE abap_false ).
           APPEND ls_f TO ls_new-factors.
         ENDLOOP.
-        ls_new-neg = xsdbool( ls_a-neg <> ls_y-neg ).
+        ls_new-neg = COND abap_bool( WHEN ls_a-neg <> ls_y-neg THEN abap_true ELSE abap_false ).
         APPEND ls_new TO rt_sum.
       ENDLOOP.
       RETURN.
@@ -414,7 +414,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
                       i_mark  = mo_src->mark( i_name   = i_chain
                                       i_id     = lv_child
                                       i_reader = mv_lin_at )
-                      i_known = xsdbool( lv_child > 0 ) ) ) ) ) TO rs_lin-c.
+                      i_known = COND abap_bool( WHEN lv_child > 0 THEN abap_true ELSE abap_false ) ) ) ) ) TO rs_lin-c.
 
   ENDMETHOD.
 
@@ -619,7 +619,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
 
     DATA(lv_key) = mo_src->key_of( i_id ).
     READ TABLE it_seen TRANSPORTING NO FIELDS WITH KEY table_line = lv_key.
-    DATA(lv_again) = xsdbool( sy-subrc = 0 ).
+    DATA(lv_again) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
 
     "a value written out once is named by its value the next time it is read
     IF ls_own-outside = abap_true OR lv_again = abap_true
@@ -659,7 +659,7 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
                             i_id    = COND i( WHEN lv_child > 0
                                               THEN mo_src->made( lv_child ) ELSE 0 )
                             i_mark  = mo_src->mark( i_name = ls_piece-chain i_id = lv_child )
-                            i_known = xsdbool( lv_child > 0 ) ).
+                            i_known = COND abap_bool( WHEN lv_child > 0 THEN abap_true ELSE abap_false ) ).
         ELSE.
           DATA(lv_inner) = inline_text( i_id = lv_child it_seen = lt_path ).
           IF plain_text( lv_inner ) CS ` `.
@@ -688,9 +688,9 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
 
   METHOD plain_text.
     rv_text = i_html.
-    REPLACE ALL OCCURRENCES OF PCRE '<span class="rf-value"[^>]*>[^<]*</span>'
+    REPLACE ALL OCCURRENCES OF REGEX '<span class="rf-value"[^>]*>[^<]*</span>'
       IN rv_text WITH ``.
-    REPLACE ALL OCCURRENCES OF PCRE '<[^>]*>' IN rv_text WITH ``.
+    REPLACE ALL OCCURRENCES OF REGEX '<[^>]*>' IN rv_text WITH ``.
     rv_text = condense( rv_text ).
   ENDMETHOD.
 

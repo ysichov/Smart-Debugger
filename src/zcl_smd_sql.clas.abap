@@ -209,7 +209,7 @@ CLASS zcl_smd_sql IMPLEMENTATION.
 
   METHOD is_clause.
 
-    rv_yes = xsdbool( i_tok IS NOT INITIAL AND c_clause CS | { i_tok } | ).
+    rv_yes = COND abap_bool( WHEN i_tok IS NOT INITIAL AND c_clause CS | { i_tok } | THEN abap_true ELSE abap_false ).
 
   ENDMETHOD.
 
@@ -266,7 +266,7 @@ CLASS zcl_smd_sql IMPLEMENTATION.
       "PART_OF reads an empty LOW as no condition at all, and a condition
       "quietly dropped reads the table wider than the program read it. An
       "empty literal is left to the caller to refuse out loud.
-      ev_yes = xsdbool( rv_value IS NOT INITIAL ).
+      ev_yes = COND abap_bool( WHEN rv_value IS NOT INITIAL THEN abap_true ELSE abap_false ).
       RETURN.
     ENDIF.
 
@@ -427,7 +427,7 @@ CLASS zcl_smd_sql IMPLEMENTATION.
 
     "the result keeps every column of every table it reads: the read of
     "the program may take a few of them, the window shows the row
-    DATA(lv_single) = xsdbool( lines( rs_query-tables ) = 1 ).
+    DATA(lv_single) = COND abap_bool( WHEN lines( rs_query-tables ) = 1 THEN abap_true ELSE abap_false ).
     LOOP AT rs_query-tables INTO lv_tab.
       DATA(lv_at) = sy-tabix.
       zcl_smd_rtti=>create_struc_handle( EXPORTING i_tname  = CONV tabname( lv_tab )
@@ -465,8 +465,8 @@ CLASS zcl_smd_sql IMPLEMENTATION.
       ENDIF.
       IF lv_tok = '*' OR lv_tok CS '(' OR lv_tok CS '@' OR lv_tok = 'AS'
         OR lv_tok = 'UP' OR lv_tok = 'TO' OR lv_tok = 'ROWS'.
-        rs_query-select_all = xsdbool( lv_tok = '*' AND lv_i = lv_from
-                                      AND rs_query-sel IS INITIAL ).
+        rs_query-select_all = COND abap_bool( WHEN lv_tok = '*' AND lv_i = lv_from
+                                      AND rs_query-sel IS INITIAL THEN abap_true ELSE abap_false ).
         CLEAR rs_query-sel.
         EXIT.
       ENDIF.
