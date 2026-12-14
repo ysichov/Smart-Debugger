@@ -244,7 +244,7 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
     LOOP AT is_stmt-targets INTO DATA(lv_target).
       IF lv_target = lv_name
         OR lv_target = lv_base
-        OR covers( i_base = lv_target i_name = lv_name ).
+        OR covers( i_base = lv_target i_name = lv_name ) = abap_true.
         rv_yes = abap_true.
         RETURN.
       ENDIF.
@@ -254,7 +254,7 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
 
 
   METHOD covers.
-    rv_yes = xsdbool( i_name = i_base OR i_name CP |{ i_base }-*| ).
+    rv_yes = COND abap_bool( WHEN i_name = i_base OR i_name CP |{ i_base }-*| THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
 
@@ -568,9 +568,9 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
     "--- what it reads: every name that does not stand in a written place.
     "--- In a SELECT only the host variables are names of the program; the
     "--- rest are columns and tables of the database.
-    DATA(lv_sql) = xsdbool( lv_kw = 'SELECT' OR lv_kw = 'WITH'
+    DATA(lv_sql) = COND abap_bool( WHEN lv_kw = 'SELECT' OR lv_kw = 'WITH'
                             OR lv_kw = 'UPDATE' OR lv_kw = 'DELETE'
-                            OR lv_kw = 'INSERT' OR lv_kw = 'MODIFY' ).
+                            OR lv_kw = 'INSERT' OR lv_kw = 'MODIFY' THEN abap_true ELSE abap_false ).
     IF lv_sql = abap_true.
       READ TABLE lt_tok TRANSPORTING NO FIELDS
         WITH KEY str = 'FROM'.

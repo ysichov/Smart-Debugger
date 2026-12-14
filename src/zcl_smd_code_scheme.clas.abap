@@ -387,10 +387,10 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
       " those stay ordinary nodes.
       " TRY gets a frame of its own too: its CATCH blocks are separate paths
       " out of the protected code, and a frame is what makes that readable.
-      DATA(lv_is_loop) = xsdbool(
+      DATA(lv_is_loop) = COND abap_bool( WHEN
         ls_line-kind = 'O' AND ls_line-all > ls_line-line
         AND ( ls_line-word = 'LOOP' OR ls_line-word = 'DO' OR ls_line-word = 'WHILE'
-           OR ls_line-word = 'TRY' ) ).
+           OR ls_line-word = 'TRY' ) THEN abap_true ELSE abap_false ).
 
       IF lv_is_loop = abap_true.
         DATA(lv_loop_previous) = ops_node( EXPORTING i_from = lv_prev_line
@@ -651,10 +651,10 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
         ENDIF.
       ENDLOOP.
       " ELSEIF/ELSE belong to IF, WHEN to CASE, CATCH/CLEANUP to TRY
-      DATA(lv_ok) = xsdbool(
+      DATA(lv_ok) = COND abap_bool( WHEN
         (    ( <ls_line>-word = 'ELSEIF' OR <ls_line>-word = 'ELSE' ) AND lv_owner = 'IF' )
         OR ( <ls_line>-word = 'WHEN' AND lv_owner = 'CASE' )
-        OR ( ( <ls_line>-word = 'CATCH' OR <ls_line>-word = 'CLEANUP' ) AND lv_owner = 'TRY' ) ).
+        OR ( ( <ls_line>-word = 'CATCH' OR <ls_line>-word = 'CLEANUP' ) AND lv_owner = 'TRY' ) THEN abap_true ELSE abap_false ).
       CHECK lv_ok = abap_true.
       <ls_line>-kind  = 'B'.
       <ls_line>-depth = <ls_line>-depth - 1.

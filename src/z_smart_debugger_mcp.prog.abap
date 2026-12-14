@@ -99,7 +99,7 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     CONSTANTS page_bytes TYPE i VALUE 196608.
     DATA packet TYPE xstring.
     DATA page_offset TYPE i.
-    DATA estimated_bytes TYPE int8.
+    DATA estimated_bytes TYPE p LENGTH 16 DECIMALS 0.
     DATA names TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
     METHODS send IMPORTING json TYPE string.
     METHODS send_page.
@@ -128,10 +128,10 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     METHODS on_click FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode.
     METHODS on_close FOR EVENT close OF cl_gui_dialogbox_container.
     METHODS publish IMPORTING state TYPE string detail TYPE string OPTIONAL.
-    METHODS collect RAISING cx_root.
-    METHODS run_to IMPORTING resume TYPE abap_bool DEFAULT abap_true RAISING cx_root.
-    METHODS advance IMPORTING action TYPE ui_func RAISING cx_root.
-    METHODS step IMPORTING command TYPE i RAISING cx_root.
+    METHODS collect RAISING cx_static_check cx_dynamic_check.
+    METHODS run_to IMPORTING resume TYPE abap_bool DEFAULT abap_true RAISING cx_static_check cx_dynamic_check.
+    METHODS advance IMPORTING action TYPE ui_func RAISING cx_static_check cx_dynamic_check.
+    METHODS step IMPORTING command TYPE i RAISING cx_static_check cx_dynamic_check.
     DATA control TYPE REF TO cl_tpda_control.
     "The debuggee is gone. Any further debugger call would close this window.
     DATA ended TYPE abap_bool.
@@ -150,7 +150,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD init.
     TRY.
-        recording_id = cl_system_uuid=>create_uuid_c36_static( ).
+        "create_uuid_c36_static exists only from 7.50 on: format a C32 UUID the same way
+        DATA(uuid) = cl_system_uuid=>create_uuid_c32_static( ).
+        recording_id = |{ uuid(8) }-{ uuid+8(4) }-{ uuid+12(4) }-{ uuid+16(4) }-{ uuid+20(12) }|.
       CATCH cx_uuid_error ##NO_HANDLER.
     ENDTRY.
     CREATE OBJECT box EXPORTING width = 610 height = 150 top = 10 left = 10
@@ -229,7 +231,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                  ms_stack, ms_stack_prev, m_step, m_hist_step, m_act_now, clipped.
           CLEAR trace_target.
           CLEAR: flow_changes, flow_stack, flow_steps.
-          steps_only = xsdbool( fcode = 'F8_STEPS' OR fcode = 'FLOW' ).
+          steps_only = COND abap_bool( WHEN fcode = 'F8_STEPS' OR fcode = 'FLOW' THEN abap_true ELSE abap_false ).
           CASE fcode.
             WHEN 'F8_STEPS'.
               DATA payload TYPE string.
@@ -426,8 +428,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD is_application_frame.
-    result = xsdbool( frame-include IS NOT INITIAL AND frame-include <> '<SYSINI>'
-      AND frame-eventname <> 'SYSTEM-EXIT' AND is_z_or_custom_code( frame-program ) = abap_true ).
+    result = COND abap_bool( WHEN frame-include IS NOT INITIAL AND frame-include <> '<SYSINI>'
+      AND frame-eventname <> 'SYSTEM-EXIT' AND is_z_or_custom_code( frame-program ) = abap_true THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
   METHOD advance.
@@ -458,7 +460,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         ENDIF.
       ENDLOOP.
     ENDIF.
-    DATA(flow_mode) = xsdbool( flow_stack IS NOT INITIAL ).
+    DATA(flow_mode) = COND abap_bool( WHEN flow_stack IS NOT INITIAL THEN abap_true ELSE abap_false ).
     DATA flow_frames TYPE ty_frames.
     DATA(step_limit) = COND i( WHEN flow_mode = abap_true THEN 10000
                                 WHEN steps_only = abap_true THEN 5000 ELSE 1000 ).
@@ -524,8 +526,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         saw_application = in_application.
       ENDIF.
       "F7 over a standard frame could miss a callback into custom code.
-      skip = xsdbool( steps_only = abap_false AND frame-stacklevel > initial_depth AND
-                       is_z_or_custom_code( frame-program ) = abap_false ).
+      skip = COND abap_bool( WHEN steps_only = abap_false AND frame-stacklevel > initial_depth AND
+                       is_z_or_custom_code( frame-program ) = abap_false THEN abap_true ELSE abap_false ).
       CHECK skip = abap_false.
       IF action = 'F8' AND steps_only = abap_false AND estimated_bytes >= page_bytes.
         reason = 'volume'.
@@ -568,9 +570,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   METHOD capture_stop.
     ms_stack_prev = ms_stack.
     ms_stack = CORRESPONDING #( frame ).
-    mv_stack_changed = xsdbool( ms_stack-stacklevel <> ms_stack_prev-stacklevel
+    mv_stack_changed = COND abap_bool( WHEN ms_stack-stacklevel <> ms_stack_prev-stacklevel
       OR ms_stack-program <> ms_stack_prev-program OR ms_stack-eventtype <> ms_stack_prev-eventtype
-      OR ms_stack-eventname <> ms_stack_prev-eventname ).
+      OR ms_stack-eventname <> ms_stack_prev-eventname THEN abap_true ELSE abap_false ).
     record_step( ).
     CHECK steps_only = abap_false.
     DATA(before) = lines( mt_vars_hist ).

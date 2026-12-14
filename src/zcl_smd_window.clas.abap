@@ -1102,7 +1102,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     CASE fcode.
 
       WHEN 'VARS'.
-        mv_hide_variables = xsdbool( mv_hide_variables IS INITIAL ).
+        mv_hide_variables = COND abap_bool( WHEN mv_hide_variables IS INITIAL THEN abap_true ELSE abap_false ).
 
         "what stands left of the source: the hit list or the flow trees
         DATA(lv_left_width) = COND i( WHEN m_search_open IS NOT INITIAL
@@ -1136,7 +1136,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
         RETURN.
 
       WHEN 'VSTACK'.
-        mv_hide_stack = xsdbool( mv_hide_stack IS INITIAL ).
+        mv_hide_stack = COND abap_bool( WHEN mv_hide_stack IS INITIAL THEN abap_true ELSE abap_false ).
         IF mv_hide_stack = abap_true.
           mo_splitter->set_row_height( id = 3 height = 100 ).
         ELSE.

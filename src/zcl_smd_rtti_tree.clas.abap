@@ -433,7 +433,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
           IF i_check_value = abap_true.
             TRY.
                 ASSIGN var-ref->* TO FIELD-SYMBOL(<old>).
-                DATA(lv_old_ok) = xsdbool( sy-subrc = 0 ).
+                DATA(lv_old_ok) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
                 ASSIGN ir_ref->* TO FIELD-SYMBOL(<new>).
                 IF lv_old_ok = abap_true AND sy-subrc = 0 AND <old> NE <new>.
                   lv_changed = abap_true.

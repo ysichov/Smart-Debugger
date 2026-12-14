@@ -784,7 +784,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
           REPLACE ALL OCCURRENCES OF ')' IN lv_left WITH ''.
           "a name followed by '(' is a call; lo_x->attribute and
           "zcl_x=>c_const are not
-          DATA(lv_is_call) = xsdbool( lv_right CS '(' ).
+          DATA(lv_is_call) = COND abap_bool( WHEN lv_right CS '(' THEN abap_true ELSE abap_false ).
           REPLACE ALL OCCURRENCES OF '(' IN lv_right WITH ''.
           REPLACE ALL OCCURRENCES OF ')' IN lv_right WITH ''.
 
@@ -874,7 +874,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     LOOP AT ls_source-t_params INTO DATA(ls_param)
       WHERE name = is_unit-uname AND param IS NOT INITIAL.
       DATA(lv_parameter) = ls_param-param.
-      REPLACE FIRST OCCURRENCE OF PCRE `^(VALUE|REFERENCE)\(([^)]+)\)$`
+      REPLACE FIRST OCCURRENCE OF REGEX `^(VALUE|REFERENCE)\(([^)]+)\)$`
         IN lv_parameter WITH `$2`.
       APPEND VALUE #( name = lv_parameter
                       kind = COND #( WHEN ls_param-direction IS NOT INITIAL
@@ -1075,7 +1075,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD set_impl.
 
     LOOP AT mt_impl ASSIGNING FIELD-SYMBOL(<ls_impl>) WHERE intf = i_intf.
-      <ls_impl>-chosen = xsdbool( <ls_impl>-class = i_class ).
+      <ls_impl>-chosen = COND abap_bool( WHEN <ls_impl>-class = i_class THEN abap_true ELSE abap_false ).
     ENDLOOP.
     "the calls of every routine were resolved with the old choice, and
     "so was the depth walked over them
@@ -1480,7 +1480,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
 
   METHOD has_history.
-    rv_yes = xsdbool( mo_debugger->mt_steps IS NOT INITIAL ).
+    rv_yes = COND abap_bool( WHEN mo_debugger->mt_steps IS NOT INITIAL THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
 

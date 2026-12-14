@@ -411,7 +411,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     FIELD-SYMBOLS <ls_node> TYPE zcl_smd_flow_model=>ts_node.
 
-    DATA(lv_hist) = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history ).
+    DATA(lv_hist) = COND abap_bool( WHEN mv_source = zcl_smd_flow_model=>c_src_history THEN abap_true ELSE abap_false ).
     IF lv_hist = abap_true.
       CHECK mo_rec IS BOUND.
       DATA(lt_rec) = mo_rec->nodes( ).
@@ -425,7 +425,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       IF lv_hist = abap_true.
         READ TABLE lt_rec TRANSPORTING NO FIELDS
           WITH KEY include = <ls_node>-include line = <ls_node>-line.
-        <ls_node>-bse = xsdbool( sy-subrc = 0 ).
+        <ls_node>-bse = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
       ELSE.
         <ls_node>-bse = mo_origin->in_slice( i_include = <ls_node>-include
                                              i_line    = <ls_node>-line ).
@@ -458,27 +458,27 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     IF mv_view = c_view_flow.
       lv_modes = choice( VALUE #(
         ( action = 'SMDFMODE_CLASSES'    text = 'Classes'
-          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_classes ) )
+          active = COND abap_bool( WHEN mv_mode = zcl_smd_flow_model=>c_mode_classes THEN abap_true ELSE abap_false ) )
         ( action = 'SMDFMODE_METHODS'    text = 'Methods'
-          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_methods ) )
+          active = COND abap_bool( WHEN mv_mode = zcl_smd_flow_model=>c_mode_methods THEN abap_true ELSE abap_false ) )
         ( action = 'SMDFMODE_LOGIC'      text = 'Logic'
           hint   = 'Logic and calculations'
-          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_logic ) )
+          active = COND abap_bool( WHEN mv_mode = zcl_smd_flow_model=>c_mode_logic THEN abap_true ELSE abap_false ) )
         ( action = 'SMDFMODE_STATEMENTS' text = 'All'
           hint   = 'All statements'
-          active = xsdbool( mv_mode = zcl_smd_flow_model=>c_mode_statements ) ) ) ).
+          active = COND abap_bool( WHEN mv_mode = zcl_smd_flow_model=>c_mode_statements THEN abap_true ELSE abap_false ) ) ) ).
     ENDIF.
 
     DATA(lt_view) = VALUE tt_option(
       ( action = 'SMDFVIEW_FLOW'    text = 'FLOW'
-        active = xsdbool( mv_view = c_view_flow ) )
+        active = COND abap_bool( WHEN mv_view = c_view_flow THEN abap_true ELSE abap_false ) )
       ( action = 'SMDFVIEW_DERIV'   text = 'Derivation'
-        active = xsdbool( mv_view = c_view_deriv ) )
+        active = COND abap_bool( WHEN mv_view = c_view_deriv THEN abap_true ELSE abap_false ) )
       ( action = 'SMDFVIEW_FORMULA' text = 'Formula'
-        active = xsdbool( mv_view = c_view_formula ) ) ).
+        active = COND abap_bool( WHEN mv_view = c_view_formula THEN abap_true ELSE abap_false ) ) ).
     IF mv_source = zcl_smd_flow_model=>c_src_history.
       APPEND VALUE #( action = 'SMDFVIEW_LOG' text = 'Log'
-                      active = xsdbool( mv_view = c_view_log ) ) TO lt_view.
+                      active = COND abap_bool( WHEN mv_view = c_view_log THEN abap_true ELSE abap_false ) ) TO lt_view.
     ENDIF.
     DATA(lv_views) = choice( lt_view ).
 
@@ -497,10 +497,10 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
     DATA(lt_src) = VALUE tt_option(
       ( action = 'SMDFSRC_STATIC' text = 'Static'
-        active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_static ) ) ).
+        active = COND abap_bool( WHEN mv_source = zcl_smd_flow_model=>c_src_static THEN abap_true ELSE abap_false ) ) ).
     IF mo_model IS BOUND AND mo_model->has_history( ) = abap_true.
       APPEND VALUE #( action = 'SMDFSRC_HISTORY' text = 'History'
-                      active = xsdbool( mv_source = zcl_smd_flow_model=>c_src_history ) )
+                      active = COND abap_bool( WHEN mv_source = zcl_smd_flow_model=>c_src_history THEN abap_true ELSE abap_false ) )
         TO lt_src.
     ENDIF.
     DATA(lv_src) = choice( lt_src ).
@@ -575,11 +575,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
 
       READ TABLE lt_hidden TRANSPORTING NO FIELDS
         WITH KEY table_line = ls_node-parent.
-      DATA(lv_hide) = xsdbool( sy-subrc = 0 ).
+      DATA(lv_hide) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
       IF lv_hide = abap_false.
         READ TABLE mt_fold TRANSPORTING NO FIELDS
           WITH KEY table_line = ls_node-parent.
-        lv_hide = xsdbool( sy-subrc = 0 ).
+        lv_hide = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
       ENDIF.
       IF lv_hide = abap_true.
         INSERT ls_node-id INTO TABLE lt_hidden.
@@ -1243,7 +1243,7 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     lv_html = lv_html && |</div>|.
 
     rs_rows-html = lv_html.
-    rs_rows-complete = xsdbool( lv_open IS INITIAL ).
+    rs_rows-complete = COND abap_bool( WHEN lv_open IS INITIAL THEN abap_true ELSE abap_false ).
     APPEND rs_rows TO mt_rows.
 
   ENDMETHOD.
@@ -1381,9 +1381,12 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       DATA(lv_last) = lines( lt_part ).
       IF lv_last >= 3.
         DATA(lv_ln) = lt_part[ lv_last - 1 ].
-        DATA(lv_inc) = concat_lines_of( table = VALUE string_table(
-                         FOR i = 1 UNTIL i > lv_last - 2 ( lt_part[ i ] ) )
-                       sep = `_` ).
+        DATA lt_inc_parts TYPE string_table.
+        DATA lv_inc_count TYPE i.
+        CLEAR lt_inc_parts.
+        lv_inc_count = lv_last - 2.
+        APPEND LINES OF lt_part FROM 1 TO lv_inc_count TO lt_inc_parts.
+        DATA(lv_inc) = concat_lines_of( table = lt_inc_parts sep = `_` ).
         jump( i_include = CONV program( lv_inc ) i_line = CONV i( lv_ln ) ).
       ENDIF.
       RETURN.
