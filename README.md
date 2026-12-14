@@ -17,6 +17,9 @@ where it came from. An AI assistant can drive the same recorder over MCP.
 
 ---
 
+<img width="1110" height="624" alt="image" src="https://github.com/user-attachments/assets/f66d9697-731f-4b21-a9ef-3ccd96d9e274" />
+
+
 ## What's new in 2.0
 
 | | |
