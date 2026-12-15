@@ -438,6 +438,25 @@ The text contains source code and business data. Check it before you send it any
 
 ## AI assistants over MCP
 
+### Clipboard mode without SAP GUI Scripting or an MCP server
+
+Run `Z_SMART_DEBUGGER_MCP` in the ABAP Debugger and set an unconditional
+line breakpoint. Choose **F8 Prompt** on the script toolbar. Keep the session
+open while the script steps through the program, including standard code.
+At the next matching breakpoint or program end it replaces the clipboard
+with a prompt containing numbered include sources, steps, initial values,
+variable changes and table history. Paste it with **Ctrl+V** and add the
+expected behavior. **Copy** retries without stepping, even after program end.
+
+Each **F8 Prompt** adds a segment to the current script's prompt. Restart
+the script for a fresh recording. Regular F8 and MCP commands do not add
+segments. There is no configured step or packet limit in this mode.
+Use nearby breakpoints for large loops or tables. Session memory, runtime,
+clipboard permissions and chat context still apply. Review sensitive code
+and data before sharing. Only values readable by the recorder are included.
+
+### Connected mode
+
 Smart Debugger does not call any LLM itself. Instead, an assistant that supports
 [MCP](https://modelcontextprotocol.io) — Claude Code, Codex, the VERTEX chat — operates the debugger
 from outside, in your own SAP GUI session:
