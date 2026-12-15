@@ -115,6 +115,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mo_live_graph        TYPE REF TO zcl_smd_mermaid, "live calls-flow graph popup
           mv_suppress_stack    TYPE xfeld, "skip the bottom stack ALV refresh during a multi-step run
           mv_vis_include       TYPE program, "include currently loaded in the code viewer during a visualization run
+          mv_quiet_recording   TYPE abap_bool,
           mv_live_running      TYPE xfeld, "live_run auto-trace in progress - keep the main window untouched, only the graph updates
           m_action_start_step  TYPE i, "m_step captured when an F6/F8 command starts
           m_action_start_stack TYPE i, "stack level captured when an F6/F8 command starts
@@ -2108,7 +2109,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       mo_window->set_program_line( mo_window->m_prg-line ).
       cl_gui_cfw=>flush( ).
-    ELSEIF m_counter MOD 10000 = 0 AND mv_live_running IS INITIAL.
+    ELSEIF m_counter MOD 10000 = 0 AND mv_live_running IS INITIAL
+      AND mv_quiet_recording IS INITIAL.
       "periodic full refresh - but NOT during a live_run: there the graph is the
       "visualization and the main window (variables, trees, stack ALV) must stay
       "untouched until the run stops

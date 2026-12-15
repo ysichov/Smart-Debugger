@@ -7,15 +7,17 @@ set -e
 SCRIPT="${1:-z_smart_debugger}"
 STANDALONE="${2:-z_smart_debugger_standalone}"
 
-SD_SRC="/c/soft/GitHub/Smart-Debugger/src"
-TARGET_SRC="/c/soft/GitHub/src"
-TARGET_DIR="/c/soft/GitHub"
-
-echo "Copying Smart Debugger class/interface files..."
-rm -rf "$TARGET_SRC"
+SD_SRC="$(cd "$(dirname "$0")" && pwd)/src"
+ACE_SRC="${3:-}"
+if [ -n "$ACE_SRC" ]; then
+  [ "$SCRIPT" = z_smart_debugger ] || exit 1
+  ACE_SRC="$(cd "$ACE_SRC" && pwd)"
+fi
+TARGET_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$TARGET_DIR"' EXIT
+TARGET_SRC="$TARGET_DIR/src"
 mkdir -p "$TARGET_SRC"
-cp "$SD_SRC"/*.clas.abap "$TARGET_SRC/" 2>/dev/null || true
-cp "$SD_SRC"/*.intf.abap "$TARGET_SRC/" 2>/dev/null || true
+cp "$SD_SRC"/*.clas.abap "$SD_SRC"/*.intf.abap "$TARGET_SRC/"
 
 echo "Removing CLEAR_LINE_MARKERS call (cl_gui_abapedit on 7.50 doesn't have it,"
 echo "only CREATE_MARKER) - only the standalone working copy is touched."
@@ -55,7 +57,27 @@ echo "Restoring header comments..."
 header=$(awk 'NR==1{next} /^[[:space:]]*($|")/{print; next} {exit}' "$SD_SRC/$SCRIPT.prog.abap")
 # Insert header between line 1 and the rest of standalone
 { head -1 "$SD_SRC/$STANDALONE.prog.abap"; echo "$header"; tail -n +2 "$SD_SRC/$STANDALONE.prog.abap"; } \
-  > "/tmp/${STANDALONE}_fixed.abap"
-cp "/tmp/${STANDALONE}_fixed.abap" "$SD_SRC/$STANDALONE.prog.abap"
+  > "$TARGET_DIR/${STANDALONE}_fixed.abap"
+cp "$TARGET_DIR/${STANDALONE}_fixed.abap" "$SD_SRC/$STANDALONE.prog.abap"
 
 echo "Done. Generated $STANDALONE.prog.abap"
+
+if [ -n "$ACE_SRC" ]; then
+  python - "$SD_SRC/$SCRIPT.prog.abap" "$SD_SRC/$STANDALONE.prog.abap" "$ACE_SRC" <<'PYTHON'
+from pathlib import Path
+import re
+import sys
+
+entry, merged, destination = map(Path, sys.argv[1:])
+entry_text = entry.read_text(encoding="utf-8")
+header = entry_text[:entry_text.index("CLASS lcl_debugger_script")]
+body = merged.read_text(encoding="utf-8")
+body = re.sub(r"(?im)^REPORT +[^.]+\. *\n", "", body, count=1)
+body = re.sub(r"(?m)^\*</?SCRIPT[A-Z_:]*[> ][^\n]*\n?", "", body)
+assert "CLASS lcl_debugger_script IMPLEMENTATION" in body and "Save ACE" in body
+header = header.replace("<SCRIPTNAME>Z_SMART_DEBUGGER</SCRIPTNAME>",
+                        "<SCRIPTNAME>Z_SMART_DEBUGGER_SCRIPT</SCRIPTNAME>")
+(destination / "z_smart_debugger_script.prog.abap").write_text(
+    header + body.strip() + "\n\n*</SCRIPT:SCRIPT_CLASS>\n\n*</SCRIPT:PERSISTENT>\n", encoding="utf-8")
+PYTHON
+fi

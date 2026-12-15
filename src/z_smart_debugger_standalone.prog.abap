@@ -937,6 +937,7 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
           mo_live_graph        TYPE REF TO zcl_smd_mermaid, "live calls-flow graph popup
           mv_suppress_stack    TYPE xfeld, "skip the bottom stack ALV refresh during a multi-step run
           mv_vis_include       TYPE program, "include currently loaded in the code viewer during a visualization run
+          mv_quiet_recording   TYPE abap_bool,
           mv_live_running      TYPE xfeld, "live_run auto-trace in progress - keep the main window untouched, only the graph updates
           m_action_start_step  TYPE i, "m_step captured when an F6/F8 command starts
           m_action_start_stack TYPE i, "stack level captured when an F6/F8 command starts
@@ -20460,7 +20461,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       mo_window->set_program_line( mo_window->m_prg-line ).
       cl_gui_cfw=>flush( ).
-    ELSEIF m_counter MOD 10000 = 0 AND mv_live_running IS INITIAL.
+    ELSEIF m_counter MOD 10000 = 0 AND mv_live_running IS INITIAL
+      AND mv_quiet_recording IS INITIAL.
       "periodic full refresh - but NOT during a live_run: there the graph is the
       "visualization and the main window (variables, trees, stack ALV) must stay
       "untouched until the run stops
@@ -23230,7 +23232,8 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     METHODS: prologue  REDEFINITION,
              init      REDEFINITION,
              script    REDEFINITION,
-             end       REDEFINITION.
+             end       REDEFINITION,
+             on_save_ace FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode.
 
 ENDCLASS.
 
@@ -23249,7 +23252,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     zcl_smd_appl=>init_lang( ).
     zcl_smd_appl=>init_icons_table( ).
 
+    mv_quiet_recording = abap_true.
     mo_window = NEW zcl_smd_window( me ).
+    CLEAR mo_window->m_visualization.
+    mo_window->mo_toolbar->add_button_group( VALUE #(
+      ( function = 'SAVE_ACE' text = 'Save ACE' quickinfo = 'Save recorded history as JSON' ) ) ).
+    SET HANDLER on_save_ace FOR mo_window->mo_toolbar.
 
     mo_tree_imp = NEW zcl_smd_rtti_tree( i_header   = 'Importing parameters'
                                      i_type     = 'I'
@@ -23268,6 +23276,88 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
     mo_tree_local->m_locals = mo_tree_local->m_locals BIT-XOR c_mask.
 
+  ENDMETHOD.
+
+  METHOD on_save_ace.
+    CHECK fcode = 'SAVE_ACE'.
+    IF mt_steps IS INITIAL.
+      MESSAGE 'No recorded steps to save' TYPE 'S'.
+      RETURN.
+    ENDIF.
+    TYPES BEGIN OF ty_stop.
+    INCLUDE TYPE zcl_smd_appl=>t_step_counter.
+    TYPES code TYPE string.
+    TYPES END OF ty_stop.
+    TYPES: BEGIN OF ty_change,
+             step TYPE i,
+             name TYPE string,
+             scope TYPE string,
+             instance TYPE string,
+             value TYPE string,
+             removed TYPE xfeld,
+           END OF ty_change,
+           BEGIN OF ty_session,
+             format TYPE string,
+             system TYPE string,
+             client TYPE string,
+             steps TYPE STANDARD TABLE OF ty_stop WITH EMPTY KEY,
+             changes TYPE STANDARD TABLE OF ty_change WITH EMPTY KEY,
+           END OF ty_session.
+    DATA ls_session TYPE ty_session.
+    ls_session-format = 'ace-session/1'.
+    ls_session-system = sy-sysid.
+    ls_session-client = sy-mandt.
+    DATA lt_source TYPE string_table.
+    DATA lv_include TYPE program.
+    LOOP AT mt_steps INTO DATA(ls_step).
+      APPEND INITIAL LINE TO ls_session-steps ASSIGNING FIELD-SYMBOL(<stop>).
+      MOVE-CORRESPONDING ls_step TO <stop>.
+      IF ls_step-include <> lv_include.
+        lv_include = ls_step-include.
+        CLEAR lt_source.
+        IF lv_include IS NOT INITIAL.
+          READ REPORT lv_include INTO lt_source.
+        ENDIF.
+      ENDIF.
+      IF ls_step-line > 0.
+        READ TABLE lt_source INDEX ls_step-line INTO <stop>-code.
+      ENDIF.
+    ENDLOOP.
+    DATA(lv_index) = lines( mt_vars_hist ).
+    WHILE lv_index > 0.
+      READ TABLE mt_vars_hist INDEX lv_index ASSIGNING FIELD-SYMBOL(<history>).
+      SUBTRACT 1 FROM lv_index.
+      CHECK <history>-name IS NOT INITIAL.
+      APPEND INITIAL LINE TO ls_session-changes ASSIGNING FIELD-SYMBOL(<change>).
+      <change>-step = <history>-step.
+      <change>-name = <history>-name.
+      <change>-scope = <history>-leaf.
+      <change>-instance = <history>-instance.
+      <change>-removed = <history>-del.
+      <change>-value = ctx_value_text( <history> ).
+    ENDWHILE.
+
+    DATA: lv_name TYPE string, lv_path TYPE string, lv_full TYPE string, lv_action TYPE i.
+    cl_gui_frontend_services=>file_save_dialog(
+      EXPORTING window_title = 'Save ACE recording' default_extension = 'json'
+                default_file_name = |ACE-{ sy-datum }-{ sy-uzeit }.json|
+      CHANGING filename = lv_name path = lv_path fullpath = lv_full user_action = lv_action
+      EXCEPTIONS OTHERS = 1 ).
+    CHECK sy-subrc = 0 AND lv_action = cl_gui_frontend_services=>action_ok.
+    DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
+    CALL TRANSFORMATION id SOURCE session = ls_session RESULT XML lo_writer.
+    DATA(lv_bytes) = lo_writer->get_output( ).
+    DATA lt_bin TYPE solix_tab.
+    CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
+      EXPORTING buffer = lv_bytes
+      TABLES binary_tab = lt_bin.
+    cl_gui_frontend_services=>gui_download(
+      EXPORTING filename = lv_full filetype = 'BIN' bin_filesize = xstrlen( lv_bytes )
+      CHANGING data_tab = lt_bin
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      MESSAGE 'Could not save ACE recording' TYPE 'S' DISPLAY LIKE 'E'.
+    ENDIF.
   ENDMETHOD.
 
   METHOD script.
@@ -23296,8 +23386,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-14T09:24:41.778Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-14T09:24:41.778Z`.
+* abapmerge 0.16.7 - 2026-12-15T18:47:17.749Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-15T18:47:17.749Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
