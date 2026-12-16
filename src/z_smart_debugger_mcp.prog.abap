@@ -100,7 +100,8 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
              result TYPE ty_snapshot,
            END OF ty_segment.
     DATA segments TYPE STANDARD TABLE OF ty_segment WITH EMPTY KEY.
-    METHODS copy_segments IMPORTING iv_format TYPE string.
+    METHODS export_segments IMPORTING iv_format TYPE string.
+    METHODS segment_text RETURNING VALUE(rv_text) TYPE string.
     "A page is a transport unit. It never limits a debuggee value.
     CONSTANTS page_bytes TYPE i VALUE 196608.
     DATA packet TYPE xstring.
@@ -195,6 +196,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'MCP_PAGE' text = 'Page' )
                        ( function = 'MCP_SOURCE' text = 'Source' )
                        ( function = 'MCP_CLOSE' text = 'Close' )
+                       ( function = 'SAVE_JSON' text = 'Save JSON' )
+                       ( function = 'SAVE_TXT' text = 'Save TXT' )
                        ( function = 'COPY_JSON' text = 'Copy JSON' )
                        ( function = 'COPY_TXT' text = 'Copy TXT' ) ).
     bar->add_button_group( buttons ).
@@ -216,8 +219,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD on_click.
     CHECK busy = abap_false AND output IS BOUND.
-    IF fcode = 'COPY_JSON' OR fcode = 'COPY_TXT'.
-      copy_segments( CONV string( fcode ) ).
+    IF fcode = 'COPY_JSON' OR fcode = 'COPY_TXT' OR fcode = 'SAVE_JSON' OR fcode = 'SAVE_TXT'.
+      export_segments( CONV string( fcode ) ).
       RETURN.
     ENDIF.
     IF fcode = 'COPY'.
@@ -354,15 +357,52 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     send( /ui2/cl_json=>serialize( data = snapshot ) ).
   ENDMETHOD.
 
-  METHOD copy_segments.
+  METHOD export_segments.
     IF segments IS INITIAL.
       MESSAGE 'Record a trace first' TYPE 'S'.
       RETURN.
     ENDIF.
-    IF iv_format = 'COPY_JSON'.
-      copy_trace_text( /ui2/cl_json=>serialize( data = segments ) ).
+    DATA: lv_name TYPE string, lv_path TYPE string, lv_full TYPE string, lv_action TYPE i.
+    IF iv_format = 'SAVE_JSON' OR iv_format = 'SAVE_TXT'.
+      DATA(lv_ext) = COND string( WHEN iv_format = 'SAVE_JSON' THEN 'json' ELSE 'txt' ).
+      cl_gui_frontend_services=>file_save_dialog(
+        EXPORTING window_title = 'Save MCP trace' default_extension = lv_ext
+                  default_file_name = |MCP-{ sy-datum }-{ sy-uzeit }.{ lv_ext }|
+        CHANGING filename = lv_name path = lv_path fullpath = lv_full user_action = lv_action
+        EXCEPTIONS OTHERS = 1 ).
+      IF sy-subrc <> 0.
+        MESSAGE 'Could not open the save dialog' TYPE 'S' DISPLAY LIKE 'E'.
+        RETURN.
+      ENDIF.
+      CHECK lv_action = cl_gui_frontend_services=>action_ok AND lv_full IS NOT INITIAL.
+    ENDIF.
+    DATA lv_text TYPE string.
+    IF iv_format = 'COPY_JSON' OR iv_format = 'SAVE_JSON'.
+      lv_text = /ui2/cl_json=>serialize( data = segments ).
+    ELSE.
+      lv_text = segment_text( ).
+    ENDIF.
+    IF lv_full IS INITIAL.
+      copy_trace_text( lv_text ).
       RETURN.
     ENDIF.
+    DATA(lv_bytes) = cl_abap_codepage=>convert_to( source = lv_text ).
+    DATA lt_bin TYPE solix_tab.
+    CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
+      EXPORTING buffer = lv_bytes
+      TABLES binary_tab = lt_bin.
+    cl_gui_frontend_services=>gui_download(
+      EXPORTING filename = lv_full filetype = 'BIN' bin_filesize = xstrlen( lv_bytes )
+      CHANGING data_tab = lt_bin
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      MESSAGE 'Could not save MCP trace' TYPE 'S' DISPLAY LIKE 'E'.
+    ELSE.
+      MESSAGE |Saved MCP trace to { lv_full }| TYPE 'S'.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD segment_text.
     DATA lt_lines TYPE string_table.
     APPEND 'ABAP trace. Each segment starts at step 0. Values observed before execution. Tables may contain deltas.' TO lt_lines.
     LOOP AT segments ASSIGNING FIELD-SYMBOL(<segment>).
@@ -391,7 +431,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         APPEND |Flow: { /ui2/cl_json=>serialize( data = <snap>-flow_changes ) }| TO lt_lines.
       ENDIF.
     ENDLOOP.
-    copy_trace_text( concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ) ).
+    rv_text = concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ).
   ENDMETHOD.
 
   METHOD append_prompt.
