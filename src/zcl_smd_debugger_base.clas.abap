@@ -256,6 +256,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
                      RETURNING VALUE(r_value) TYPE string.
 
   PROTECTED SECTION.
+    METHODS copy_trace_text IMPORTING iv_text TYPE string.
     METHODS ace_value IMPORTING is_var TYPE zcl_smd_appl=>var_table
                       RETURNING VALUE(rv_text) TYPE string.
 
@@ -3367,6 +3368,33 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+
+  METHOD copy_trace_text.
+    "One flat character row. GUI row breaks inside JSON strings corrupt JSON.
+    DATA lr_clip TYPE REF TO data.
+    DATA lv_rc TYPE i.
+    FIELD-SYMBOLS <clip> TYPE STANDARD TABLE.
+    CHECK iv_text IS NOT INITIAL.
+    TRY.
+        DATA(lo_line) = cl_abap_elemdescr=>get_c( p_length = strlen( iv_text ) ).
+        DATA(lo_table) = cl_abap_tabledescr=>create( p_line_type = lo_line ).
+        CREATE DATA lr_clip TYPE HANDLE lo_table.
+        ASSIGN lr_clip->* TO <clip>.
+        APPEND INITIAL LINE TO <clip> ASSIGNING FIELD-SYMBOL(<line>).
+        <line> = iv_text.
+        cl_gui_frontend_services=>clipboard_export(
+          IMPORTING data = <clip> CHANGING rc = lv_rc EXCEPTIONS OTHERS = 1 ).
+        IF sy-subrc = 0.
+          cl_gui_cfw=>flush( EXCEPTIONS OTHERS = 1 ).
+          IF sy-subrc = 0 AND lv_rc = 0.
+            MESSAGE |Trace copied ({ strlen( iv_text ) } characters)| TYPE 'S'.
+            RETURN.
+          ENDIF.
+        ENDIF.
+      CATCH cx_root.
+    ENDTRY.
+    MESSAGE 'Could not copy trace to clipboard' TYPE 'S' DISPLAY LIKE 'E'.
+  ENDMETHOD.
 
   METHOD ace_value.
     "Export only. Never expand table deltas during recording.

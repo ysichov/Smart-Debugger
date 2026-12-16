@@ -95,6 +95,12 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
              truncated TYPE abap_bool,
            END OF ty_snapshot.
     DATA snapshot TYPE ty_snapshot.
+    TYPES: BEGIN OF ty_segment,
+             baseline TYPE ty_frames,
+             result TYPE ty_snapshot,
+           END OF ty_segment.
+    DATA segments TYPE STANDARD TABLE OF ty_segment WITH EMPTY KEY.
+    METHODS copy_segments IMPORTING iv_format TYPE string.
     "A page is a transport unit. It never limits a debuggee value.
     CONSTANTS page_bytes TYPE i VALUE 196608.
     DATA packet TYPE xstring.
@@ -188,7 +194,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'FAST' text = 'Continue' )
                        ( function = 'MCP_PAGE' text = 'Page' )
                        ( function = 'MCP_SOURCE' text = 'Source' )
-                       ( function = 'MCP_CLOSE' text = 'Close' ) ).
+                       ( function = 'MCP_CLOSE' text = 'Close' )
+                       ( function = 'COPY_JSON' text = 'Copy JSON' )
+                       ( function = 'COPY_TXT' text = 'Copy TXT' ) ).
     bar->add_button_group( buttons ).
     DATA events TYPE cntl_simple_events.
     APPEND VALUE #( eventid = bar->m_id_function_selected ) TO events.
@@ -208,6 +216,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD on_click.
     CHECK busy = abap_false AND output IS BOUND.
+    IF fcode = 'COPY_JSON' OR fcode = 'COPY_TXT'.
+      copy_segments( CONV string( fcode ) ).
+      RETURN.
+    ENDIF.
     IF fcode = 'COPY'.
       copy_prompt( ).
       RETURN.
@@ -238,6 +250,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         IF fcode = 'SET_BREAKPOINT'.
           run_to( resume = abap_false ).
         ELSEIF fcode <> 'SMD_MCP_V1'.
+          DATA(lv_moved) = abap_true.
+          DATA(lt_before) = snapshot-stack.
           "One trace per movement command. Refresh preserves the last trace.
           CLEAR: mt_steps, mt_vars_hist, mt_vars_hist_view, mt_state, mt_activation,
                  ms_stack, ms_stack_prev, m_step, m_hist_step, m_act_now, clipped.
@@ -275,6 +289,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       CATCH cx_root INTO DATA(error).
         publish( state = 'error' detail = error->get_text( ) ).
     ENDTRY.
+    "Retain shared deep data only once per movement, never on refresh/page.
+    IF lv_moved = abap_true.
+      APPEND VALUE #( baseline = lt_before result = snapshot ) TO segments.
+    ENDIF.
     IF offline = abap_true.
       append_prompt( start_stack ).
       copy_prompt( ).
@@ -334,6 +352,46 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       RETURN.
     ENDIF.
     send( /ui2/cl_json=>serialize( data = snapshot ) ).
+  ENDMETHOD.
+
+  METHOD copy_segments.
+    IF segments IS INITIAL.
+      MESSAGE 'Record a trace first' TYPE 'S'.
+      RETURN.
+    ENDIF.
+    IF iv_format = 'COPY_JSON'.
+      copy_trace_text( /ui2/cl_json=>serialize( data = segments ) ).
+      RETURN.
+    ENDIF.
+    DATA lt_lines TYPE string_table.
+    APPEND 'ABAP trace. Each segment starts at step 0. Values observed before execution. Tables may contain deltas.' TO lt_lines.
+    LOOP AT segments ASSIGNING FIELD-SYMBOL(<segment>).
+      ASSIGN <segment>-result TO FIELD-SYMBOL(<snap>).
+      APPEND |SEGMENT { <snap>-revision } { <snap>-status } { <snap>-reason } { <snap>-message }| TO lt_lines.
+      IF <snap>-history_truncated = abap_true OR <snap>-truncated = abap_true.
+        APPEND 'WARNING: incomplete variable data' TO lt_lines.
+      ENDIF.
+      APPEND |Start stack: { /ui2/cl_json=>serialize( data = <segment>-baseline ) }| TO lt_lines.
+      LOOP AT <snap>-mcp_trace ASSIGNING FIELD-SYMBOL(<frame>).
+        APPEND |#{ sy-tabix } call={ <frame>-activation } { <frame>-include }:{ <frame>-line } { <frame>-eventname }| TO lt_lines.
+      ENDLOOP.
+      LOOP AT <snap>-initial_values ASSIGNING FIELD-SYMBOL(<initial>).
+        APPEND |#{ <initial>-step } call={ <initial>-activation } { <initial>-name } = { <initial>-value }| TO lt_lines.
+      ENDLOOP.
+      LOOP AT <snap>-changes ASSIGNING FIELD-SYMBOL(<change>).
+        APPEND |#{ <change>-step } call={ <change>-location-activation } { <change>-name }: { <change>-old_value } -> { <change>-new_value }| TO lt_lines.
+      ENDLOOP.
+      LOOP AT <snap>-tables ASSIGNING FIELD-SYMBOL(<tab>).
+        APPEND |Table: { /ui2/cl_json=>serialize( data = <tab> ) }| TO lt_lines.
+      ENDLOOP.
+      LOOP AT <snap>-variables ASSIGNING FIELD-SYMBOL(<var>).
+        APPEND |Stop: { /ui2/cl_json=>serialize( data = <var> ) }| TO lt_lines.
+      ENDLOOP.
+      IF <snap>-flow_steps > 0.
+        APPEND |Flow: { /ui2/cl_json=>serialize( data = <snap>-flow_changes ) }| TO lt_lines.
+      ENDIF.
+    ENDLOOP.
+    copy_trace_text( concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ) ).
   ENDMETHOD.
 
   METHOD append_prompt.

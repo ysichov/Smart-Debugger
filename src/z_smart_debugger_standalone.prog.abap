@@ -1078,6 +1078,7 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
                      RETURNING VALUE(r_value) TYPE string.
 
   PROTECTED SECTION.
+    METHODS copy_trace_text IMPORTING iv_text TYPE string.
     METHODS ace_value IMPORTING is_var TYPE zcl_smd_appl=>var_table
                       RETURNING VALUE(rv_text) TYPE string.
 
@@ -21686,6 +21687,33 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
   ENDMETHOD.
+  METHOD copy_trace_text.
+    "One flat character row. GUI row breaks inside JSON strings corrupt JSON.
+    DATA lr_clip TYPE REF TO data.
+    DATA lv_rc TYPE i.
+    FIELD-SYMBOLS <clip> TYPE STANDARD TABLE.
+    CHECK iv_text IS NOT INITIAL.
+    TRY.
+        DATA(lo_line) = cl_abap_elemdescr=>get_c( p_length = strlen( iv_text ) ).
+        DATA(lo_table) = cl_abap_tabledescr=>create( p_line_type = lo_line ).
+        CREATE DATA lr_clip TYPE HANDLE lo_table.
+        ASSIGN lr_clip->* TO <clip>.
+        APPEND INITIAL LINE TO <clip> ASSIGNING FIELD-SYMBOL(<line>).
+        <line> = iv_text.
+        cl_gui_frontend_services=>clipboard_export(
+          IMPORTING data = <clip> CHANGING rc = lv_rc EXCEPTIONS OTHERS = 1 ).
+        IF sy-subrc = 0.
+          cl_gui_cfw=>flush( EXCEPTIONS OTHERS = 1 ).
+          IF sy-subrc = 0 AND lv_rc = 0.
+            MESSAGE |Trace copied ({ strlen( iv_text ) } characters)| TYPE 'S'.
+            RETURN.
+          ENDIF.
+        ENDIF.
+      CATCH cx_root.
+    ENDTRY.
+    MESSAGE 'Could not copy trace to clipboard' TYPE 'S' DISPLAY LIKE 'E'.
+  ENDMETHOD.
+
   METHOD ace_value.
     "Export only. Never expand table deltas during recording.
     IF is_var-del IS NOT INITIAL.
@@ -23295,7 +23323,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     CLEAR mo_window->m_visualization.
     mo_window->mo_toolbar->add_button_group( VALUE #(
       ( function = 'SAVE_ACE' text = 'Save ACE JSON' quickinfo = 'Save full history for ACE' )
-      ( function = 'ACE_TEXT' text = 'Save TXT' quickinfo = 'Save readable steps and variable values' ) ) ).
+      ( function = 'ACE_TEXT' text = 'Save TXT' quickinfo = 'Save readable steps and variable values' )
+      ( function = 'COPY_JSON' text = 'Copy JSON' )
+      ( function = 'COPY_TXT' text = 'Copy TXT' ) ) ).
     SET HANDLER on_save_ace FOR mo_window->mo_toolbar.
 
     mo_tree_imp = NEW zcl_smd_rtti_tree( i_header   = 'Importing parameters'
@@ -23318,19 +23348,21 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_save_ace.
-    CHECK fcode = 'SAVE_ACE' OR fcode = 'ACE_TEXT'.
+    CHECK fcode = 'SAVE_ACE' OR fcode = 'ACE_TEXT' OR fcode = 'COPY_JSON' OR fcode = 'COPY_TXT'.
     IF mt_steps IS INITIAL.
       MESSAGE 'No recorded steps to save' TYPE 'S'.
       RETURN.
     ENDIF.
-    DATA(lv_ext) = COND string( WHEN fcode = 'ACE_TEXT' THEN 'txt' ELSE 'json' ).
-    DATA: lv_name TYPE string, lv_path TYPE string, lv_full TYPE string, lv_action TYPE i.
-    cl_gui_frontend_services=>file_save_dialog(
-      EXPORTING window_title = 'Save ACE recording' default_extension = lv_ext
-                default_file_name = |ACE-{ sy-datum }-{ sy-uzeit }.{ lv_ext }|
-      CHANGING filename = lv_name path = lv_path fullpath = lv_full user_action = lv_action
-      EXCEPTIONS OTHERS = 1 ).
-    CHECK sy-subrc = 0 AND lv_action = cl_gui_frontend_services=>action_ok.
+    IF fcode = 'SAVE_ACE' OR fcode = 'ACE_TEXT'.
+      DATA(lv_ext) = COND string( WHEN fcode = 'ACE_TEXT' THEN 'txt' ELSE 'json' ).
+      DATA: lv_name TYPE string, lv_path TYPE string, lv_full TYPE string, lv_action TYPE i.
+      cl_gui_frontend_services=>file_save_dialog(
+        EXPORTING window_title = 'Save ACE recording' default_extension = lv_ext
+                  default_file_name = |ACE-{ sy-datum }-{ sy-uzeit }.{ lv_ext }|
+        CHANGING filename = lv_name path = lv_path fullpath = lv_full user_action = lv_action
+        EXCEPTIONS OTHERS = 1 ).
+      CHECK sy-subrc = 0 AND lv_action = cl_gui_frontend_services=>action_ok.
+    ENDIF.
     TYPES BEGIN OF ty_stop.
     INCLUDE TYPE zcl_smd_appl=>t_step_counter.
     TYPES code TYPE string.
@@ -23385,7 +23417,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     ENDWHILE.
 
     DATA lv_bytes TYPE xstring.
-    IF fcode = 'ACE_TEXT'.
+    IF fcode = 'ACE_TEXT' OR fcode = 'COPY_TXT'.
       DATA lt_lines TYPE string_table.
       APPEND |ACE { sy-sysid }/{ sy-mandt } - values before execution of each line; changes only| TO lt_lines.
       LOOP AT ls_session-steps ASSIGNING <stop>.
@@ -23395,11 +23427,20 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           APPEND |    { <change>-scope } { <change>-instance } { <change>-name } = { <change>-value }| TO lt_lines.
         ENDLOOP.
       ENDLOOP.
-      lv_bytes = cl_abap_codepage=>convert_to( source = concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ) ).
+      DATA(lv_text) = concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ).
+      IF fcode = 'COPY_TXT'.
+        copy_trace_text( lv_text ).
+        RETURN.
+      ENDIF.
+      lv_bytes = cl_abap_codepage=>convert_to( source = lv_text ).
     ELSE.
       DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
       CALL TRANSFORMATION id SOURCE session = ls_session RESULT XML lo_writer.
       lv_bytes = lo_writer->get_output( ).
+      IF fcode = 'COPY_JSON'.
+        copy_trace_text( cl_abap_codepage=>convert_from( source = lv_bytes ) ).
+        RETURN.
+      ENDIF.
     ENDIF.
     DATA lt_bin TYPE solix_tab.
     CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
@@ -23440,8 +23481,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-16T05:01:17.395Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-16T05:01:17.395Z`.
+* abapmerge 0.16.7 - 2026-12-16T05:20:31.342Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-16T05:20:31.342Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

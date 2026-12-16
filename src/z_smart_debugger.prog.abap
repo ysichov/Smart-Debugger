@@ -72,7 +72,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     CLEAR mo_window->m_visualization.
     mo_window->mo_toolbar->add_button_group( VALUE #(
       ( function = 'SAVE_ACE' text = 'Save ACE JSON' quickinfo = 'Save full history for ACE' )
-      ( function = 'ACE_TEXT' text = 'Save TXT' quickinfo = 'Save readable steps and variable values' ) ) ).
+      ( function = 'ACE_TEXT' text = 'Save TXT' quickinfo = 'Save readable steps and variable values' )
+      ( function = 'COPY_JSON' text = 'Copy JSON' )
+      ( function = 'COPY_TXT' text = 'Copy TXT' ) ) ).
     SET HANDLER on_save_ace FOR mo_window->mo_toolbar.
 
     mo_tree_imp = NEW zcl_smd_rtti_tree( i_header   = 'Importing parameters'
@@ -95,19 +97,21 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_save_ace.
-    CHECK fcode = 'SAVE_ACE' OR fcode = 'ACE_TEXT'.
+    CHECK fcode = 'SAVE_ACE' OR fcode = 'ACE_TEXT' OR fcode = 'COPY_JSON' OR fcode = 'COPY_TXT'.
     IF mt_steps IS INITIAL.
       MESSAGE 'No recorded steps to save' TYPE 'S'.
       RETURN.
     ENDIF.
-    DATA(lv_ext) = COND string( WHEN fcode = 'ACE_TEXT' THEN 'txt' ELSE 'json' ).
-    DATA: lv_name TYPE string, lv_path TYPE string, lv_full TYPE string, lv_action TYPE i.
-    cl_gui_frontend_services=>file_save_dialog(
-      EXPORTING window_title = 'Save ACE recording' default_extension = lv_ext
-                default_file_name = |ACE-{ sy-datum }-{ sy-uzeit }.{ lv_ext }|
-      CHANGING filename = lv_name path = lv_path fullpath = lv_full user_action = lv_action
-      EXCEPTIONS OTHERS = 1 ).
-    CHECK sy-subrc = 0 AND lv_action = cl_gui_frontend_services=>action_ok.
+    IF fcode = 'SAVE_ACE' OR fcode = 'ACE_TEXT'.
+      DATA(lv_ext) = COND string( WHEN fcode = 'ACE_TEXT' THEN 'txt' ELSE 'json' ).
+      DATA: lv_name TYPE string, lv_path TYPE string, lv_full TYPE string, lv_action TYPE i.
+      cl_gui_frontend_services=>file_save_dialog(
+        EXPORTING window_title = 'Save ACE recording' default_extension = lv_ext
+                  default_file_name = |ACE-{ sy-datum }-{ sy-uzeit }.{ lv_ext }|
+        CHANGING filename = lv_name path = lv_path fullpath = lv_full user_action = lv_action
+        EXCEPTIONS OTHERS = 1 ).
+      CHECK sy-subrc = 0 AND lv_action = cl_gui_frontend_services=>action_ok.
+    ENDIF.
     TYPES BEGIN OF ty_stop.
     INCLUDE TYPE zcl_smd_appl=>t_step_counter.
     TYPES code TYPE string.
@@ -162,7 +166,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     ENDWHILE.
 
     DATA lv_bytes TYPE xstring.
-    IF fcode = 'ACE_TEXT'.
+    IF fcode = 'ACE_TEXT' OR fcode = 'COPY_TXT'.
       DATA lt_lines TYPE string_table.
       APPEND |ACE { sy-sysid }/{ sy-mandt } - values before execution of each line; changes only| TO lt_lines.
       LOOP AT ls_session-steps ASSIGNING <stop>.
@@ -172,11 +176,20 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           APPEND |    { <change>-scope } { <change>-instance } { <change>-name } = { <change>-value }| TO lt_lines.
         ENDLOOP.
       ENDLOOP.
-      lv_bytes = cl_abap_codepage=>convert_to( source = concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ) ).
+      DATA(lv_text) = concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ).
+      IF fcode = 'COPY_TXT'.
+        copy_trace_text( lv_text ).
+        RETURN.
+      ENDIF.
+      lv_bytes = cl_abap_codepage=>convert_to( source = lv_text ).
     ELSE.
       DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
       CALL TRANSFORMATION id SOURCE session = ls_session RESULT XML lo_writer.
       lv_bytes = lo_writer->get_output( ).
+      IF fcode = 'COPY_JSON'.
+        copy_trace_text( cl_abap_codepage=>convert_from( source = lv_bytes ) ).
+        RETURN.
+      ENDIF.
     ENDIF.
     DATA lt_bin TYPE solix_tab.
     CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
