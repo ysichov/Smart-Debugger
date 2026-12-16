@@ -131,6 +131,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mv_hide_stack          TYPE abap_bool,
           m_include_std_objects  TYPE x,
           m_zcode                TYPE x,
+          mv_stop_steps          TYPE i, " Continue stops after so many steps, 0 - no limit
+          mv_stack_depth         TYPE i, " calls recorded below the block a run starts in, -1 - all
           m_direction            TYPE x,
           m_prg                  TYPE tpda_scr_prg_info,
           m_debug_button         LIKE sy-ucomm,
@@ -216,6 +218,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       export_context,
       "! The same context on the clipboard instead of in a file.
       copy_context,
+      "! Takes a recording plan from the clipboard, see ZCL_SMD_RECORD_PLAN.
+      paste_plan,
       "! The exported context as lines - shared by the file and the
       "! clipboard variant. Empty when no debugger session is bound.
       context_text RETURNING VALUE(rt_text) TYPE string_table,
@@ -249,6 +253,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     super->constructor( ).
     mo_debugger = i_debugger.
     m_history = m_zcode = m_varhist = '01'.
+    mv_stop_steps = 100.
+    mv_stack_depth = 0.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer v. 2.0' i_width = 1400 i_hight = 400 ).
     SET HANDLER on_box_close FOR mo_box.
@@ -596,6 +602,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'SETTINGS' icon = CONV #( icon_tools ) quickinfo = 'Recording and engine settings' text = 'Settings' )
      ( function = 'EXPCTX' icon = CONV #( icon_export ) quickinfo = 'Export the whole debug context - source, steps, variables, change history - to a file' text = 'Export' )
      ( function = 'CPYCTX' icon = CONV #( icon_system_copy ) quickinfo = 'Put the same debug context on the clipboard instead of writing a file' text = 'To buffer' )
+     ( function = 'PLAN' icon = CONV #( icon_system_paste ) quickinfo = 'Read a recording plan from the clipboard: depth, calls to skip, calls to record deeper' text = 'Plan' )
      ( butn_type = 3  )
      ( function = 'F5' icon = CONV #( icon_debugger_step_into ) quickinfo = 'Step into' text = 'Step into' )
      ( function = 'F6' icon = CONV #( icon_debugger_step_over ) quickinfo = 'Step over' text = 'Step over' )
@@ -782,6 +789,14 @@ CLASS zcl_smd_window IMPLEMENTATION.
            ` carry a message are kept; the rest of it is not recorded here.` TO lt_text.
     APPEND `Answer with the diagnosis, that evidence, and the fix you suggest.` TO lt_text.
     APPEND `` TO lt_text.
+    APPEND `## If the recording does not show the cause` TO lt_text.
+    APPEND LINES OF zcl_smd_record_plan=>guide( ) TO lt_text.
+    IF mo_debugger->plan( )->is_active( ) = abap_true.
+      APPEND `` TO lt_text.
+      APPEND `## The plan this recording was made with` TO lt_text.
+      APPEND LINES OF mo_debugger->plan( )->mt_text TO lt_text.
+    ENDIF.
+    APPEND `` TO lt_text.
     APPEND |Current step: { mo_debugger->m_step }, | &&
            |history step: { mo_debugger->m_hist_step }| TO lt_text.
     APPEND |Current stack: program={ mo_debugger->ms_stack-program } | &&
@@ -897,6 +912,82 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   ENDMETHOD.
 
+
+  METHOD paste_plan.
+
+    DATA lt_clip   TYPE STANDARD TABLE OF text1024.
+    DATA lt_text   TYPE string_table.
+    DATA lv_answer TYPE c LENGTH 1.
+    DATA lv_text   TYPE string.
+
+    cl_gui_frontend_services=>clipboard_import(
+      IMPORTING
+        data   = lt_clip
+      EXCEPTIONS
+        OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      MESSAGE 'Could not read the clipboard' TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    cl_gui_cfw=>flush( ).
+    LOOP AT lt_clip INTO DATA(ls_clip).
+      APPEND CONV string( ls_clip ) TO lt_text.
+    ENDLOOP.
+
+    DATA(lo_plan) = mo_debugger->plan( ).
+    IF zcl_smd_record_plan=>has_plan( lt_text ) = abap_false.
+      IF lo_plan->is_active( ) = abap_false.
+        MESSAGE 'The clipboard holds no recording plan (smd-plan/1)' TYPE 'S' DISPLAY LIKE 'E'.
+        RETURN.
+      ENDIF.
+      CALL FUNCTION 'POPUP_TO_CONFIRM'
+        EXPORTING
+          titlebar              = 'Recording plan'
+          text_question         = 'The clipboard holds no plan. Drop the active one?'
+          text_button_1         = 'Drop'
+          text_button_2         = 'Keep'
+          default_button        = '2'
+          display_cancel_button = space
+        IMPORTING
+          answer                = lv_answer
+        EXCEPTIONS
+          text_not_found        = 1
+          OTHERS                = 2.
+      IF sy-subrc = 0 AND lv_answer = '1'.
+        lo_plan->clear( ).
+        MESSAGE 'Recording plan dropped; Stack depth and Stop after steps stay as they are' TYPE 'S'.
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    "checked on a plan of its own: a wrong one must not replace the active one
+    DATA(lo_new) = NEW zcl_smd_record_plan( ).
+    lv_text = lo_new->load( lt_text ).
+    IF lv_text IS INITIAL.
+      lv_text = lo_new->check_source( ).
+    ENDIF.
+    IF lv_text IS NOT INITIAL.
+      lv_text = |Plan not taken. { lv_text }|.
+      MESSAGE lv_text TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    mo_debugger->mo_plan = lo_new.
+    IF lo_new->mv_has_depth = abap_true.
+      mv_stack_depth = lo_new->mv_depth.
+    ENDIF.
+    IF lo_new->mv_has_steps = abap_true.
+      mv_stop_steps = lo_new->mv_steps.
+    ENDIF.
+    "a new plan counts from where the next run starts
+    CLEAR mo_debugger->mv_depth_keep.
+    IF mo_settings IS BOUND.
+      mo_settings->refresh_numbers( ).
+    ENDIF.
+    lv_text = |Plan taken: { lines( lo_new->mt_entries ) } addresses. Press Continue|.
+    MESSAGE lv_text TYPE 'S'.
+
+  ENDMETHOD.
 
   METHOD copy_context.
 
@@ -1203,6 +1294,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
             MESSAGE lv_error TYPE 'I' DISPLAY LIKE 'E'.
         ENDTRY.
         mt_stack = lt_stack.
+        CLEAR m_debug_button.
+        RETURN.
+
+      WHEN 'PLAN'.
+        paste_plan( ).
         CLEAR m_debug_button.
         RETURN.
 

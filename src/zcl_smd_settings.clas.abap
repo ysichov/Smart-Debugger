@@ -1,5 +1,6 @@
 "! Recording and engine settings of the debugger window, as a popup with
-"! one checkbox per switch. They used to be six toggle buttons on the main
+"! one checkbox per switch and the numbers that limit a
+"! recording. They used to be six toggle buttons on the main
 "! toolbar, which was half of it.
 "!
 "! A control popup, not a dynpro: the toolbar raises its events as SYSTEM
@@ -20,6 +21,8 @@ CLASS zcl_smd_settings DEFINITION
     METHODS constructor
       IMPORTING
         io_window TYPE REF TO zcl_smd_window .
+    "! Shows the numbers of the window again after a plan has set them.
+    METHODS refresh_numbers .
     METHODS on_data_changed_finished
       FOR EVENT data_changed_finished OF cl_gui_alv_grid
       IMPORTING
@@ -34,7 +37,9 @@ CLASS zcl_smd_settings DEFINITION
              id   TYPE c LENGTH 10,
              name TYPE c LENGTH 40,
              flag TYPE c LENGTH 1,
-             info TYPE c LENGTH 90,
+             val  TYPE c LENGTH 6,
+             info TYPE c LENGTH 100,
+             styl TYPE lvc_t_styl,
            END OF t_set.
 
     DATA mo_window TYPE REF TO zcl_smd_window .
@@ -56,7 +61,7 @@ CLASS zcl_smd_settings IMPLEMENTATION.
 
     mo_box = create( i_name  = 'Smart Debugger settings'
                      i_width = 760
-                     i_hight = 240 ).
+                     i_hight = 280 ).
     IF mo_box IS NOT BOUND.
       RETURN.
     ENDIF.
@@ -111,7 +116,21 @@ CLASS zcl_smd_settings IMPLEMENTATION.
       ( id   = 'DEBUG'
         name = 'Script breakpoints'
         flag = boolc( io_window->mo_debugger->m_debug IS NOT INITIAL )
-        info = 'Stop inside the debugger script itself - for developing it' ) ).
+        info = 'Stop inside the debugger script itself - for developing it' )
+      ( id   = 'STEPS'
+        name = 'Stop after steps'
+        val  = |{ io_window->mv_stop_steps }|
+        info = 'Continue (F8) stops after this many recorded steps, 0 = no limit' )
+      ( id   = 'DEPTH'
+        name = 'Stack depth'
+        val  = COND #( WHEN io_window->mv_stack_depth >= 0 THEN |{ io_window->mv_stack_depth }| )
+        info = '0 = record this block only, 1 = and what it calls, ... Deeper calls run as F6. Empty = all' ) ).
+
+    "a switch has no number and the number has no switch
+    LOOP AT mt_set ASSIGNING FIELD-SYMBOL(<set>).
+      INSERT VALUE #( fieldname = COND #( WHEN <set>-id = 'STEPS' OR <set>-id = 'DEPTH' THEN 'FLAG' ELSE 'VAL' )
+                      style     = cl_gui_alv_grid=>mc_style_disabled ) INTO TABLE <set>-styl.
+    ENDLOOP.
 
     mo_alv = NEW #( i_parent = mo_variables_container ).
 
@@ -119,12 +138,15 @@ CLASS zcl_smd_settings IMPLEMENTATION.
       ( fieldname = 'ID'   tech = abap_true )
       ( fieldname = 'NAME' coltext = 'Setting' outputlen = 22 )
       ( fieldname = 'FLAG' coltext = 'On' checkbox = abap_true edit = abap_true outputlen = 3 )
+      ( fieldname = 'VAL'  coltext = 'Value' edit = abap_true outputlen = 6 )
       ( fieldname = 'INFO' coltext = 'Meaning' outputlen = 60 ) ).
 
     DATA(ls_layout) = VALUE lvc_s_layo( no_toolbar = abap_true
+                                        stylefname = 'STYL'
                                         cwidth_opt = abap_true ).
 
     mo_alv->register_edit_event( cl_gui_alv_grid=>mc_evt_modified ).
+    mo_alv->register_edit_event( cl_gui_alv_grid=>mc_evt_enter ).
     SET HANDLER on_data_changed_finished FOR mo_alv.
 
     CALL METHOD mo_alv->set_table_for_first_display
@@ -135,6 +157,25 @@ CLASS zcl_smd_settings IMPLEMENTATION.
         it_fieldcatalog = lt_fcat.
 
     cl_gui_cfw=>flush( ).
+
+  ENDMETHOD.
+
+
+  METHOD refresh_numbers.
+
+    CHECK mo_alv IS BOUND.
+    LOOP AT mt_set ASSIGNING FIELD-SYMBOL(<set>).
+      CASE <set>-id.
+        WHEN 'STEPS'.
+          <set>-val = |{ mo_window->mv_stop_steps }|.
+        WHEN 'DEPTH'.
+          CLEAR <set>-val.
+          IF mo_window->mv_stack_depth >= 0.
+            <set>-val = |{ mo_window->mv_stack_depth }|.
+          ENDIF.
+      ENDCASE.
+    ENDLOOP.
+    mo_alv->refresh_table_display( ).
 
   ENDMETHOD.
 
@@ -153,15 +194,15 @@ CLASS zcl_smd_settings IMPLEMENTATION.
 
     DATA lv_on TYPE x LENGTH 1.
 
-    LOOP AT mt_set INTO DATA(ls_set).
+    LOOP AT mt_set ASSIGNING FIELD-SYMBOL(<set>).
 
-      IF ls_set-flag = abap_true.
+      IF <set>-flag = abap_true.
         lv_on = '01'.
       ELSE.
         lv_on = '00'.
       ENDIF.
 
-      CASE ls_set-id.
+      CASE <set>-id.
         WHEN 'VIS'.
           mo_window->m_visualization = lv_on.
         WHEN 'HIST'.
@@ -176,6 +217,29 @@ CLASS zcl_smd_settings IMPLEMENTATION.
           mo_window->m_version = lv_on.
         WHEN 'DEBUG'.
           mo_window->mo_debugger->m_debug = lv_on.
+        WHEN 'STEPS'.
+          DATA(lv_steps) = condense( CONV string( <set>-val ) ).
+          IF lv_steps IS NOT INITIAL AND lv_steps CO '0123456789'.
+            mo_window->mv_stop_steps = lv_steps.
+          ELSE.
+            MESSAGE 'Stop after steps: enter a whole number, 0 = no limit' TYPE 'S' DISPLAY LIKE 'E'.
+            <set>-val = |{ mo_window->mv_stop_steps }|.
+            mo_alv->refresh_table_display( ).
+          ENDIF.
+        WHEN 'DEPTH'.
+          DATA(lv_depth) = condense( CONV string( <set>-val ) ).
+          IF lv_depth IS INITIAL.
+            mo_window->mv_stack_depth = -1.
+          ELSEIF lv_depth CO '0123456789'.
+            mo_window->mv_stack_depth = lv_depth.
+          ELSE.
+            MESSAGE 'Stack depth: enter a whole number, or leave it empty for all calls' TYPE 'S' DISPLAY LIKE 'E'.
+            CLEAR <set>-val.
+            IF mo_window->mv_stack_depth >= 0.
+              <set>-val = |{ mo_window->mv_stack_depth }|.
+            ENDIF.
+            mo_alv->refresh_table_display( ).
+          ENDIF.
       ENDCASE.
 
     ENDLOOP.

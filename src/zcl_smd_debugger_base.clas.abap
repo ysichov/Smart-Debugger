@@ -104,6 +104,10 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mo_window         TYPE REF TO zcl_smd_window,
           mv_f7_stop        TYPE xfeld,
           m_f6_level        TYPE i,
+          mo_plan           TYPE REF TO zcl_smd_record_plan, "places to skip or to record deeper
+          m_depth_base      TYPE i,        "stack level the recorded depth is counted from, 0 - not known yet
+          mv_depth_keep     TYPE abap_bool, "Continue was cut short - the next one counts from the same level
+          mv_stepped_over   TYPE abap_bool, "the last step ran a whole call without recording it
           m_target_stack    TYPE i,
           mo_tree_imp       TYPE REF TO zcl_smd_rtti_tree,
           mo_tree_local     TYPE REF TO zcl_smd_rtti_tree,
@@ -152,6 +156,14 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       f7 RETURNING VALUE(stop) TYPE xfeld,
       f8 RETURNING VALUE(stop) TYPE xfeld,
       make_step,
+      "! The plan of the recording - always there, active once one was read.
+      plan RETURNING VALUE(ro_plan) TYPE REF TO zcl_smd_record_plan,
+      current_level RETURNING VALUE(rv_level) TYPE i,
+      "! The statement holds a parenthesis, so it may call a method.
+      may_call IMPORTING io_scan        TYPE REF TO cl_ci_scan
+                         i_from         TYPE i
+                         i_to           TYPE i
+               RETURNING VALUE(rv_call) TYPE abap_bool,
       hndl_script_buttons IMPORTING i_stack_changed TYPE xfeld
                           RETURNING VALUE(stop)     TYPE xfeld,
       get_obj_index IMPORTING i_name TYPE any RETURNING VALUE(e_index) TYPE string,
@@ -1457,6 +1469,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
              OR oper-name = 'ASSIGN' OR oper-name = 'UNASSIGN' OR oper-name = 'TRANSLATE' OR  oper-name = 'REPLACE'
              OR  oper-name = 'ADD' OR  oper-name = 'SUBTRACT'.
             optimize = abap_true.
+            "a call that was stepped over can change more than the statement
+            "names: what it exports, the attributes, the globals
+            IF mv_stepped_over = abap_true
+           AND may_call( io_scan = source-scan i_from = oper-from i_to = oper-to ) = abap_true.
+              CLEAR optimize.
+            ENDIF.
 
             IF oper-name = 'UNASSIGN'.
               mo_tree_local->clear( ).
@@ -2039,9 +2057,64 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD plan.
+
+    IF mo_plan IS NOT BOUND.
+      mo_plan = NEW #( ).
+    ENDIF.
+    ro_plan = mo_plan.
+
+  ENDMETHOD.
+
+  METHOD current_level.
+
+    TRY.
+        DATA(lt_stack) = cl_tpda_script_abapdescr=>get_abap_stack( ).
+        READ TABLE lt_stack INDEX 1 INTO DATA(ls_top).
+        IF sy-subrc = 0.
+          rv_level = ls_top-stacklevel.
+        ENDIF.
+      CATCH cx_root.
+        CLEAR rv_level.
+    ENDTRY.
+
+  ENDMETHOD.
+
+  METHOD may_call.
+
+    IF io_scan IS NOT BOUND OR i_from < 1.
+      rv_call = abap_true.
+      RETURN.
+    ENDIF.
+    LOOP AT io_scan->tokens INTO DATA(ls_token) FROM i_from TO i_to.
+      IF ls_token-str CA '('.
+        rv_call = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
   METHOD f5.
 
     READ TABLE mo_window->mt_stack INTO DATA(stack) INDEX 1.
+
+    "Stack depth: from the block the run started in so many calls down are
+    "recorded, everything deeper runs in one go. A plan names single calls to
+    "skip or to record deeper. F5 itself always steps in.
+    DATA lv_limited TYPE abap_bool.
+    DATA lv_step TYPE string VALUE 'F5'.
+    CLEAR mv_stepped_over.
+    IF mo_window->m_debug_button <> 'F5' AND mo_window->m_history IS NOT INITIAL
+   AND ( mo_window->mv_stack_depth >= 0 OR plan( )->is_active( ) = abap_true ).
+      "standard code that is left at once under Only Z code is not the block
+      "to record: the count starts at the first block that is
+      IF m_depth_base = 0 AND ( mo_window->m_zcode IS INITIAL
+                             OR is_z_or_custom_code( stack-program ) = abap_true ).
+        m_depth_base = stack-stacklevel.
+      ENDIF.
+      lv_limited = boolc( m_depth_base > 0 ).
+    ENDIF.
 
     IF mo_window->m_debug_button NE 'F5' AND mo_window->m_zcode IS NOT INITIAL.
       IF is_z_or_custom_code( stack-program ) = abap_false AND m_f6_level <> stack-stacklevel.
@@ -2058,14 +2131,40 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       m_target_stack = stack-stacklevel - 1.
     ENDIF.
 
-    TRY.
-        CALL METHOD debugger_controller->debug_step
-          EXPORTING
-            p_command = cl_tpda_script_debugger_ctrl=>debug_step_into.
-        is_step = abap_true.
-      CATCH cx_tpda_scr_rtctrl_status .
-      CATCH cx_tpda_scr_rtctrl .
-    ENDTRY.
+    IF lv_limited = abap_true.
+      lv_step = plan( )->decide( i_include = stack-include
+                                 i_line    = CONV i( stack-line )
+                                 i_level   = CONV i( stack-stacklevel )
+                                 i_base    = m_depth_base
+                                 i_depth   = mo_window->mv_stack_depth ).
+    ENDIF.
+    IF lv_step = 'F7'.
+      f7( ).
+    ELSEIF lv_step = 'F6'.
+      f6( ).
+      mv_stepped_over = abap_true.
+    ELSE.
+      TRY.
+          CALL METHOD debugger_controller->debug_step
+            EXPORTING
+              p_command = cl_tpda_script_debugger_ctrl=>debug_step_into.
+          is_step = abap_true.
+        CATCH cx_tpda_scr_rtctrl_status .
+        CATCH cx_tpda_scr_rtctrl .
+      ENDTRY.
+    ENDIF.
+
+    IF lv_limited = abap_true AND is_step = abap_true.
+      DATA(lv_level) = current_level( ).
+      IF lv_level > 0 AND lv_level < m_depth_base.
+        "the block is over: stop in its caller, before Only Z code runs on
+        CLEAR: m_target_stack, m_f6_level, m_depth_base.
+        m_is_find = abap_true.
+        stop = abap_true.
+        RETURN.
+      ENDIF.
+    ENDIF.
+
     "step out and not save history for standard code if it is swithed off
     IF  mo_window->m_zcode IS NOT INITIAL.
 
@@ -2182,6 +2281,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       m_f6_level = stack-stacklevel.
     ENDIF.
 
+    "the depth is counted from here, unless this Continue goes on with one
+    "that the step limit or the question interrupted
+    IF mo_window->m_debug_button <> 'F8' OR mv_depth_keep IS INITIAL
+    OR stack-stacklevel < m_depth_base.
+      CLEAR m_depth_base.
+      plan( )->reset( ).
+    ENDIF.
+    CLEAR mv_depth_keep.
+
     "allow the stack ALV to refresh when the call stack changes during the run;
     "show_stack compares the current and displayed stack and skips same-stack steps.
     CLEAR mv_suppress_stack.
@@ -2241,13 +2349,23 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "long uninterrupted runs (F6/F8) can spin through huge numbers of
       "statements; pause less often when variable history is disabled
       ADD 1 TO lv_ops.
-      IF mo_window->m_varhist IS INITIAL AND mo_window->m_visualization IS INITIAL.
+      "Continue only: Step over and Step out have a target of their own, and
+      "a stop on the way to it would leave them inside the called routine
+      IF mo_window->m_debug_button = 'F8' AND mo_window->m_history IS NOT INITIAL
+     AND mo_window->mv_stop_steps > 0.
+        IF stop IS INITIAL AND lv_ops >= mo_window->mv_stop_steps.
+          stop = mv_depth_keep = abap_true.
+          DATA(lv_limit_text) = |Stopped after { lv_ops } steps - press Continue to go on|.
+          MESSAGE lv_limit_text TYPE 'S'.
+        ENDIF.
+      ELSEIF mo_window->m_varhist IS INITIAL AND mo_window->m_visualization IS INITIAL.
         IF lv_ops >= 100000.
           stop = abap_true.
           CLEAR m_counter.
         ENDIF.
       ELSEIF stop IS INITIAL AND lv_ops MOD lv_checkpoint = 0.
         stop = checkpoint_1000( lv_ops ).
+        mv_depth_keep = stop.
       ENDIF.
 
     ENDWHILE.

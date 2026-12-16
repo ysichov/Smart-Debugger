@@ -128,6 +128,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
              format TYPE string,
              system TYPE string,
              client TYPE string,
+             guide TYPE string_table,
+             plan TYPE string_table,
              steps TYPE STANDARD TABLE OF ty_stop WITH EMPTY KEY,
              changes TYPE STANDARD TABLE OF ty_change WITH EMPTY KEY WITH NON-UNIQUE SORTED KEY by_step COMPONENTS step,
            END OF ty_session.
@@ -135,6 +137,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     ls_session-format = 'ace-session/1'.
     ls_session-system = sy-sysid.
     ls_session-client = sy-mandt.
+    ls_session-guide = zcl_smd_record_plan=>guide( ).
+    ls_session-plan = plan( )->mt_text.
     DATA lt_source TYPE string_table.
     DATA lv_include TYPE program.
     LOOP AT mt_steps INTO DATA(ls_step).
@@ -169,6 +173,11 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     IF fcode = 'ACE_TEXT' OR fcode = 'COPY_TXT'.
       DATA lt_lines TYPE string_table.
       APPEND |ACE { sy-sysid }/{ sy-mandt } - values before execution of each line; changes only| TO lt_lines.
+      APPEND LINES OF ls_session-guide TO lt_lines.
+      IF ls_session-plan IS NOT INITIAL.
+        APPEND `Plan of this recording:` TO lt_lines.
+        APPEND LINES OF ls_session-plan TO lt_lines.
+      ENDIF.
       LOOP AT ls_session-steps ASSIGNING <stop>.
         APPEND |#{ <stop>-step } depth={ <stop>-stacklevel } call={ <stop>-activation } { <stop>-eventtype } { <stop>-eventname }| TO lt_lines.
         APPEND |  { <stop>-program } { <stop>-include }:{ <stop>-line }  { <stop>-code }| TO lt_lines.
