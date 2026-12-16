@@ -112,6 +112,7 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     METHODS send_page.
     METHODS send_source.
     DATA box TYPE REF TO cl_gui_dialogbox_container.
+    DATA stats TYPE REF TO zcl_smd_stats.
     DATA bar TYPE REF TO cl_gui_toolbar.
     DATA request TYPE REF TO cl_gui_textedit.
     DATA output TYPE REF TO cl_gui_textedit.
@@ -150,7 +151,9 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     METHODS capture_stop IMPORTING frame TYPE ty_frame.
     METHODS export_history.
     DATA reason TYPE string.
-    METHODS add_variable IMPORTING var_name TYPE string.
+    METHODS read_root IMPORTING var_name TYPE string.
+    METHODS add_variable IMPORTING var_name TYPE string
+                                   component_info TYPE tpda_scr_quick_info OPTIONAL.
     METHODS read_values IMPORTING frame TYPE ty_frame.
     DATA clipped TYPE abap_bool.
 ENDCLASS.
@@ -182,6 +185,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     CREATE OBJECT bar EXPORTING parent = top.
     DATA buttons TYPE ttb_button.
     buttons = VALUE #( ( function = 'SMD_MCP_V1' text = 'MCP | Refresh' )
+                       ( function = 'STAT' text = 'Stat' quickinfo = 'Step timings and executed source' )
                        ( function = 'PROMPT' text = 'F8 Prompt' )
                        ( function = 'COPY' text = 'Copy' )
                        ( function = 'F5' text = 'F5 Into' )
@@ -219,6 +223,13 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD on_click.
     CHECK busy = abap_false AND output IS BOUND.
+    IF fcode = 'STAT'.
+      IF stats IS NOT BOUND.
+        CREATE OBJECT stats.
+      ENDIF.
+      stats->show( it_steps = mt_steps io_parent = box step_offset = -1 ).
+      RETURN.
+    ENDIF.
     IF fcode = 'COPY_JSON' OR fcode = 'COPY_TXT' OR fcode = 'SAVE_JSON' OR fcode = 'SAVE_TXT'.
       export_segments( CONV string( fcode ) ).
       RETURN.
@@ -672,6 +683,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       ENDIF.
       IF flow_mode = abap_true.
         flow_steps = flow_steps + 1.
+      ELSE.
+        start_timing( ).
       ENDIF.
       IF skip = abap_true.
         step( cl_tpda_script_debugger_ctrl=>debug_step_out ).
@@ -696,6 +709,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         ENDIF.
         RETURN.
       ENDIF.
+      IF flow_mode = abap_false.
+        timing_arrived( steps_only ).
+      ENDIF.
       MOVE-CORRESPONDING current TO frame.
       CLEAR: snapshot-variables, snapshot-truncated, snapshot-message.
       IF steps_only = abap_false.
@@ -706,6 +722,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         capture_flow( flow_frames ).
       ELSE.
         capture_stop( frame ).
+        timing_saved( ).
       ENDIF.
       IF trace_target-line > 0 AND frame-program = trace_target-progname
          AND frame-include = trace_target-inclname AND frame-line = trace_target-line.
@@ -805,7 +822,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     "Only account for new history entries. Never interrupt a partial step.
     DATA(added) = lines( mt_vars_hist ) - before.
     IF added > 0.
-      LOOP AT mt_vars_hist ASSIGNING FIELD-SYMBOL(<new>) FROM 1 TO added.
+      LOOP AT mt_vars_hist ASSIGNING FIELD-SYMBOL(<new>) FROM before + 1.
         ASSIGN <new>-ref->* TO FIELD-SYMBOL(<value>).
         estimated_bytes = estimated_bytes + 160 + strlen( <new>-name ).
         IF cl_abap_typedescr=>describe_by_data_ref( <new>-ref )->kind = cl_abap_typedescr=>kind_table.
@@ -838,7 +855,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     DATA cursor_index TYPE i.
     DATA frame TYPE ty_frame.
     FIELD-SYMBOLS <text> TYPE string.
-    cursor_index = lines( mt_vars_hist ).
+    cursor_index = 1.
     snapshot-history_truncated = clipped.
     LOOP AT mt_steps INTO DATA(stop).
       frame = CORRESPONDING #( stop ).
@@ -849,13 +866,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       IF sy-subrc <> 0.
         INSERT VALUE #( activation = stop-activation ) INTO TABLE positions ASSIGNING <prior>.
       ENDIF.
-      "The shared recorder stores newest first.
-      WHILE cursor_index > 0.
+      WHILE cursor_index <= lines( mt_vars_hist ).
         READ TABLE mt_vars_hist INDEX cursor_index ASSIGNING FIELD-SYMBOL(<entry>).
         IF <entry>-step > stop-step.
           EXIT.
         ENDIF.
-        SUBTRACT 1 FROM cursor_index.
+        ADD 1 TO cursor_index.
         IF cl_abap_typedescr=>describe_by_data_ref( <entry>-ref )->kind = cl_abap_typedescr=>kind_table.
           FIELD-SYMBOLS <rows> TYPE string_table.
           ASSIGN <entry>-ref->* TO <rows>.
@@ -911,22 +927,34 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     "Keep the same names as the full Smart Debugger history.
     DATA(system_fields) = ctx_syst_keep( ).
     LOOP AT system_fields INTO DATA(system_field).
-      add_variable( system_field-low ).
+      read_root( system_field-low ).
     ENDLOOP.
     TRY.
         DATA(locals) = cl_tpda_script_data_descr=>locals( ).
         LOOP AT locals INTO DATA(local).
-          add_variable( local-name ).
+          read_root( local-name ).
         ENDLOOP.
         IF frame-eventtype = 'EVENT'.
           DATA(globals) = cl_tpda_script_data_descr=>globals( ).
           LOOP AT globals INTO DATA(global).
-            add_variable( global-name ).
+            read_root( global-name ).
           ENDLOOP.
         ENDIF.
       CATCH cx_root INTO DATA(error).
         snapshot-message = error->get_text( ).
     ENDTRY.
+  ENDMETHOD.
+
+  METHOD read_root.
+    DATA before TYPE i.
+    DATA after TYPE i.
+    DATA(count_before) = lines( names ).
+    GET RUN TIME FIELD before.
+    add_variable( var_name ).
+    GET RUN TIME FIELD after.
+    IF lines( names ) > count_before AND after >= before.
+      timing_read( root = var_name duration = after - before ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD add_variable.
@@ -936,15 +964,27 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     APPEND INITIAL LINE TO snapshot-variables ASSIGNING FIELD-SYMBOL(<var>).
     <var>-name = var_name.
     TRY.
-        DATA(info) = cl_tpda_script_data_descr=>get_quick_info( var_name ).
+        DATA info TYPE tpda_scr_quick_info.
+        IF component_info IS SUPPLIED AND component_info-quickdata IS BOUND.
+          info = component_info.
+        ELSE.
+          info = cl_tpda_script_data_descr=>get_quick_info( var_name ).
+        ENDIF.
         <var>-type_name = info-abstypename.
         IF info-metatype = cl_tpda_script_data_descr=>mt_struct.
           DATA structure TYPE REF TO cl_tpda_script_structdescr.
           DATA parts TYPE tpda_script_struc_componentsit.
+          DATA full_parts TYPE tpda_scr_struct_comp_it.
           structure ?= cl_tpda_script_data_descr=>factory( var_name ).
-          structure->components( IMPORTING p_components_it = parts ).
+          structure->components( IMPORTING p_components_it = parts p_components_full_it = full_parts ).
           LOOP AT parts INTO DATA(part).
-            add_variable( var_name = |{ var_name }-{ part-compname }| ).
+            DATA(child_name) = |{ var_name }-{ part-compname }|.
+            READ TABLE full_parts INDEX sy-tabix ASSIGNING FIELD-SYMBOL(<full>).
+            IF sy-subrc = 0 AND <full>-compname = part-compname.
+              add_variable( var_name = child_name component_info = <full>-symbquick ).
+            ELSE.
+              add_variable( var_name = child_name ).
+            ENDIF.
           ENDLOOP.
           RETURN.
         ELSEIF info-metatype = cl_tpda_script_data_descr=>mt_tab.
@@ -1003,7 +1043,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_close.
-    box->free( ).
+    IF stats IS BOUND.
+      stats->on_box_close( box ).
+      CLEAR stats.
+    ELSE.
+      box->free( ).
+    ENDIF.
     CLEAR: output, bar, box.
   ENDMETHOD.
 ENDCLASS.

@@ -76,6 +76,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           m_debug           TYPE x,
           m_refresh         TYPE xfeld, "to refactor
           m_update          TYPE xfeld,
+          mv_snapshot_ready TYPE abap_bool,
           is_step           TYPE xfeld,
           ms_stack_prev     TYPE   zcl_smd_appl=>t_stack,
           ms_stack          TYPE   zcl_smd_appl=>t_stack,
@@ -86,7 +87,8 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mt_activation     TYPE SORTED TABLE OF t_activation WITH UNIQUE KEY level,
           is_history        TYPE xfeld,
           m_hist_step       TYPE i,
-          mt_vars_hist_view TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
+          mt_vars_hist_view TYPE HASHED TABLE OF zcl_smd_appl=>var_table
+                            WITH UNIQUE KEY name program stack activation eventtype eventname,
           mt_vars_hist      TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
           "hits the armed search produced during the live run - the search
           "strip picks them up at every stop and empties the table
@@ -96,7 +98,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           "class attributes already read for this block; the CLASS-DATA
           "toggle clears it so they are read again
           mv_class_read     TYPE xfeld,
-          mt_state          TYPE STANDARD TABLE OF zcl_smd_appl=>var_table,
+          mt_state          TYPE zcl_smd_appl=>variables,
           mv_recurse        TYPE i,
           mt_classes_types  TYPE TABLE OF zcl_smd_appl=>t_classes_types,
           mt_active_objects TYPE string_table,
@@ -107,7 +109,6 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mo_plan           TYPE REF TO zcl_smd_record_plan, "places to skip or to record deeper
           m_depth_base      TYPE i,        "stack level the recorded depth is counted from, 0 - not known yet
           mv_depth_keep     TYPE abap_bool, "Continue was cut short - the next one counts from the same level
-          mv_stepped_over   TYPE abap_bool, "the last step ran a whole call without recording it
           m_target_stack    TYPE i,
           mo_tree_imp       TYPE REF TO zcl_smd_rtti_tree,
           mo_tree_local     TYPE REF TO zcl_smd_rtti_tree,
@@ -159,7 +160,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       "! The plan of the recording - always there, active once one was read.
       plan RETURNING VALUE(ro_plan) TYPE REF TO zcl_smd_record_plan,
       current_level RETURNING VALUE(rv_level) TYPE i,
-      "! The statement holds a parenthesis, so it may call a method.
+      "! Distinguish functional calls from grouping and pure built-ins.
       may_call IMPORTING io_scan        TYPE REF TO cl_ci_scan
                          i_from         TYPE i
                          i_to           TYPE i
@@ -268,6 +269,11 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
                      RETURNING VALUE(r_value) TYPE string.
 
   PROTECTED SECTION.
+    METHODS start_timing.
+    METHODS finish_timing.
+    METHODS timing_arrived IMPORTING steps_only TYPE abap_bool.
+    METHODS timing_read IMPORTING root TYPE string duration TYPE i.
+    METHODS timing_saved.
     METHODS copy_trace_text IMPORTING iv_text TYPE string.
     METHODS ace_value IMPORTING is_var TYPE zcl_smd_appl=>var_table
                       RETURNING VALUE(rv_text) TYPE string.
@@ -279,6 +285,41 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
   PRIVATE SECTION.
 
     METHODS note_activation.
+    DATA: mv_timing_from TYPE i,
+          mv_started TYPE timestampl,
+          mv_editor TYPE timestampl,
+          mv_arrived TYPE timestampl,
+          mv_slider TYPE timestampl,
+          mv_slider_done TYPE timestampl,
+          mv_vars TYPE timestampl,
+          mv_vars_done TYPE timestampl.
+    TYPES: BEGIN OF ty_read_times,
+             active TYPE abap_bool,
+             fetch_us TYPE i,
+             build_us TYPE i,
+             walk_us TYPE i,
+             history_us TYPE i,
+           END OF ty_read_times.
+    DATA: ms_read_times TYPE ty_read_times,
+          ms_hot_times TYPE ty_read_times,
+          mv_phase TYPE c LENGTH 1,
+          mv_phase_start TYPE i,
+          mv_reads TYPE i,
+          mv_hot_name TYPE string,
+          mv_hot_us TYPE i,
+          mv_compare_us TYPE p LENGTH 12,
+          mv_delta_us TYPE p LENGTH 12,
+          mv_read_mode TYPE c LENGTH 8.
+    CLASS-METHODS plan_reads IMPORTING it_words TYPE string_table
+                             EXPORTING et_names TYPE tt_name_range ev_mode TYPE string.
+    TYPES: BEGIN OF ty_caller,
+             frame TYPE zcl_smd_appl=>t_stack,
+             state TYPE STANDARD TABLE OF zcl_smd_appl=>var_table WITH EMPTY KEY,
+           END OF ty_caller.
+    DATA mt_callers TYPE STANDARD TABLE OF ty_caller WITH EMPTY KEY.
+    METHODS read_phase IMPORTING i_next TYPE char1.
+    METHODS elapsed_ms IMPORTING i_start TYPE timestampl i_end TYPE timestampl
+                       RETURNING VALUE(rv_ms) TYPE i.
 
     CLASS-METHODS:
       "! Blank the '=' SAP pads a class name with up to 30 characters.
@@ -353,11 +394,16 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
                                      is_b          TYPE zcl_smd_appl=>var_table
                            RETURNING VALUE(r_same) TYPE xfeld,
 
+      make_delta IMPORTING ir_old  TYPE REF TO data
+                      CHANGING  cs_hist TYPE zcl_smd_appl=>var_table,
       build_tab_delta IMPORTING ir_old  TYPE REF TO data
                       CHANGING  cs_hist TYPE zcl_smd_appl=>var_table,
 
       "type-safe value comparison: same-named variables can have different
       "types in different blocks - comparing those directly dumps
+      compare_values IMPORTING ir_old           TYPE REF TO data
+                                   ir_new           TYPE REF TO data
+                         RETURNING VALUE(r_changed) TYPE xfeld,
       hist_value_changed IMPORTING ir_old           TYPE REF TO data
                                    ir_new           TYPE REF TO data
                          RETURNING VALUE(r_changed) TYPE xfeld,
@@ -365,6 +411,10 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       restore_tab_hist IMPORTING is_hist       TYPE zcl_smd_appl=>var_table
                        RETURNING VALUE(rr_tab) TYPE REF TO data.
 
+    METHODS read_root IMPORTING i_name TYPE string
+                                i_type TYPE string
+                                i_shortname TYPE string OPTIONAL
+                                i_parent_calculated TYPE string OPTIONAL.
     METHODS: transfer_variable IMPORTING i_name              TYPE string
                                          i_type              TYPE string
                                          i_shortname         TYPE string OPTIONAL
@@ -588,9 +638,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     FIELD-SYMBOLS: <lv_value> TYPE any.
 
     ASSIGN r_obj->* TO FIELD-SYMBOL(<new_deep>).
+    IF mv_phase = 'B'.
+      read_phase( 'F' ).
+    ENDIF.
     o_struc_descr ?= cl_tpda_script_data_descr=>factory( i_name ).
     o_struc_descr->components( IMPORTING p_components_it = comp_it p_components_full_it = comp_full ).
 
+    IF mv_phase = 'F'.
+      read_phase( 'B' ).
+    ENDIF.
     LOOP AT comp_full INTO DATA(comp).
       CASE comp-symbquick-metatype.
         WHEN cl_tpda_script_data_descr=>mt_simple.
@@ -617,8 +673,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           FIELD-SYMBOLS: <new_table> TYPE ANY TABLE.
           ASSIGN COMPONENT comp-compname OF STRUCTURE <new_deep> TO <new_table>.
           GET REFERENCE OF <new_table> INTO r_data.
+          IF mv_phase = 'B'.
+            read_phase( 'F' ).
+          ENDIF.
           get_table( EXPORTING i_name = |{ i_name }-{ comp-compname }|
                      CHANGING  c_obj  = r_data ).
+          IF mv_phase = 'F'.
+            read_phase( 'B' ).
+          ENDIF.
       ENDCASE.
     ENDLOOP.
 
@@ -688,6 +750,42 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD read_phase.
+    "Only one clock runs at a time, including recursive components.
+    DATA lv_now TYPE i.
+    GET RUN TIME FIELD lv_now.
+    IF lv_now >= mv_phase_start.
+      DATA(lv_us) = lv_now - mv_phase_start.
+      CASE mv_phase.
+        WHEN 'F'. ADD lv_us TO ms_read_times-fetch_us.
+        WHEN 'B'. ADD lv_us TO ms_read_times-build_us.
+        WHEN 'T'. ADD lv_us TO ms_read_times-walk_us.
+        WHEN 'H'. ADD lv_us TO ms_read_times-history_us.
+      ENDCASE.
+    ENDIF.
+    mv_phase_start = lv_now.
+    mv_phase = i_next.
+  ENDMETHOD.
+
+  METHOD read_root.
+    "Time only roots. Recursive attributes belong to the enclosing read.
+    DATA: lv_start TYPE i, lv_end TYPE i.
+    CLEAR ms_read_times.
+    mv_phase = 'F'.
+    GET RUN TIME FIELD lv_start.
+    mv_phase_start = lv_start.
+    transfer_variable( i_name = i_name i_type = i_type i_shortname = i_shortname
+                       i_parent_calculated = i_parent_calculated ).
+    read_phase( space ).
+    lv_end = mv_phase_start.
+    ADD 1 TO mv_reads.
+    IF lv_end >= lv_start AND lv_end - lv_start > mv_hot_us.
+      mv_hot_us = lv_end - lv_start.
+      mv_hot_name = i_name.
+      ms_hot_times = ms_read_times.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD transfer_variable.
 
     DATA: lr_struc      TYPE REF TO data,
@@ -723,6 +821,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       m_quick-typid = 'g'.
     ENDIF.
 
+    IF mv_phase = 'F'.
+      IF m_quick-typid = 'v' OR m_quick-typid = 'u'.
+        ms_read_times-active = abap_true.
+        read_phase( 'B' ).
+      ELSE.
+        CLEAR mv_phase.
+      ENDIF.
+    ENDIF.
     IF i_shortname IS NOT INITIAL.
       name = i_shortname.
     ELSE.
@@ -931,6 +1037,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             o_deep_handle ?= deep_ref.
             CREATE DATA lr_struc TYPE HANDLE o_deep_handle.
             get_deep_struc( EXPORTING i_name = i_name r_obj = lr_struc ).
+            IF mv_phase = 'B'.
+              read_phase( 'T' ).
+            ENDIF.
             ASSIGN lr_struc->* TO FIELD-SYMBOL(<new_deep>).
 
             traverse( io_type_descr  = cl_abap_typedescr=>describe_by_data_ref( lr_struc )
@@ -1153,7 +1262,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD run_script_hist.
 
-    DATA: vars_history LIKE mt_vars_hist_view,
+    DATA: vars_history TYPE zcl_smd_appl=>variables,
           hist_step    TYPE i,
           old_step     TYPE i.
 
@@ -1246,7 +1355,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
       "history state find refactoring
       DATA(vars_hist) = mt_vars_hist.
-      SORT vars_hist BY step ASCENDING first DESCENDING.
+      SORT vars_hist STABLE BY step ASCENDING first DESCENDING.
 
       CLEAR vars_history.
 
@@ -1278,7 +1387,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           "that kept the values a routine is entered with visible, and it
           "goes with the skip.
           IF hist-del IS INITIAL.
-            READ TABLE vars_history WITH KEY name = hist-name ASSIGNING FIELD-SYMBOL(<hist>).
+            READ TABLE vars_history WITH KEY by_name COMPONENTS name = hist-name ASSIGNING FIELD-SYMBOL(<hist>).
             IF sy-subrc = 0.
               <hist> = hist.
               CLEAR <hist>-done.
@@ -1371,6 +1480,79 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     CLEAR is_step.
   ENDMETHOD.
 
+  METHOD start_timing.
+    CLEAR: ms_hot_times, mv_reads, mv_hot_name, mv_hot_us, mv_compare_us, mv_delta_us, mv_read_mode.
+    mv_timing_from = m_step.
+    CLEAR: mv_editor, mv_slider, mv_slider_done, mv_vars, mv_vars_done.
+    GET TIME STAMP FIELD mv_started.
+  ENDMETHOD.
+
+  METHOD timing_arrived.
+    GET TIME STAMP FIELD mv_arrived.
+    IF steps_only = abap_true.
+      mv_read_mode = 'Skip'.
+    ELSE.
+      mv_read_mode = 'Full'.
+      mv_vars = mv_arrived.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD timing_read.
+    ADD 1 TO mv_reads.
+    IF mv_reads = 1 OR duration > mv_hot_us.
+      mv_hot_us = duration.
+      mv_hot_name = root.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD timing_saved.
+    IF mv_vars IS NOT INITIAL.
+      GET TIME STAMP FIELD mv_vars_done.
+    ENDIF.
+    finish_timing( ).
+  ENDMETHOD.
+
+  METHOD elapsed_ms.
+    IF i_start IS NOT INITIAL AND i_end > i_start.
+      rv_ms = cl_abap_tstmp=>subtract( tstmp1 = i_end tstmp2 = i_start ) * 1000.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD finish_timing.
+    DATA lv_end TYPE timestampl.
+    GET TIME STAMP FIELD lv_end.
+    CHECK m_step > mv_timing_from.
+    READ TABLE mt_steps INDEX lines( mt_steps ) ASSIGNING FIELD-SYMBOL(<row>).
+    CHECK sy-subrc = 0 AND <row>-step = m_step AND <row>-timed IS INITIAL.
+    IF mv_editor IS INITIAL.
+      mv_editor = mv_arrived.
+    ENDIF.
+    <row>-advance_ms = elapsed_ms( i_start = mv_started i_end = mv_editor ).
+    <row>-editor_ms = elapsed_ms( i_start = mv_editor i_end = mv_arrived ).
+    <row>-slider_ms = elapsed_ms( i_start = mv_slider i_end = mv_slider_done ).
+    <row>-vars_ms = elapsed_ms( i_start = mv_vars i_end = mv_vars_done ).
+    <row>-total_ms = elapsed_ms( i_start = mv_started i_end = lv_end ).
+    <row>-other_ms = <row>-total_ms - <row>-advance_ms - <row>-editor_ms
+                     - <row>-slider_ms - <row>-vars_ms.
+    IF <row>-other_ms < 0.
+      CLEAR <row>-other_ms. "individual phases round independently
+    ENDIF.
+    <row>-from_inc = ms_stack_prev-include.
+    <row>-from_line = ms_stack_prev-line.
+    <row>-read_mode = mv_read_mode.
+    <row>-reads = mv_reads.
+    <row>-hot_name = mv_hot_name.
+    <row>-hot_ms = mv_hot_us / 1000.
+    <row>-hot_struct = ms_hot_times-active.
+    <row>-fetch_ms = ms_hot_times-fetch_us / 1000.
+    <row>-build_ms = ms_hot_times-build_us / 1000.
+    <row>-walk_ms = ms_hot_times-walk_us / 1000.
+    <row>-history_ms = ms_hot_times-history_us / 1000.
+    <row>-compare_ms = mv_compare_us / 1000.
+    <row>-delta_ms = mv_delta_us / 1000.
+    <row>-timed = abap_true.
+  ENDMETHOD.
+
   METHOD run_script.
 
     DATA: type TYPE string.
@@ -1418,13 +1600,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         "Show the exact step before variable collection, which may itself
         "take a long time for a large object or table.
         IF mo_window->m_history IS NOT INITIAL AND is_step IS INITIAL.
+          GET TIME STAMP FIELD mv_slider.
           mo_window->update_history_slider( ).
           cl_gui_cfw=>flush( ).
+          GET TIME STAMP FIELD mv_slider_done.
         ENDIF.
 
         IF mo_window->m_prg-program NE mo_tree_local->m_prg_info-program OR
           mo_window->m_prg-event-eventname NE mo_tree_local->m_prg_info-event-eventname OR
-          mo_window->m_prg-event-eventtype NE mo_tree_local->m_prg_info-event-eventtype.
+          mo_window->m_prg-event-eventtype NE mo_tree_local->m_prg_info-event-eventtype OR
+          ms_stack_prev-stacklevel <> ms_stack-stacklevel.
 
           CLEAR: mt_ret_exp,
                  mt_obj,
@@ -1436,10 +1621,30 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           DATA: step TYPE i.
           step = m_step - 1.
           IF mo_window->m_varhist IS NOT INITIAL.
+            DATA(ls_origin) = ms_stack_prev.
+            DATA(lv_returned) = abap_false.
+            IF mo_window->m_version IS INITIAL AND mv_snapshot_ready = abap_true AND m_update IS INITIAL.
+              IF ms_stack-stacklevel > ms_stack_prev-stacklevel.
+                DELETE mt_callers WHERE frame-stacklevel >= ms_stack_prev-stacklevel.
+                APPEND VALUE #( frame = ms_stack_prev state = mt_state ) TO mt_callers.
+              ELSEIF ms_stack-stacklevel < ms_stack_prev-stacklevel.
+                READ TABLE mt_callers INTO DATA(ls_saved) WITH KEY frame-stacklevel = ms_stack-stacklevel
+                  frame-program = ms_stack-program frame-include = ms_stack-include frame-eventname = ms_stack-eventname.
+                IF sy-subrc = 0.
+                  ls_origin = ls_saved-frame.
+                  lv_returned = abap_true.
+                ENDIF.
+                DELETE mt_callers WHERE frame-stacklevel >= ms_stack-stacklevel.
+              ENDIF.
+            ELSE.
+              CLEAR mt_callers.
+            ENDIF.
             mo_tree_local->clear( ).
             mo_tree_exp->clear( ).
             mo_tree_imp->clear( ).
-            IF ms_stack_prev-program <> ms_stack-program.
+            IF lv_returned = abap_true.
+              mt_state = ls_saved-state.
+            ELSEIF ms_stack_prev-program <> ms_stack-program.
               CLEAR mt_state.
             ELSE.
               "SYST is not a variable of the frame being left: it is one
@@ -1457,41 +1662,81 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     mo_tree_local->m_prg_info = mo_window->m_prg.
 
-    IF mo_window->m_version IS INITIAL.
-      DATA: optimize TYPE xfeld.
-      READ TABLE mo_window->mt_source WITH KEY include = ms_stack_prev-include INTO source.
-      IF sy-subrc = 0.
-        READ TABLE source-t_keytokens WITH KEY line = ms_stack_prev-line INTO DATA(oper).
-        IF mv_stack_changed IS INITIAL.
-          IF oper-name = 'COMPUTE' OR oper-name = 'SELECT' OR oper-name = 'CLEAR' OR  oper-name = 'LOOP' OR oper-name = 'SORT'
-             OR oper-name = 'DELETE' OR oper-name = 'READ' OR  oper-name = 'CONCATENATE' OR oper-name = 'CONDENSE'
-             OR oper-name = 'APPEND' OR oper-name = 'MODIFY' OR  oper-name = 'CREATE' OR oper-name = 'SHIFT'
-             OR oper-name = 'ASSIGN' OR oper-name = 'UNASSIGN' OR oper-name = 'TRANSLATE' OR  oper-name = 'REPLACE'
-             OR  oper-name = 'ADD' OR  oper-name = 'SUBTRACT'.
-            optimize = abap_true.
-            "a call that was stepped over can change more than the statement
-            "names: what it exports, the attributes, the globals
-            IF mv_stepped_over = abap_true
-           AND may_call( io_scan = source-scan i_from = oper-from i_to = oper-to ) = abap_true.
-              CLEAR optimize.
-            ENDIF.
-
-            IF oper-name = 'UNASSIGN'.
-              mo_tree_local->clear( ).
-              mo_tree_exp->clear( ).
-              mo_tree_imp->clear( ).
-              DELETE mt_state WHERE leaf NE 'GLOBAL'.
-            ENDIF.
-
-          ENDIF.
-        ENDIF.
-      ELSE.
+    DATA: optimize TYPE xfeld, lv_reuse TYPE abap_bool, lv_mode TYPE string,
+          lt_targets TYPE tt_name_range, lt_words TYPE string_table.
+    IF lv_returned IS INITIAL.
+      ls_origin = ms_stack_prev.
+    ENDIF.
+    IF mo_window->m_version IS NOT INITIAL OR mo_window->m_varhist IS INITIAL OR m_update IS NOT INITIAL.
+      CLEAR mt_callers.
+    ELSE.
+      READ TABLE mo_window->mt_source WITH KEY include = ls_origin-include INTO source.
+      IF sy-subrc <> 0.
         zcl_smd_source_parser=>parse_tokens( i_program = mo_window->m_prg-include io_debugger = me ).
-        READ TABLE mo_window->mt_source WITH KEY include = ms_stack-include INTO source.
+        READ TABLE mo_window->mt_source WITH KEY include = ls_origin-include INTO source.
+      ENDIF.
+      IF sy-subrc = 0 AND source-scan IS BOUND AND mv_snapshot_ready = abap_true
+         AND ( mv_stack_changed IS INITIAL OR lv_returned = abap_true )
+         AND ls_origin-include = ms_stack-include.
+        LOOP AT source-t_clear INTO DATA(ls_clear) WHERE line = ls_origin-line.
+          APPEND VALUE #( sign = 'I' option = 'EQ' low = ls_clear-name ) TO lt_targets.
+          lv_mode = 'Write'.
+        ENDLOOP.
+        READ TABLE source-t_keytokens WITH KEY line = ls_origin-line INTO DATA(oper).
+        IF lv_mode IS INITIAL AND sy-subrc = 0 AND oper-from > 0 AND oper-to >= oper-from AND oper-to <= lines( source-scan->tokens ).
+          DATA(ls_op) = oper.
+          IF oper-loop_head > 0.
+            READ TABLE source-t_keytokens INDEX oper-loop_head INTO ls_op.
+          ENDIF.
+          LOOP AT source-scan->tokens INTO DATA(ls_tok) FROM ls_op-from TO ls_op-to.
+            IF ls_tok-type = 'C' OR ls_tok-str CP '"*'.
+              CONTINUE.
+            ENDIF.
+            APPEND CONV string( ls_tok-str ) TO lt_words.
+          ENDLOOP.
+          plan_reads( EXPORTING it_words = lt_words IMPORTING et_names = lt_targets ev_mode = lv_mode ).
+          IF ( lv_mode = 'Reuse' OR lv_mode = 'Write' ) AND may_call( io_scan = source-scan i_from = ls_op-from i_to = ls_op-to ) = abap_true.
+            lv_mode = 'Call'.
+          ENDIF.
+          IF lv_returned = abap_true AND lv_mode IS INITIAL.
+            lv_mode = 'Call'.
+          ENDIF.
+          CASE oper-name.
+            WHEN 'COMPUTE' OR 'SELECT' OR 'CLEAR' OR 'LOOP' OR 'SORT' OR 'DELETE' OR 'READ'
+              OR 'CONCATENATE' OR 'CONDENSE' OR 'APPEND' OR 'MODIFY' OR 'CREATE' OR 'SHIFT'
+              OR 'ASSIGN' OR 'UNASSIGN' OR 'TRANSLATE' OR 'REPLACE' OR 'ADD' OR 'SUBTRACT'.
+              optimize = abap_true.
+          ENDCASE.
+        ENDIF.
+      ENDIF.
+      "A miss within an existing frame must not trigger a new snapshot.
+      IF mv_snapshot_ready = abap_true AND ( mv_stack_changed IS INITIAL OR lv_returned = abap_true ).
+        IF lv_mode IS INITIAL AND optimize = abap_true.
+          LOOP AT source-t_calculated INTO DATA(param) WHERE line = ls_origin-line.
+            DATA(lv_name) = condense( CONV string( param-name ) ).
+            CHECK lv_name IS NOT INITIAL AND lv_name <> 'CORRESPONDING'.
+            SPLIT lv_name AT '-' INTO DATA(lv_head) DATA(lv_rest).
+            APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_head ) TO lt_targets.
+          ENDLOOP.
+        ENDIF.
+        IF lv_mode IS INITIAL.
+          lv_mode = COND string( WHEN lt_targets IS INITIAL THEN 'Skip' ELSE 'Filtered' ).
+        ENDIF.
       ENDIF.
     ENDIF.
-
+    mv_read_mode = 'Off'.
     IF mo_window->m_varhist IS NOT INITIAL.
+      mv_read_mode = 'Full'.
+      IF lv_mode IS NOT INITIAL.
+        mv_read_mode = lv_mode.
+        IF lt_targets IS INITIAL AND lv_returned IS INITIAL.
+          lv_reuse = abap_true.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+    GET TIME STAMP FIELD mv_vars.
+    mv_snapshot_ready = boolc( mo_window->m_varhist IS NOT INITIAL ).
+    IF mo_window->m_varhist IS NOT INITIAL AND lv_reuse IS INITIAL.
       IF mo_tree_local->m_globals IS NOT INITIAL AND mo_tree_local->m_ldb IS NOT INITIAL.
         DATA: name(40),
               inc       TYPE TABLE OF  d010inc.
@@ -1641,48 +1886,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
       ENDIF.
 
-      DATA: lr_names TYPE RANGE OF string,
-            "a string, not CHAR30: the range it feeds holds strings, and a
-            "name longer than thirty characters used to be truncated here,
-            "so the range carried a stump that matched nothing and the
-            "variable was dropped from the snapshot
-            temp     TYPE string.
-
       DATA(globals) = mt_globals.
       DATA(locals) = mt_locals.
-
-      IF optimize = abap_true AND m_update IS INITIAL.
-
-        LOOP AT source-t_calculated INTO DATA(param) WHERE line = ms_stack_prev-line.
-          temp = condense( CONV string( param-name ) ).
-          APPEND VALUE #( sign = 'I' option = 'EQ' low = temp ) TO lr_names.
-
-          "the parser names the component it saw written, CS_CONTEXT-AMOUNT,
-          "while LOCALS and GLOBALS hold the structure, CS_CONTEXT. Matching
-          "the two as they stand threw the structure out of the snapshot, so
-          "a stop whose statement wrote a component recorded nothing of it at
-          "all and its history had a hole where the write belongs. The head of
-          "the name is kept as well, and the component rows are built from the
-          "structure as everywhere else.
-          IF temp CS '-'.
-            SPLIT temp AT '-' INTO DATA(lv_head) DATA(lv_rest).
-            APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_head ) TO lr_names.
-          ENDIF.
-        ENDLOOP.
-
-        DELETE lr_names WHERE low = 'CORRESPONDING'. "to refactor
-
-        "restrict the snapshot to the variables the parser reports as
-        "calculated on that line - but only when it actually found some.
-        "This used to test the sy-subrc of the DELETE above, so the whole
-        "optimization fired only for lines containing CORRESPONDING and was
-        "silently skipped everywhere else. An empty list must never filter:
-        "it would delete every variable and record nothing at all.
-        IF lr_names IS NOT INITIAL.
-          DELETE globals WHERE name NOT IN lr_names.
-          DELETE locals WHERE name NOT IN lr_names.
+      IF lv_mode IS NOT INITIAL.
+        IF lt_targets IS INITIAL.
+          CLEAR: globals, locals.
+        ELSE.
+          DELETE globals WHERE name NOT IN lt_targets.
+          DELETE locals WHERE name NOT IN lt_targets.
         ENDIF.
-
       ENDIF.
 
       IF mo_tree_local->m_locals IS NOT INITIAL.
@@ -1698,25 +1910,27 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
               type = 'EXP'.
           ENDCASE.
 
-          transfer_variable( EXPORTING i_name = local-name i_type = type ).
+          read_root( EXPORTING i_name = local-name i_type = type ).
         ENDLOOP.
 
         READ TABLE mo_window->mt_locals_set
          WITH KEY program = ms_stack-program eventtype = ms_stack-eventtype eventname = ms_stack-eventname
          INTO DATA(locals_set).
         LOOP AT locals_set-mt_fs INTO DATA(fs).
-          transfer_variable( EXPORTING i_name = fs-name i_type = 'LOCAL' ).
+          CHECK lv_mode IS INITIAL OR ( lt_targets IS NOT INITIAL AND fs-name IN lt_targets ).
+          read_root( EXPORTING i_name = fs-name i_type = 'LOCAL' ).
         ENDLOOP.
       ENDIF.
 
       IF mo_tree_local->m_globals IS NOT INITIAL.
 
         LOOP AT globals INTO DATA(global)  WHERE parisval NE 'L'.
-          transfer_variable( EXPORTING i_name = global-name i_type = 'GLOBAL' ).
+          read_root( EXPORTING i_name = global-name i_type = 'GLOBAL' ).
         ENDLOOP.
         READ TABLE mo_window->mt_globals_set WITH KEY program = ms_stack-program INTO DATA(globals_set).
         LOOP AT globals_set-mt_fs INTO fs.
-          transfer_variable( EXPORTING i_name = fs-name i_type = 'GLOBAL' ).
+          CHECK lv_mode IS INITIAL OR ( lt_targets IS NOT INITIAL AND fs-name IN lt_targets ).
+          read_root( EXPORTING i_name = fs-name i_type = 'GLOBAL' ).
         ENDLOOP.
 
       ENDIF.
@@ -1727,8 +1941,18 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     "variable value computation at all (this is the residual cost that made
     "the visualization run slow even with history switched off)
     IF mo_window->m_varhist IS NOT INITIAL.
-      IF mo_tree_local->m_syst IS NOT INITIAL.
-        transfer_variable( EXPORTING i_name = 'SYST' i_type = 'SYST' ).
+      IF lv_mode = 'Reuse' OR lv_mode = 'Write' OR lv_mode = 'Skip'.
+        "Plain conditions and assignments preserve the system fields.
+      ELSEIF lv_mode = 'Call' OR lv_mode = 'Delete'.
+        read_root( i_name = 'SYST-SUBRC' i_type = 'SYST' ).
+      ELSEIF lv_mode = 'Do'.
+        read_root( i_name = 'SYST-INDEX' i_type = 'SYST' ).
+      ELSEIF lv_mode = 'Loop'.
+        "Keep all other SYST entries from the baseline, including displayed ones.
+        read_root( i_name = 'SYST-TABIX' i_type = 'SYST' ).
+        read_root( i_name = 'SYST-SUBRC' i_type = 'SYST' ).
+      ELSEIF mo_tree_local->m_syst IS NOT INITIAL.
+        read_root( EXPORTING i_name = 'SYST' i_type = 'SYST' ).
       ELSE.
         "the System variables snapshot is off, but a few system fields are
         "the evidence itself: SY-SUBRC decides the branch after every
@@ -1746,17 +1970,20 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         DELETE mt_state WHERE leaf = 'SYST' AND name NOT IN lr_syst_keep.
 
         LOOP AT lr_syst_keep INTO DATA(ls_syst_keep).
-          transfer_variable( EXPORTING i_name = ls_syst_keep-low i_type = 'SYST' ).
+          read_root( EXPORTING i_name = ls_syst_keep-low i_type = 'SYST' ).
         ENDLOOP.
       ENDIF.
 
-      IF mo_tree_local->m_ldb IS NOT INITIAL.
+      IF mo_tree_local->m_ldb IS NOT INITIAL AND lv_reuse IS INITIAL.
         LOOP AT globals INTO global WHERE parisval = 'L'.
-          transfer_variable( EXPORTING i_name = global-name i_type = 'LDB' ).
+          read_root( EXPORTING i_name = global-name i_type = 'LDB' ).
         ENDLOOP.
       ENDIF.
+      "A requested refresh has now been served.
+      CLEAR m_update.
     ENDIF.
 
+    GET TIME STAMP FIELD mv_vars_done.
     "check dependents variables.
     IF mt_selected_var IS NOT INITIAL.
       READ TABLE source-t_keytokens WITH KEY line = ms_stack_prev-line INTO DATA(keyword).
@@ -2080,6 +2307,111 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD plan_reads.
+    "Tokens of one executed statement, or the header of a loop back edge.
+    CLEAR: et_names, ev_mode.
+    CHECK it_words IS NOT INITIAL.
+    DATA(lv_first) = it_words[ 1 ].
+    DATA lv_target TYPE string.
+    DATA lv_prev TYPE string.
+    DATA lv_kind TYPE string.
+    DATA lv_next TYPE string.
+    "A stepped-over call can also have explicit results inside an expression.
+    DATA lv_outputs TYPE abap_bool.
+
+    DATA lv_bind TYPE string.
+    LOOP AT it_words INTO DATA(lv_arg).
+      CASE lv_arg.
+        WHEN 'IMPORTING' OR 'CHANGING' OR 'RECEIVING' OR 'TABLES'.
+          lv_outputs = abap_true.
+        WHEN 'EXPORTING' OR 'EXCEPTIONS' OR ')'.
+          CLEAR lv_outputs.
+        WHEN OTHERS.
+          IF lv_outputs = abap_true AND lv_prev = '='.
+            lv_bind = lv_arg.
+            IF lv_bind CP 'DATA(*)'.
+              REPLACE FIRST OCCURRENCE OF 'DATA(' IN lv_bind WITH ''.
+              REPLACE FIRST OCCURRENCE OF ')' IN lv_bind WITH ''.
+            ENDIF.
+            SPLIT lv_bind AT '-' INTO lv_target lv_next.
+            APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_target ) TO et_names.
+          ENDIF.
+      ENDCASE.
+      lv_prev = lv_arg.
+    ENDLOOP.
+    CLEAR lv_prev.
+    CASE lv_first.
+      WHEN 'IF' OR 'ELSEIF' OR 'ELSE' OR 'ENDIF' OR 'ENDCASE' OR 'CHECK'.
+        ev_mode = 'Reuse'.
+        RETURN.
+      WHEN 'LOOP'.
+        CHECK lines( it_words ) >= 5 AND it_words[ 2 ] = 'AT'.
+        CHECK it_words[ 4 ] = 'ASSIGNING' OR it_words[ 4 ] = 'INTO'.
+        CHECK lines( it_words ) = 5 OR it_words[ 6 ] = 'WHERE'.
+        LOOP AT it_words INTO DATA(lv_word) FROM 6.
+          CHECK lv_word = 'GROUP' OR lv_word = 'REFERENCE' OR lv_word = 'ASSIGNING' OR lv_word = 'INTO'.
+          RETURN.
+        ENDLOOP.
+        lv_target = it_words[ 5 ].
+        lv_kind = 'Loop'.
+      WHEN 'DO'.
+        "ENDDO and EXIT also use this header. Fast recording deliberately
+        "omits implicit writes back to FROM/NEXT; Beta reads the full state.
+        CLEAR et_names.
+        LOOP AT it_words INTO lv_word.
+          IF lv_prev = 'VARYING'.
+            IF lv_word CN 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' OR lv_word CS '--'.
+              CLEAR et_names.
+              RETURN.
+            ENDIF.
+            SPLIT lv_word AT '-' INTO lv_target lv_next.
+            READ TABLE et_names WITH KEY low = lv_target TRANSPORTING NO FIELDS.
+            IF sy-subrc <> 0.
+              APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_target ) TO et_names.
+            ENDIF.
+          ENDIF.
+          lv_prev = lv_word.
+        ENDLOOP.
+        ev_mode = 'Do'.
+        RETURN.
+      WHEN 'CLEAR' OR 'UNASSIGN'.
+        CHECK lines( it_words ) >= 2.
+        lv_target = it_words[ 2 ].
+        lv_kind = 'Write'.
+      WHEN 'DELETE'.
+        CHECK lines( it_words ) >= 3 AND it_words[ 3 ] = 'WHERE'.
+        lv_target = it_words[ 2 ].
+        lv_kind = 'Delete'.
+      WHEN 'MOVE-CORRESPONDING' OR 'MOVE'.
+        CHECK lines( it_words ) = 4 AND it_words[ 3 ] = 'TO'.
+        lv_target = it_words[ 4 ].
+        lv_kind = 'Write'.
+      WHEN OTHERS.
+        IF lines( it_words ) < 3 OR it_words[ 2 ] <> '='.
+          IF lv_first = 'CALL' OR lv_first CS '->' OR lv_first CS '=>' OR lv_first CP '*('.
+            ev_mode = 'Call'.
+          ENDIF.
+          RETURN.
+        ENDIF.
+        lv_target = lv_first.
+        lv_kind = 'Write'.
+    ENDCASE.
+    IF lv_target CP 'DATA(*)'.
+      REPLACE FIRST OCCURRENCE OF 'DATA(' IN lv_target WITH ''.
+      REPLACE FIRST OCCURRENCE OF ')' IN lv_target WITH ''.
+    ENDIF.
+    IF lv_first = 'UNASSIGN' OR ( lv_kind = 'Loop' AND it_words[ 4 ] = 'ASSIGNING' ).
+      CHECK lv_target CP '<*>'.
+    ELSE.
+      CHECK lv_target CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' AND lv_target NS '->'.
+      lv_bind = lv_target.
+      SPLIT lv_bind AT '-' INTO lv_target lv_next.
+    ENDIF.
+    CHECK lv_target IS NOT INITIAL AND lv_target <> 'SY' AND lv_target <> 'SYST'.
+    APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_target ) TO et_names.
+    ev_mode = lv_kind.
+  ENDMETHOD.
+
   METHOD may_call.
 
     IF io_scan IS NOT BOUND OR i_from < 1.
@@ -2087,7 +2419,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       RETURN.
     ENDIF.
     LOOP AT io_scan->tokens INTO DATA(ls_token) FROM i_from TO i_to.
-      IF ls_token-str CA '('.
+      CHECK ls_token-type <> 'C' AND ls_token-str NP '"*'.
+      IF ls_token-str CA '(' AND ls_token-str <> '(' AND ls_token-str <> 'LINES('
+         AND ls_token-str <> 'LINE_EXISTS(' AND ls_token-str <> 'LINE_INDEX('
+         AND ls_token-str <> 'XSDBOOL(' AND ls_token-str <> 'BOOLC('
+         AND ls_token-str <> '#(' AND ls_token-str NP 'DATA(*)'.
         rv_call = abap_true.
         RETURN.
       ENDIF.
@@ -2104,7 +2440,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     "skip or to record deeper. F5 itself always steps in.
     DATA lv_limited TYPE abap_bool.
     DATA lv_step TYPE string VALUE 'F5'.
-    CLEAR mv_stepped_over.
     IF mo_window->m_debug_button <> 'F5' AND mo_window->m_history IS NOT INITIAL
    AND ( mo_window->mv_stack_depth >= 0 OR plan( )->is_active( ) = abap_true ).
       "standard code that is left at once under Only Z code is not the block
@@ -2142,7 +2477,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       f7( ).
     ELSEIF lv_step = 'F6'.
       f6( ).
-      mv_stepped_over = abap_true.
     ELSE.
       TRY.
           CALL METHOD debugger_controller->debug_step
@@ -2201,6 +2535,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     "the debugger's own GUI controls while the debuggee is creating GUI controls
     "(CREATE OBJECT cl_gui_*) deadlocks the frontend -> the "hang" on F8.
     IF mo_window->m_visualization IS NOT INITIAL.
+      GET TIME STAMP FIELD mv_editor.
       cl_tpda_script_abapdescr=>get_abap_src_info( IMPORTING p_prg_info = mo_window->m_prg ).
       "reload the whole source into the editor (SET_TEXT) ONLY when the include
       "changed - doing it every step was the ST12 hot spot; within the same
@@ -2300,6 +2635,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     WHILE stop IS INITIAL.
 
+      start_timing( ).
       "Step methods set this flag only after debug_step succeeds.
       CLEAR is_step.
 
@@ -2338,6 +2674,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         MESSAGE 'Debugger step did not advance; automatic stepping stopped' TYPE 'I' DISPLAY LIKE 'E'.
         RETURN.
       ENDIF.
+      GET TIME STAMP FIELD mv_arrived.
       run_script( ).
       stop = hndl_script_buttons( mv_stack_changed ).
       READ TABLE mo_window->mt_stack INDEX 1 INTO stack.
@@ -2346,6 +2683,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         lv_displayed_stack = stack-stacklevel.
       ENDIF.
 
+      finish_timing( ).
       "long uninterrupted runs (F6/F8) can spin through huge numbers of
       "statements; pause less often when variable history is disabled
       ADD 1 TO lv_ops.
@@ -2430,6 +2768,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     mv_live_running = abap_true. "keep the main window quiet during the trace
 
     WHILE stop IS INITIAL.
+      start_timing( ).
       f5( ).          "advance one logical step (dive Z / step out standard)
 
       "f5 sets is_step only when debug_step actually advanced; if it stays
@@ -2439,6 +2778,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         EXIT.
       ENDIF.
 
+      GET TIME STAMP FIELD mv_arrived.
       run_script( ).  "read the new position/stack and record the step
 
       ADD 1 TO guard.
@@ -2465,6 +2805,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDIF.
       ENDIF.
 
+      finish_timing( ).
       "hard guard against a runaway trace
       IF guard >= 100000.
         stop = abap_true.
@@ -2579,7 +2920,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
 
         LOOP AT refc->attributes INTO DATA(atr).
-          transfer_variable( EXPORTING i_name =  CONV #( |{ prog-name }=>{ atr-name }| )
+          read_root( EXPORTING i_name =  CONV #( |{ prog-name }=>{ atr-name }| )
                              i_shortname = CONV #( atr-name )
                              i_parent_calculated = CONV #( prog-name )
                               i_type = 'CLASS' ).
@@ -2597,7 +2938,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     DATA: add        TYPE xfeld,
           add_hist   TYPE xfeld,
-          name2(100),
           full_name  TYPE string.
 
     CHECK m_hist_step = m_step.
@@ -2611,6 +2951,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
     ENDIF.
 
+    DATA(lv_timed_history) = boolc( mv_phase = 'T' ).
+    IF lv_timed_history = abap_true.
+      read_phase( 'H' ).
+    ENDIF.
     IF i_instance IS INITIAL.
       full_name = i_fullname.
     ELSE.
@@ -2635,16 +2979,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "whatever program or class we are in. Keyed by program as well, it
       "got a second row in every class pool and every field looked new
       READ TABLE mt_state
-           WITH KEY name = full_name
+           WITH KEY by_name COMPONENTS name = full_name
             ASSIGNING FIELD-SYMBOL(<state>).
     ELSEIF i_instance IS INITIAL.
       READ TABLE mt_state
-           WITH KEY name = full_name
+           WITH KEY by_name COMPONENTS name = full_name
                     program = ms_stack-program
             ASSIGNING <state>.
     ELSE.
       READ TABLE mt_state
-          WITH KEY name = full_name
+          WITH KEY by_name COMPONENTS name = full_name
                    program = ms_stack-program
                    instance = i_instance
            ASSIGNING <state>.
@@ -2727,50 +3071,32 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF ir_up IS SUPPLIED.
       <state>-ref = ir_up.
 
-      DATA(o_elem) = cl_abap_typedescr=>describe_by_data_ref( <state>-ref ).
-
-      name2 = i_fullname.
-
-      IF name2+0(2) NE '{O'.
-
-        "program is part of the identity: same-named variables of different
-        "programs/methods are different variables and must never be compared
-        IF <state>-leaf NE 'GLOBAL' AND <state>-leaf NE 'CLASS'
-       AND <state>-leaf NE 'SYST'.
-          READ TABLE mt_vars_hist_view
-           WITH KEY stack = <state>-stack
-                    name = i_fullname
-                    program = <state>-program
-                    activation = <state>-activation
-                    eventtype = <state>-eventtype
-                    eventname = <state>-eventname
-                    INTO DATA(hist).
-        ELSE.
-          READ TABLE mt_vars_hist_view
-           WITH KEY name = i_fullname
-                    program = <state>-program
-                    INTO hist.
+      "Normalize the lookup key without changing the recorded frame.
+      DATA ls_key LIKE LINE OF mt_vars_hist_view.
+      ls_key-name = <state>-name.
+      IF <state>-name(3) <> '{O:'.
+        ls_key-program = <state>-program.
+        IF <state>-leaf <> 'GLOBAL' AND <state>-leaf <> 'CLASS' AND <state>-leaf <> 'SYST'.
+          ls_key-stack = <state>-stack.
+          ls_key-activation = <state>-activation.
+          ls_key-eventtype = <state>-eventtype.
+          ls_key-eventname = <state>-eventname.
         ENDIF.
-
-        IF sy-subrc NE 0.
-          add_hist = add = abap_on.
-        ELSE.
-          add_hist = add = hist_value_changed( ir_old = hist-ref ir_new = <state>-ref ).
-        ENDIF.
+      ENDIF.
+      DATA lr_previous TYPE REF TO data.
+      READ TABLE mt_vars_hist_view FROM ls_key ASSIGNING FIELD-SYMBOL(<latest>).
+      IF sy-subrc = 0.
+        lr_previous = <latest>-ref.
+        add_hist = add = hist_value_changed( ir_old = lr_previous ir_new = <state>-ref ).
       ELSE.
-        READ TABLE mt_vars_hist_view WITH KEY name = <state>-name INTO hist.
-        IF sy-subrc = 0.
-          add_hist = add = hist_value_changed( ir_old = hist-ref ir_new = <state>-ref ).
-        ELSE.
-          add_hist = add = abap_on.
-        ENDIF.
-
+        INSERT ls_key INTO TABLE mt_vars_hist_view ASSIGNING <latest>.
+        add_hist = add = abap_on.
       ENDIF.
       IF mv_stack_changed = abap_true.
         add = abap_on.
       ENDIF.
 
-      o_elem = cl_abap_typedescr=>describe_by_data_ref( <state>-ref ).
+      DATA(o_elem) = cl_abap_typedescr=>describe_by_data_ref( <state>-ref ).
       "always refresh: mt_state rows are reused by name, so a re-appearing
       "same-named variable of another block would otherwise keep the old type
       <state>-type = o_elem->absolute_name.
@@ -2786,31 +3112,18 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         <state>-cl_leaf = i_cl_leaf.
 
-        "the view table only needs the latest full value per variable (it is used
-        "for change detection above) - drop superseded entries to save memory
-        IF <state>-leaf NE 'GLOBAL' AND <state>-leaf NE 'CLASS'
-       AND <state>-leaf NE 'SYST'.
-          DELETE mt_vars_hist_view WHERE name       = <state>-name
-                                     AND stack      = <state>-stack
-                                     AND program    = <state>-program
-                                     AND activation = <state>-activation
-                                     AND eventtype  = <state>-eventtype
-                                     AND eventname  = <state>-eventname.
-        ELSE.
-          DELETE mt_vars_hist_view WHERE name    = <state>-name
-                                     AND program = <state>-program.
-        ENDIF.
-        INSERT <state> INTO mt_vars_hist_view INDEX 1.
+        "Keep the full value here even when the log only stores a delta.
+        <latest>-ref = <state>-ref.
 
         IF  add_hist = abap_true.
           DATA(hist_entry) = <state>.
           "for tables store only the changed block on top of the previous value
-          "instead of a full copy per step; hist holds the previous full value
-          IF hist-ref IS NOT INITIAL.
-            build_tab_delta( EXPORTING ir_old  = hist-ref
+          "instead of a full copy per step; lr_previous holds the previous full value
+          IF lr_previous IS NOT INITIAL AND o_elem->kind = cl_abap_typedescr=>kind_table.
+            build_tab_delta( EXPORTING ir_old  = lr_previous
                              CHANGING  cs_hist = hist_entry ).
           ENDIF.
-          INSERT hist_entry INTO mt_vars_hist INDEX 1.
+          APPEND hist_entry TO mt_vars_hist.
 
           "stop condition of the live run: with armed search criteria the
           "search itself is the watchpoint - it stops only when the value
@@ -2836,18 +3149,28 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         <state>-step = m_hist_step.
       ENDIF.
 
-      READ TABLE mt_vars_hist WITH KEY name = <state>-name INTO DATA(var_hist).
-      IF sy-subrc = 0.
-        IF <state>-instance <> var_hist-instance.
+      DATA(lv_last) = lines( mt_vars_hist ).
+      WHILE lv_last > 0.
+        READ TABLE mt_vars_hist INDEX lv_last ASSIGNING FIELD-SYMBOL(<prior_node>).
+        IF <prior_node>-name = <state>-name.
+          EXIT.
+        ENDIF.
+        SUBTRACT 1 FROM lv_last.
+      ENDWHILE.
+      IF lv_last > 0.
+        IF <state>-instance <> <prior_node>-instance.
           <state>-del = abap_true.
-          INSERT <state> INTO mt_vars_hist INDEX 1.
+          APPEND <state> TO mt_vars_hist.
         ENDIF.
       ELSE.
         <state>-first = 'X'.
-        INSERT <state> INTO mt_vars_hist INDEX 1.
+        APPEND <state> TO mt_vars_hist.
       ENDIF.
     ENDIF.
 
+    IF lv_timed_history = abap_true.
+      read_phase( 'T' ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD hist_same_var.
@@ -2881,6 +3204,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD hist_value_changed.
+    DATA: lv_start TYPE i, lv_end TYPE i.
+    GET RUN TIME FIELD lv_start.
+    r_changed = compare_values( ir_old = ir_old ir_new = ir_new ).
+    GET RUN TIME FIELD lv_end.
+    IF lv_end >= lv_start.
+      mv_compare_us = mv_compare_us + ( lv_end - lv_start ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD compare_values.
 
     FIELD-SYMBOLS: <old> TYPE any,
                    <new> TYPE any.
@@ -2921,6 +3254,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD build_tab_delta.
+    DATA: lv_start TYPE i, lv_end TYPE i.
+    GET RUN TIME FIELD lv_start.
+    make_delta( EXPORTING ir_old = ir_old CHANGING cs_hist = cs_hist ).
+    GET RUN TIME FIELD lv_end.
+    IF lv_end >= lv_start.
+      mv_delta_us = mv_delta_us + ( lv_end - lv_start ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD make_delta.
 
     "replaces cs_hist-ref (full table copy) with only the changed block of rows,
     "described by delta_from/delta_del. On any doubt the full copy is kept.
@@ -2953,18 +3296,22 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         "keep a full snapshot every c_max_chain deltas so replay stays cheap
         DATA(chain) = 0.
-        LOOP AT mt_vars_hist INTO DATA(prev) WHERE name = cs_hist-name. "newest first
-          IF hist_same_var( is_a = prev is_b = cs_hist ) IS INITIAL.
+        DATA(lv_pos) = lines( mt_vars_hist ).
+        WHILE lv_pos > 0.
+          READ TABLE mt_vars_hist INDEX lv_pos ASSIGNING FIELD-SYMBOL(<prev>).
+          SUBTRACT 1 FROM lv_pos.
+          CHECK <prev>-name = cs_hist-name.
+          IF hist_same_var( is_a = <prev> is_b = cs_hist ) IS INITIAL.
             CONTINUE.
           ENDIF.
-          IF prev-is_delta IS INITIAL.
+          IF <prev>-is_delta IS INITIAL.
             EXIT.
           ENDIF.
           ADD 1 TO chain.
           IF chain >= c_max_chain.
             RETURN.
           ENDIF.
-        ENDLOOP.
+        ENDWHILE.
 
         ASSIGN ir_old->* TO <old>.
         ASSIGN cs_hist-ref->* TO <new>.
@@ -3026,18 +3373,21 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     FIELD-SYMBOLS: <tab> TYPE STANDARD TABLE,
                    <ins> TYPE STANDARD TABLE.
 
-    LOOP AT mt_vars_hist INTO DATA(hist). "newest first
-      IF hist-name <> is_hist-name OR hist-step > is_hist-step OR hist-del IS NOT INITIAL.
+    DATA(lv_pos) = lines( mt_vars_hist ).
+    WHILE lv_pos > 0.
+      READ TABLE mt_vars_hist INDEX lv_pos ASSIGNING FIELD-SYMBOL(<past>).
+      SUBTRACT 1 FROM lv_pos.
+      IF <past>-name <> is_hist-name OR <past>-step > is_hist-step OR <past>-del IS NOT INITIAL.
         CONTINUE.
       ENDIF.
-      IF hist_same_var( is_a = hist is_b = is_hist ) IS INITIAL.
+      IF hist_same_var( is_a = <past> is_b = is_hist ) IS INITIAL.
         CONTINUE.
       ENDIF.
-      APPEND hist TO lt_chain.
-      IF hist-is_delta IS INITIAL.
+      APPEND <past> TO lt_chain.
+      IF <past>-is_delta IS INITIAL.
         EXIT. "reached the full snapshot
       ENDIF.
-    ENDLOOP.
+    ENDWHILE.
 
     DATA(base_idx) = lines( lt_chain ).
     IF base_idx = 0.
@@ -3420,6 +3770,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       OR ctx_is_pool_include( is_step-include ) = abap_false ).
       r_text = |{ r_text } { condense( is_step-eventname ) }|.
     ENDIF.
+    IF is_step-timed = abap_true.
+      r_text = r_text && | [ms total={ is_step-total_ms } advance={ is_step-advance_ms }| &&
+               | editor={ is_step-editor_ms } slider={ is_step-slider_ms }| &&
+               | vars={ is_step-vars_ms } other={ is_step-other_ms } mode={ is_step-read_mode }]|.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -3754,18 +4109,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     DATA lt_hist   TYPE tt_by_step.
     DATA lt_known  TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line.
-    DATA lv_index  TYPE i.
     DATA lv_line   TYPE string.
     DATA lv_orphan TYPE xfeld.
 
-    "MT_VARS_HIST is kept newest-first; read backwards into a table sorted
-    "by step it comes out in the order the values were recorded in
-    lv_index = lines( mt_vars_hist ).
-    WHILE lv_index > 0.
-      DATA(ls_recorded) = mt_vars_hist[ lv_index ].
-      INSERT ls_recorded INTO TABLE lt_hist.
-      lv_index = lv_index - 1.
-    ENDWHILE.
+    INSERT LINES OF mt_vars_hist INTO TABLE lt_hist.
 
     LOOP AT mt_steps INTO DATA(ls_step).
       INSERT ls_step-step INTO TABLE lt_known.
@@ -3881,11 +4228,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    "mt_vars_hist is newest first - replay from the oldest entry
-    DATA(lv_idx) = lines( mt_vars_hist ).
-    WHILE lv_idx >= 1.
-      READ TABLE mt_vars_hist INDEX lv_idx INTO DATA(ls_hist).
-      lv_idx = lv_idx - 1.
+    LOOP AT mt_vars_hist INTO DATA(ls_hist).
       IF ls_hist-del IS NOT INITIAL OR ls_hist-ref IS NOT BOUND.
         CONTINUE.
       ENDIF.
@@ -3992,7 +4335,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
         ENDIF.
       ENDLOOP.
-    ENDWHILE.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -4238,16 +4581,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         string = i_fullname.
       ENDIF.
 
-      TRY.
-          CALL METHOD cl_tpda_script_data_descr=>get_quick_info
-            EXPORTING
-              p_var_name   = string
-            RECEIVING
-              p_symb_quick = DATA(quick).
-        CATCH cx_tpda_varname .
-      ENDTRY.
-
-      IF quick-typid = 'r'.
+      "The snapshot already contains the field values. Only object handles
+      "need the debugger's instance identity, unavailable in the local copy.
+      IF comp_descronent-type->type_kind = cl_abap_typedescr=>typekind_oref.
+        TRY.
+            DATA(quick) = cl_tpda_script_data_descr=>get_quick_info( string ).
+          CATCH cx_tpda_varname.
+            CONTINUE.
+        ENDTRY.
+        CHECK quick-typid = 'r' AND quick-quickdata IS BOUND.
         DATA: lr_variable TYPE REF TO data. "need to refaktor
         lr_variable = m_variable.
 
@@ -4288,7 +4630,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                   i_instance     = i_instance
                   i_suffix       = suffix ).
       ENDIF.
-      CLEAR quick.
     ENDLOOP.
 
   ENDMETHOD.

@@ -1229,8 +1229,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     CHECK sy-subrc = 0.
 
     DATA(lv_head) = mo_stmt->head( i_name ).
-    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_hist)
-      WHERE step <= ls_inside-step.
+    DATA(lv_history_idx) = lines( mo_debugger->mt_vars_hist ).
+    WHILE lv_history_idx > 0.
+      READ TABLE mo_debugger->mt_vars_hist INDEX lv_history_idx INTO DATA(ls_hist).
+      SUBTRACT 1 FROM lv_history_idx.
+      CHECK ls_hist-step <= ls_inside-step.
 
       DATA(lv_cand) = to_upper( condense( CONV string( ls_hist-name ) ) ).
       CHECK lv_cand <> lv_head.
@@ -1252,7 +1255,7 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       ev_found = abap_true.
       RETURN.
 
-    ENDLOOP.
+    ENDWHILE.
 
   ENDMETHOD.
 

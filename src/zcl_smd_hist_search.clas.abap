@@ -429,7 +429,10 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     DATA lt_hist TYPE TABLE OF zcl_smd_appl=>var_table_temp.
     FIELD-SYMBOLS <any> TYPE any.
 
-    LOOP AT mo_debugger->mt_vars_hist INTO DATA(ls_vars).
+    DATA(lv_history_idx) = lines( mo_debugger->mt_vars_hist ).
+    WHILE lv_history_idx > 0.
+      READ TABLE mo_debugger->mt_vars_hist INDEX lv_history_idx INTO DATA(ls_vars).
+      SUBTRACT 1 FROM lv_history_idx.
       APPEND INITIAL LINE TO lt_hist ASSIGNING FIELD-SYMBOL(<hist>).
       MOVE-CORRESPONDING ls_vars TO <hist>.
 
@@ -454,7 +457,7 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
           ENDIF.
         ENDIF.
       ENDIF.
-    ENDLOOP.
+    ENDWHILE.
 
     zcl_smd_appl=>open_int_table( i_name    = |mt_vars_hist - History({ lines( lt_hist ) })|
                                   it_tab    = lt_hist

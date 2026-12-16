@@ -281,7 +281,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     SET HANDLER hndl_item_double_click FOR m_tree.
     SET HANDLER hndl_expand_nc FOR m_tree.
 
-    m_globals = '01'.
+    "Globals are opt-in, like CLASS-DATA and LDB.
 
   ENDMETHOD.
 
@@ -1184,7 +1184,7 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
         CLEAR: hist-ref, hist-first, hist-is_delta, hist-delta_from, hist-delta_del.
         hist-del  = abap_true.
         hist-step = mo_debugger->m_hist_step.
-        INSERT hist INTO mo_debugger->mt_vars_hist INDEX 1.
+        APPEND hist TO mo_debugger->mt_vars_hist.
       ENDIF.
     ENDLOOP.
 

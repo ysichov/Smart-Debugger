@@ -641,6 +641,55 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
         REPLACE ALL OCCURRENCES OF ')' IN <param>-param WITH ''.
       ENDLOOP.
 
+      "The scanner may attribute every item in CLEAR: a, b to the first
+      "line. The debugger can stop separately on each continuation line.
+      DATA lv_chain TYPE abap_bool.
+      LOOP AT source-source->lines INTO DATA(lv_raw).
+        DATA(lv_row) = sy-tabix.
+        DATA(lv_text) = to_upper( CONV string( lv_raw ) ).
+        CHECK lv_text IS NOT INITIAL AND lv_text(1) <> '*'.
+        SPLIT lv_text AT '"' INTO DATA(lv_code) DATA(lv_comment).
+        CONDENSE lv_code.
+        CHECK lv_code IS NOT INITIAL.
+        IF lv_chain IS INITIAL.
+          CHECK lv_code CP 'CLEAR:*' OR lv_code CP 'CLEAR :*'.
+          SPLIT lv_code AT ':' INTO DATA(lv_prefix) lv_text.
+          lv_code = lv_text.
+          lv_chain = abap_true.
+        ENDIF.
+        IF lv_code CS '.'.
+          CLEAR lv_chain.
+          SPLIT lv_code AT '.' INTO lv_text lv_comment.
+          lv_code = lv_text.
+        ENDIF.
+        SPLIT lv_code AT ',' INTO TABLE DATA(lt_items).
+        LOOP AT lt_items INTO DATA(lv_item).
+          CONDENSE lv_item.
+          CHECK lv_item IS NOT INITIAL AND lv_item CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-<>'.
+          SPLIT lv_item AT '-' INTO DATA(lv_root) DATA(lv_suffix).
+          APPEND VALUE #( line = lv_row name = lv_root ) TO source-t_clear.
+        ENDLOOP.
+      ENDLOOP.
+
+      "Resolve back edges once, including nested loops of the same kind.
+      DATA lt_heads TYPE STANDARD TABLE OF i WITH EMPTY KEY.
+      LOOP AT tokens ASSIGNING FIELD-SYMBOL(<op>).
+        DATA(lv_pos) = sy-tabix.
+        CASE <op>-name.
+          WHEN 'LOOP' OR 'DO' OR 'WHILE'.
+            APPEND lv_pos TO lt_heads.
+          WHEN 'ENDLOOP' OR 'ENDDO' OR 'ENDWHILE' OR 'EXIT' OR 'CONTINUE'.
+            DATA(lv_depth) = lines( lt_heads ).
+            IF lv_depth > 0.
+              READ TABLE lt_heads INDEX lv_depth INTO <op>-loop_head.
+              IF <op>-name CP 'END*'.
+                DELETE lt_heads INDEX lv_depth.
+              ENDIF.
+            ENDIF.
+          WHEN 'ENDMETHOD' OR 'ENDFORM' OR 'ENDFUNCTION'.
+            CLEAR lt_heads.
+        ENDCASE.
+      ENDLOOP.
       source-scan = o_scan.
       source-t_keytokens = tokens.
       source-t_calculated = calculated_vars.

@@ -29,6 +29,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
 
            BEGIN OF ts_kword,
              index     TYPE i,
+             loop_head TYPE i,
              line      TYPE i,
              name      TYPE string,
              from      TYPE i,
@@ -77,6 +78,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
              scan          TYPE REF TO cl_ci_scan,
              t_keytokens   TYPE tt_kword,
              t_calculated  TYPE tt_calculated,
+             t_clear       TYPE tt_calculated,
              t_composed    TYPE tt_composed,
              t_params      TYPE tt_params,
              tt_tabs       TYPE tt_tabs,
@@ -150,6 +152,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           mo_importing_container TYPE REF TO cl_gui_container,
           mo_locals_container    TYPE REF TO cl_gui_container,
           mo_slider_container    TYPE REF TO cl_gui_container,
+          mo_stats               TYPE REF TO zcl_smd_stats,
           mo_history_slider      TYPE REF TO cl_gui_html_viewer,
           mv_slider_visible      TYPE xfeld,
           mo_exporting_container TYPE REF TO cl_gui_container,
@@ -218,6 +221,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       export_context,
       "! The same context on the clipboard instead of in a file.
       copy_context,
+      show_stats,
       "! Takes a recording plan from the clipboard, see ZCL_SMD_RECORD_PLAN.
       paste_plan,
       "! The exported context as lines - shared by the file and the
@@ -253,7 +257,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     super->constructor( ).
     mo_debugger = i_debugger.
     m_history = m_zcode = m_varhist = '01'.
-    mv_stop_steps = 100.
+    mv_stop_steps = 1000.
     mv_stack_depth = 0.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer v. 2.0' i_width = 1400 i_hight = 400 ).
@@ -600,6 +604,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     "the script breakpoints - live in the settings popup, not here
     button  = VALUE #(
      ( function = 'SETTINGS' icon = CONV #( icon_tools ) quickinfo = 'Recording and engine settings' text = 'Settings' )
+     ( function = 'STAT' text = 'Stat' quickinfo = 'Step timings and executed source, slowest first' )
      ( function = 'EXPCTX' icon = CONV #( icon_export ) quickinfo = 'Export the whole debug context - source, steps, variables, change history - to a file' text = 'Export' )
      ( function = 'CPYCTX' icon = CONV #( icon_system_copy ) quickinfo = 'Put the same debug context on the clipboard instead of writing a file' text = 'To buffer' )
      ( function = 'PLAN' icon = CONV #( icon_system_paste ) quickinfo = 'Read a recording plan from the clipboard: depth, calls to skip, calls to record deeper' text = 'Plan' )
@@ -781,8 +786,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
            ` the recording does not prove it.` TO lt_text.
     APPEND `The trace records deltas: a value is listed when the variable` &&
            ` enters scope and after that only at the steps where it changed.` &&
-           ` A step that does not list a variable did not change it - carry` &&
-           ` the last listed value forward within the same scope.` TO lt_text.
+           ` Carry the last observed value forward within its scope. Fast recording can miss changes.` &&
+           ` Skip means the statement was not classified and no values were read.` TO lt_text.
     APPEND `An empty value is written as '' and is evidence like any other.` &&
            ` A structure or a reference is not listed on its own, only the` &&
            ` fields under it. Of SYST only the fields that decide a branch or` &&
@@ -839,6 +844,10 @@ CLASS zcl_smd_window IMPLEMENTATION.
            ` the step's own.` TO lt_text.
     APPEND `A reference is written as <CLASS instance> or <unbound>, a table` &&
            ` as its row count followed by the changed rows, capped.` TO lt_text.
+    APPEND `Timing in ms covers reaching this stop from the previous one and processing it.` &&
+           ` Advance includes debugger stepping, editor and slider include GUI flushes,` &&
+           ` vars covers variable collection, other is the remaining overhead.` &&
+           ` User pauses and final redraw are excluded. Synthetic markers are untimed.` TO lt_text.
     DATA(lt_trace) = mo_debugger->ctx_trace_lines( ).
     APPEND LINES OF lt_trace TO lt_text.
 
@@ -987,6 +996,14 @@ CLASS zcl_smd_window IMPLEMENTATION.
     lv_text = |Plan taken: { lines( lo_new->mt_entries ) } addresses. Press Continue|.
     MESSAGE lv_text TYPE 'S'.
 
+  ENDMETHOD.
+
+  METHOD show_stats.
+    CHECK mo_debugger IS BOUND.
+    IF mo_stats IS NOT BOUND.
+      CREATE OBJECT mo_stats.
+    ENDIF.
+    mo_stats->show( it_steps = mo_debugger->mt_steps io_parent = mo_box io_window = me ).
   ENDMETHOD.
 
   METHOD copy_context.
@@ -1304,6 +1321,10 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
       WHEN 'EXPCTX'.
         export_context( ).
+        RETURN.
+
+      WHEN 'STAT'.
+        show_stats( ).
         RETURN.
 
       WHEN 'CPYCTX'.

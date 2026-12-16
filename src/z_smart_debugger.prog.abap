@@ -155,10 +155,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         READ TABLE lt_source INDEX ls_step-line INTO <stop>-code.
       ENDIF.
     ENDLOOP.
-    DATA(lv_index) = lines( mt_vars_hist ).
-    WHILE lv_index > 0.
-      READ TABLE mt_vars_hist INDEX lv_index ASSIGNING FIELD-SYMBOL(<history>).
-      SUBTRACT 1 FROM lv_index.
+    LOOP AT mt_vars_hist ASSIGNING FIELD-SYMBOL(<history>).
       CHECK <history>-name IS NOT INITIAL.
       APPEND INITIAL LINE TO ls_session-changes ASSIGNING FIELD-SYMBOL(<change>).
       <change>-step = <history>-step.
@@ -167,7 +164,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       <change>-instance = <history>-instance.
       <change>-removed = <history>-del.
       <change>-value = ace_value( <history> ).
-    ENDWHILE.
+    ENDLOOP.
 
     DATA lv_bytes TYPE xstring.
     IF fcode = 'ACE_TEXT' OR fcode = 'COPY_TXT'.

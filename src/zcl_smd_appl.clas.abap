@@ -35,7 +35,8 @@ CLASS zcl_smd_appl DEFINITION PUBLIC CREATE PUBLIC.
              delta_del     TYPE i,     "number of old rows removed at delta_from
            END OF var_table,
 
-           variables TYPE STANDARD TABLE OF var_table WITH NON-UNIQUE DEFAULT KEY,
+           variables TYPE STANDARD TABLE OF var_table WITH NON-UNIQUE DEFAULT KEY
+                     WITH NON-UNIQUE SORTED KEY by_name COMPONENTS name,
 
            BEGIN OF var_table_temp,
              step          TYPE i,
@@ -118,6 +119,26 @@ CLASS zcl_smd_appl DEFINITION PUBLIC CREATE PUBLIC.
              program    TYPE tpda_program,
              include    TYPE tpda_include,
              time       LIKE sy-uzeit,
+             total_ms   TYPE i,
+             advance_ms TYPE i,
+             editor_ms  TYPE i,
+             slider_ms  TYPE i,
+             vars_ms    TYPE i,
+             other_ms   TYPE i,
+             timed      TYPE abap_bool,
+             from_inc   TYPE tpda_include,
+             from_line  TYPE tpda_sc_line,
+             read_mode  TYPE c LENGTH 8,
+             reads      TYPE i,
+             hot_name   TYPE string,
+             hot_ms     TYPE i,
+             hot_struct TYPE abap_bool,
+             fetch_ms   TYPE i,
+             build_ms   TYPE i,
+             walk_ms    TYPE i,
+             history_ms TYPE i,
+             compare_ms TYPE i,
+             delta_ms   TYPE i,
            END OF t_step_counter,
            tt_steps TYPE STANDARD TABLE OF t_step_counter WITH EMPTY KEY.
 

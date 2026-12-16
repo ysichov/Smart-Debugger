@@ -207,6 +207,7 @@ method or function module, that is exactly the split you care about.
 | `Stack` | Show or hide the call stack |
 | `Debug History` | Replay of the recorded run on a call graph — see [Debug History](#debug-history-mermaid). Needs abapMermaid |
 | `Flow` | Program trees and the origin of a value — see [Flow](#flow) |
+| `Stat` | Show timings, read counts, the slowest variable and the executed source. Full counts complete reads of enabled categories. Skip counts unclassified steps without variable reads. |
 | `Search` | Search the recorded history and set watchpoints — see [Search and watchpoints](#search-and-watchpoints). The information icon next to it opens a help page |
 | Globe icon | Opens the documentation links in a browser |
 
@@ -223,12 +224,12 @@ every 10,000 with `Variables history` off. **Stop here** stops at the current li
 |---|---|---|
 | `Visualization` | Follow the execution line by line during long runs | Off |
 | `Stack history` | Record the executed steps. Needed to step backwards | **On** |
-| `Variables history` | Record every variable change. Needed for the search, the derivation from the recording and the trace in the export | **On** |
+| `Variables history` | Record observed variable changes. Needed for the search, the derivation from the recording and the trace in the export | **On** |
 | `Include standard object instances` | Record the attributes of standard SAP object instances too | Off |
 | `Only Z code` | Off: standard SAP code is recorded as well, which is far more data | **On** |
-| `Beta engine` | Re-reads the variables on every step: slower, more precise. The default engine parses the executed statement and refreshes variables only after operations that change values | Off |
+| `Beta engine` | Re-reads the variables on every step: slower, more precise. The default engine reads explicit targets and skips unknown statements. Indirect changes can be missed. Use Beta for a more complete recording | Off |
 | `Script breakpoints` | Stop inside the debugger script itself — for developing Smart Debugger, not for debugging your program | Off |
-| `Stop after steps` | `Continue` (F8) stops after this many recorded steps; press it again to go on. `0`: no limit, only the confirmation question during long runs | 100 |
+| `Stop after steps` | `Continue` (F8) stops after this many recorded steps; press it again to go on. `0`: no limit, only the confirmation question during long runs | 1000 |
 | `Stack depth` | How many calls below the block where you start `Continue`, `Step over` or `Step out` are recorded. `0`: this block only, every call in it runs as F6; `1`: also the routines it calls, with their own calls run as F6. The recording stops when the block ends. Break-points inside a skipped call still stop the program. `Step into` always steps in. Empty: no limit. Needs `Stack history` | 0 |
 
 ---
@@ -255,7 +256,7 @@ Functions in the toolbar of the `Variables` tree:
 | Refresh icon | Load or re-read the variables of the current step |
 | `Initials` | Show/hide variables with initial (empty) values |
 | `Locals` | Show/hide local variables |
-| `Globals` | Show/hide global variables |
+| `Globals` | Toggle global variable recording and display (off by default) |
 | `SYST` | Show/hide the `SY` structure (`sy-datum`, `sy-uname`, …) |
 | `CLASS-DATA` | Show/hide static (global) attributes of the active classes |
 | `LDB` | Show/hide Logical Database globals — hidden by default, because in the standard debugger this noise cannot be switched off |
@@ -506,6 +507,15 @@ AI assistant  ──MCP──  SAP-GUI-MCP  ──SAP GUI Scripting──  Z_SMA
   the stack, the source around the line, the variables and the recorded changes as JSON.
 - **[SAP-GUI-MCP](https://github.com/ysichov/SAP-GUI-MCP)** is the MCP server: a Windows program that
   starts the script, presses its buttons and reads the result.
+
+### Step timings in the MCP panel
+
+Click **Stat** next to **MCP | Refresh** after F5, F6, F7, F8 Trace, F8 Prompt or Rec steps.
+The report shows the most recent command without moving the debugger. Step numbers
+match the export. The initial snapshot (step 0) is excluded. **Vars** includes
+reading and recording variables. **Rec steps** skips variables. The MCP report
+shows the first source line and leaves the structure phase columns blank.
+Flow, Run to and Continue do not record per-step timings.
 
 ### Set up
 
