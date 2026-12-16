@@ -3370,30 +3370,82 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
 
   METHOD copy_trace_text.
-    "One flat character row. GUI row breaks inside JSON strings corrupt JSON.
-    DATA lr_clip TYPE REF TO data.
-    DATA lv_rc TYPE i.
-    FIELD-SYMBOLS <clip> TYPE STANDARD TABLE.
+    "Same frontend path as ACE Run. CLPB_EXPORT internally uses C(8022).
+    TYPES ty_clip_line TYPE c LENGTH 8000.
+    DATA lt_clip TYPE STANDARD TABLE OF ty_clip_line WITH EMPTY KEY.
+    DATA lv_pos TYPE i.
+    DATA lv_cut TYPE i.
+    DATA lv_string TYPE abap_bool.
+    DATA lv_escape TYPE abap_bool.
+    DATA lv_parts TYPE abap_bool.
     CHECK iv_text IS NOT INITIAL.
-    TRY.
-        DATA(lo_line) = cl_abap_elemdescr=>get_c( p_length = strlen( iv_text ) ).
-        DATA(lo_table) = cl_abap_tabledescr=>create( p_line_type = lo_line ).
-        CREATE DATA lr_clip TYPE HANDLE lo_table.
-        ASSIGN lr_clip->* TO <clip>.
-        APPEND INITIAL LINE TO <clip> ASSIGNING FIELD-SYMBOL(<line>).
-        <line> = iv_text.
-        cl_gui_frontend_services=>clipboard_export(
-          IMPORTING data = <clip> CHANGING rc = lv_rc EXCEPTIONS OTHERS = 1 ).
-        IF sy-subrc = 0.
-          cl_gui_cfw=>flush( EXCEPTIONS OTHERS = 1 ).
-          IF sy-subrc = 0 AND lv_rc = 0.
-            MESSAGE |Trace copied ({ strlen( iv_text ) } characters)| TYPE 'S'.
-            RETURN.
+    DATA(lv_size) = strlen( iv_text ).
+    IF iv_text(1) = '{' OR iv_text(1) = '['.
+      "Insert GUI line breaks only between JSON tokens.
+      DATA lv_start TYPE i.
+      WHILE lv_size - lv_start > 8000.
+        WHILE lv_pos - lv_start < 8000.
+          DATA(lv_char) = iv_text+lv_pos(1).
+          ADD 1 TO lv_pos.
+          IF lv_escape = abap_true.
+            CLEAR lv_escape.
+          ELSEIF lv_string = abap_true AND lv_char = '\'.
+            lv_escape = abap_true.
+          ELSEIF lv_char = '"'.
+            lv_string = boolc( lv_string IS INITIAL ).
+          ELSEIF lv_string IS INITIAL AND lv_char CA ',:{}[]'.
+            lv_cut = lv_pos.
           ENDIF.
+        ENDWHILE.
+        IF lv_cut <= lv_start.
+          "A single token exceeds the GUI width. Keep a lossless JSON envelope.
+          CLEAR lt_clip.
+          APPEND '{"join":"Concatenate parts without a separator, then parse as JSON","parts":[' TO lt_clip.
+          lv_parts = abap_true.
+          CLEAR lv_pos.
+          WHILE lv_pos < lv_size.
+            DATA(lv_len) = nmin( val1 = 1200 val2 = lv_size - lv_pos ).
+            DATA(lv_piece) = iv_text+lv_pos(lv_len).
+            ADD lv_len TO lv_pos.
+            DATA(lv_encoded) = escape( val = lv_piece format = cl_abap_format=>e_json_string ).
+            IF lv_pos < lv_size.
+              APPEND |"{ lv_encoded }",| TO lt_clip.
+            ELSE.
+              APPEND |"{ lv_encoded }"| TO lt_clip.
+            ENDIF.
+          ENDWHILE.
+          APPEND ']}' TO lt_clip.
+          EXIT.
         ENDIF.
-      CATCH cx_root.
-    ENDTRY.
-    MESSAGE 'Could not copy trace to clipboard' TYPE 'S' DISPLAY LIKE 'E'.
+        DATA(lv_width) = lv_cut - lv_start.
+        APPEND iv_text+lv_start(lv_width) TO lt_clip.
+        lv_start = lv_cut.
+      ENDWHILE.
+      IF lv_parts IS INITIAL.
+        APPEND iv_text+lv_start TO lt_clip.
+      ENDIF.
+    ELSE.
+      DATA lt_lines TYPE string_table.
+      SPLIT iv_text AT cl_abap_char_utilities=>cr_lf INTO TABLE lt_lines.
+      LOOP AT lt_lines INTO DATA(lv_line).
+        CLEAR lv_pos.
+        WHILE strlen( lv_line ) - lv_pos > 8000.
+          APPEND lv_line+lv_pos(8000) TO lt_clip.
+          ADD 8000 TO lv_pos.
+        ENDWHILE.
+        APPEND lv_line+lv_pos TO lt_clip.
+      ENDLOOP.
+    ENDIF.
+    CALL FUNCTION 'CLPB_EXPORT'
+      TABLES data_tab = lt_clip
+      EXCEPTIONS clpb_error = 1 OTHERS = 2.
+    IF sy-subrc <> 0.
+      MESSAGE |CLPB_EXPORT failed (rc={ sy-subrc }, rows={ lines( lt_clip ) }, chars={ lv_size })| TYPE 'S' DISPLAY LIKE 'E'.
+    ELSEIF lv_parts = abap_true.
+      MESSAGE 'Copied long JSON as parts. Join parts without separators to restore.' TYPE 'S'.
+    ELSE.
+      MESSAGE |Trace copied ({ lv_size } characters)| TYPE 'S'.
+    ENDIF.
   ENDMETHOD.
 
   METHOD ace_value.

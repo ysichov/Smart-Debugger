@@ -530,6 +530,12 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
            END OF ts_watch,
            tt_watch TYPE STANDARD  TABLE OF ts_watch WITH EMPTY KEY,
 
+           BEGIN OF ts_owned_bp,
+             prog TYPE program,
+             inc TYPE program,
+             row_no TYPE i,
+             bp_id TYPE i,
+           END OF ts_owned_bp,
            BEGIN OF ts_bpoint,
              program TYPE string,
              include TYPE string,
@@ -555,6 +561,10 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
           m_debug_button         LIKE sy-ucomm,
           m_show_step            TYPE xfeld,
           mt_bpoints             TYPE tt_bpoints,
+          mt_owned_bp TYPE STANDARD TABLE OF ts_owned_bp WITH EMPTY KEY,
+          mv_source_inc TYPE program,
+          mv_source_main TYPE program,
+          mv_source_line TYPE i,
           mo_debugger            TYPE REF TO zcl_smd_debugger_base,
           mo_splitter_code       TYPE REF TO cl_gui_splitter_container,
           mo_splitter_var        TYPE REF TO cl_gui_splitter_container,
@@ -4192,6 +4202,15 @@ CLASS zcl_smd_window IMPLEMENTATION.
     zcl_smd_source_parser=>parse_tokens( i_program = i_program io_debugger = mo_debugger ).
     READ TABLE mt_source WITH KEY include = i_program INTO DATA(source).
     IF sy-subrc = 0.
+      mv_source_inc = i_program.
+      mv_source_main = m_prg-program.
+      IF mv_source_inc <> m_prg-include.
+        CLEAR mv_source_main.
+        READ TABLE mo_debugger->mt_steps WITH KEY include = i_program INTO DATA(ls_origin).
+        IF sy-subrc = 0.
+          mv_source_main = ls_origin-program.
+        ENDIF.
+      ENDIF.
       mo_code_viewer->set_text( table = source-source->lines ).
     ENDIF.
 
@@ -4203,6 +4222,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
     DATA lines TYPE lntab.
 
     CLEAR mt_bpoints.
+    IF i_line IS SUPPLIED.
+      mv_source_line = i_line.
+    ENDIF.
 
     mo_code_viewer->remove_all_marker( 2 ).
     mo_code_viewer->remove_all_marker( 4 ).
@@ -4210,7 +4232,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
 *    "session breakpoints
     CALL METHOD cl_abap_debugger=>read_breakpoints
       EXPORTING
-        main_program         = mo_debugger->mo_window->m_prg-include
+        main_program         = mv_source_main
       IMPORTING
         breakpoints_complete = DATA(points)
       EXCEPTIONS
@@ -4221,7 +4243,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
     "session breakpoints - marker 2 is set ONCE at the end, together with
     "watch/coverage lines; setting it twice would erase the first set
-    LOOP AT points INTO DATA(point). "WHERE inclnamesrc = m_prg-include.
+    LOOP AT points INTO DATA(point) WHERE include = mv_source_inc.
       APPEND INITIAL LINE TO lines ASSIGNING FIELD-SYMBOL(<line>).
       <line> = point-line.
 
@@ -4230,10 +4252,22 @@ CLASS zcl_smd_window IMPLEMENTATION.
       <point>-type = 'S'.
     ENDLOOP.
 
-*    "exernal breakpoints
+    "The live debugger also has local points absent from the workbench.
+    TRY.
+        mt_breaks = cl_tpda_script_bp_services=>get_all_bps( ).
+      CATCH cx_root.
+        "Keep the last list obtained by the recorder.
+    ENDTRY.
+    LOOP AT mt_breaks INTO DATA(ls_live) WHERE inclnamesrc = mv_source_inc.
+      IF ls_live-linesrc > 0.
+        APPEND CONV i( ls_live-linesrc ) TO lines.
+      ENDIF.
+    ENDLOOP.
+    CLEAR points.
+    "External breakpoints
     CALL METHOD cl_abap_debugger=>read_breakpoints
       EXPORTING
-        main_program         = mo_debugger->mo_window->m_prg-include
+        main_program         = mv_source_main
         flag_other_session   = abap_true
       IMPORTING
         breakpoints_complete = points
@@ -4247,11 +4281,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
     "line would get the arrow marker too)
     DATA arrow_lines TYPE lntab.
     APPEND INITIAL LINE TO arrow_lines ASSIGNING <line>.
-    <line> = i_line.
+    <line> = mv_source_line.
     mo_code_viewer->set_marker( EXPORTING marker_number = 7 marker_lines = arrow_lines ).
 
     DATA ext_lines TYPE lntab.
-    LOOP AT points INTO point. "WHERE inclnamesrc = m_prg-include.
+    LOOP AT points INTO point WHERE include = mv_source_inc.
       APPEND INITIAL LINE TO ext_lines ASSIGNING <line>.
       <line> = point-line.
 
@@ -4608,46 +4642,57 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_editor_border_click.
-
-    DATA: type    TYPE char1.
-
-    IF cntrl_pressed_set IS INITIAL.
-      type = 'S'.
-    ELSE.
-      type = 'E'.
+    IF mv_source_main IS INITIAL OR mv_source_inc IS INITIAL OR line <= 0.
+      MESSAGE 'Cannot determine source program for breakpoint' TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
     ENDIF.
-
-    LOOP AT mt_bpoints ASSIGNING FIELD-SYMBOL(<point>) WHERE line = line.
-      type = <point>-type.
-
-      CALL FUNCTION 'RS_DELETE_BREAKPOINT'
-        EXPORTING
-          index        = line
-          mainprog     = m_prg-program
-          program      = m_prg-include
-          bp_type      = type
-        EXCEPTIONS
-          not_executed = 1
-          OTHERS       = 2.
-
-      IF sy-subrc = 0.
-        <point>-del = abap_true.
-      ENDIF.
-    ENDLOOP.
-
-    IF sy-subrc <> 0. "create
-      CALL FUNCTION 'RS_SET_BREAKPOINT'
-        EXPORTING
-          index        = line
-          program      = m_prg-include
-          mainprogram  = m_prg-program
-          bp_type      = type
-        EXCEPTIONS
-          not_executed = 1
-          OTHERS       = 2.
-
-    ENDIF.
-    DELETE mt_bpoints WHERE del IS NOT INITIAL.
+    DATA(lv_kind) = COND char1( WHEN cntrl_pressed_set IS INITIAL THEN 'S' ELSE 'E' ).
+    TRY.
+        mt_breaks = cl_tpda_script_bp_services=>get_all_bps( ).
+        READ TABLE mt_owned_bp INTO DATA(ls_owned)
+          WITH KEY prog = mv_source_main inc = mv_source_inc row_no = line.
+        DATA(lv_index) = COND i( WHEN sy-subrc = 0 THEN sy-tabix ELSE 0 ).
+        DATA(lv_live) = boolc( line_exists( mt_breaks[ inclnamesrc = mv_source_inc linesrc = line ] ) ).
+        IF lv_index > 0 AND lv_live <> abap_true.
+          DELETE mt_owned_bp INDEX lv_index.
+          CLEAR lv_index.
+        ENDIF.
+        IF lv_kind = 'S' AND lv_index > 0.
+          cl_tpda_script_bp_services=>delete_bp( ls_owned-bp_id ).
+          DELETE mt_owned_bp INDEX lv_index.
+        ELSEIF line_exists( mt_bpoints[ line = line type = lv_kind ] ).
+          CALL FUNCTION 'RS_DELETE_BREAKPOINT'
+            EXPORTING index = line mainprog = mv_source_main program = mv_source_inc bp_type = lv_kind
+            EXCEPTIONS not_executed = 1 OTHERS = 2.
+          IF sy-subrc <> 0.
+            MESSAGE 'SAP could not delete the breakpoint' TYPE 'S' DISPLAY LIKE 'E'.
+          ENDIF.
+        ELSEIF lv_kind = 'E'.
+          CALL FUNCTION 'RS_SET_BREAKPOINT'
+            EXPORTING index = line program = mv_source_inc mainprogram = mv_source_main bp_type = lv_kind
+            EXCEPTIONS not_executed = 1 OTHERS = 2.
+          IF sy-subrc <> 0.
+            MESSAGE 'SAP could not set the external breakpoint' TYPE 'S' DISPLAY LIKE 'E'.
+          ENDIF.
+        ELSEIF lv_live = abap_true.
+          MESSAGE 'Existing debugger breakpoint. Remove it in the SAP debugger.' TYPE 'S'.
+        ELSE.
+          DATA ls_target TYPE tpda_scr_bp_srcline.
+          ls_target-progname = mv_source_main.
+          ls_target-inclname = mv_source_inc.
+          ls_target-line = line.
+          DATA(lv_id) = cl_tpda_script_bp_services=>set_bp_source(
+            p_source = ls_target p_bpkind = cl_tpda_script_bp_services=>c_standard_bp ).
+          IF lv_id > 0.
+            APPEND VALUE #( prog = mv_source_main inc = mv_source_inc row_no = line bp_id = lv_id ) TO mt_owned_bp.
+          ELSE.
+            MESSAGE 'SAP could not set the breakpoint on this line' TYPE 'S' DISPLAY LIKE 'E'.
+          ENDIF.
+        ENDIF.
+      CATCH cx_root INTO DATA(lx_bp).
+        DATA(lv_error) = lx_bp->get_text( ).
+        MESSAGE lv_error TYPE 'S' DISPLAY LIKE 'E'.
+    ENDTRY.
     set_program_line( ).
   ENDMETHOD.
   METHOD hnd_toolbar.
@@ -21684,30 +21729,82 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
   METHOD copy_trace_text.
-    "One flat character row. GUI row breaks inside JSON strings corrupt JSON.
-    DATA lr_clip TYPE REF TO data.
-    DATA lv_rc TYPE i.
-    FIELD-SYMBOLS <clip> TYPE STANDARD TABLE.
+    "Same frontend path as ACE Run. CLPB_EXPORT internally uses C(8022).
+    TYPES ty_clip_line TYPE c LENGTH 8000.
+    DATA lt_clip TYPE STANDARD TABLE OF ty_clip_line WITH EMPTY KEY.
+    DATA lv_pos TYPE i.
+    DATA lv_cut TYPE i.
+    DATA lv_string TYPE abap_bool.
+    DATA lv_escape TYPE abap_bool.
+    DATA lv_parts TYPE abap_bool.
     CHECK iv_text IS NOT INITIAL.
-    TRY.
-        DATA(lo_line) = cl_abap_elemdescr=>get_c( p_length = strlen( iv_text ) ).
-        DATA(lo_table) = cl_abap_tabledescr=>create( p_line_type = lo_line ).
-        CREATE DATA lr_clip TYPE HANDLE lo_table.
-        ASSIGN lr_clip->* TO <clip>.
-        APPEND INITIAL LINE TO <clip> ASSIGNING FIELD-SYMBOL(<line>).
-        <line> = iv_text.
-        cl_gui_frontend_services=>clipboard_export(
-          IMPORTING data = <clip> CHANGING rc = lv_rc EXCEPTIONS OTHERS = 1 ).
-        IF sy-subrc = 0.
-          cl_gui_cfw=>flush( EXCEPTIONS OTHERS = 1 ).
-          IF sy-subrc = 0 AND lv_rc = 0.
-            MESSAGE |Trace copied ({ strlen( iv_text ) } characters)| TYPE 'S'.
-            RETURN.
+    DATA(lv_size) = strlen( iv_text ).
+    IF iv_text(1) = '{' OR iv_text(1) = '['.
+      "Insert GUI line breaks only between JSON tokens.
+      DATA lv_start TYPE i.
+      WHILE lv_size - lv_start > 8000.
+        WHILE lv_pos - lv_start < 8000.
+          DATA(lv_char) = iv_text+lv_pos(1).
+          ADD 1 TO lv_pos.
+          IF lv_escape = abap_true.
+            CLEAR lv_escape.
+          ELSEIF lv_string = abap_true AND lv_char = '\'.
+            lv_escape = abap_true.
+          ELSEIF lv_char = '"'.
+            lv_string = boolc( lv_string IS INITIAL ).
+          ELSEIF lv_string IS INITIAL AND lv_char CA ',:{}[]'.
+            lv_cut = lv_pos.
           ENDIF.
+        ENDWHILE.
+        IF lv_cut <= lv_start.
+          "A single token exceeds the GUI width. Keep a lossless JSON envelope.
+          CLEAR lt_clip.
+          APPEND '{"join":"Concatenate parts without a separator, then parse as JSON","parts":[' TO lt_clip.
+          lv_parts = abap_true.
+          CLEAR lv_pos.
+          WHILE lv_pos < lv_size.
+            DATA(lv_len) = nmin( val1 = 1200 val2 = lv_size - lv_pos ).
+            DATA(lv_piece) = iv_text+lv_pos(lv_len).
+            ADD lv_len TO lv_pos.
+            DATA(lv_encoded) = escape( val = lv_piece format = cl_abap_format=>e_json_string ).
+            IF lv_pos < lv_size.
+              APPEND |"{ lv_encoded }",| TO lt_clip.
+            ELSE.
+              APPEND |"{ lv_encoded }"| TO lt_clip.
+            ENDIF.
+          ENDWHILE.
+          APPEND ']}' TO lt_clip.
+          EXIT.
         ENDIF.
-      CATCH cx_root.
-    ENDTRY.
-    MESSAGE 'Could not copy trace to clipboard' TYPE 'S' DISPLAY LIKE 'E'.
+        DATA(lv_width) = lv_cut - lv_start.
+        APPEND iv_text+lv_start(lv_width) TO lt_clip.
+        lv_start = lv_cut.
+      ENDWHILE.
+      IF lv_parts IS INITIAL.
+        APPEND iv_text+lv_start TO lt_clip.
+      ENDIF.
+    ELSE.
+      DATA lt_lines TYPE string_table.
+      SPLIT iv_text AT cl_abap_char_utilities=>cr_lf INTO TABLE lt_lines.
+      LOOP AT lt_lines INTO DATA(lv_line).
+        CLEAR lv_pos.
+        WHILE strlen( lv_line ) - lv_pos > 8000.
+          APPEND lv_line+lv_pos(8000) TO lt_clip.
+          ADD 8000 TO lv_pos.
+        ENDWHILE.
+        APPEND lv_line+lv_pos TO lt_clip.
+      ENDLOOP.
+    ENDIF.
+    CALL FUNCTION 'CLPB_EXPORT'
+      TABLES data_tab = lt_clip
+      EXCEPTIONS clpb_error = 1 OTHERS = 2.
+    IF sy-subrc <> 0.
+      MESSAGE |CLPB_EXPORT failed (rc={ sy-subrc }, rows={ lines( lt_clip ) }, chars={ lv_size })| TYPE 'S' DISPLAY LIKE 'E'.
+    ELSEIF lv_parts = abap_true.
+      MESSAGE 'Copied long JSON as parts. Join parts without separators to restore.' TYPE 'S'.
+    ELSE.
+      MESSAGE |Trace copied ({ lv_size } characters)| TYPE 'S'.
+    ENDIF.
   ENDMETHOD.
 
   METHOD ace_value.
@@ -24220,8 +24317,8 @@ ENDCLASS.
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-16T05:20:33.860Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-16T05:20:33.860Z`.
+* abapmerge 0.16.7 - 2026-12-16T05:44:11.239Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-16T05:44:11.239Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

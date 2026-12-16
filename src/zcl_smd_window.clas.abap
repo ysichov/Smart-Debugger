@@ -105,6 +105,12 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
            END OF ts_watch,
            tt_watch TYPE STANDARD  TABLE OF ts_watch WITH EMPTY KEY,
 
+           BEGIN OF ts_owned_bp,
+             prog TYPE program,
+             inc TYPE program,
+             row_no TYPE i,
+             bp_id TYPE i,
+           END OF ts_owned_bp,
            BEGIN OF ts_bpoint,
              program TYPE string,
              include TYPE string,
@@ -130,6 +136,10 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           m_debug_button         LIKE sy-ucomm,
           m_show_step            TYPE xfeld,
           mt_bpoints             TYPE tt_bpoints,
+          mt_owned_bp TYPE STANDARD TABLE OF ts_owned_bp WITH EMPTY KEY,
+          mv_source_inc TYPE program,
+          mv_source_main TYPE program,
+          mv_source_line TYPE i,
           mo_debugger            TYPE REF TO zcl_smd_debugger_base,
           mo_splitter_code       TYPE REF TO cl_gui_splitter_container,
           mo_splitter_var        TYPE REF TO cl_gui_splitter_container,
@@ -621,6 +631,15 @@ CLASS zcl_smd_window IMPLEMENTATION.
     zcl_smd_source_parser=>parse_tokens( i_program = i_program io_debugger = mo_debugger ).
     READ TABLE mt_source WITH KEY include = i_program INTO DATA(source).
     IF sy-subrc = 0.
+      mv_source_inc = i_program.
+      mv_source_main = m_prg-program.
+      IF mv_source_inc <> m_prg-include.
+        CLEAR mv_source_main.
+        READ TABLE mo_debugger->mt_steps WITH KEY include = i_program INTO DATA(ls_origin).
+        IF sy-subrc = 0.
+          mv_source_main = ls_origin-program.
+        ENDIF.
+      ENDIF.
       mo_code_viewer->set_text( table = source-source->lines ).
     ENDIF.
 
@@ -632,6 +651,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
     DATA lines TYPE lntab.
 
     CLEAR mt_bpoints.
+    IF i_line IS SUPPLIED.
+      mv_source_line = i_line.
+    ENDIF.
 
     mo_code_viewer->remove_all_marker( 2 ).
     mo_code_viewer->remove_all_marker( 4 ).
@@ -639,7 +661,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
 *    "session breakpoints
     CALL METHOD cl_abap_debugger=>read_breakpoints
       EXPORTING
-        main_program         = mo_debugger->mo_window->m_prg-include
+        main_program         = mv_source_main
       IMPORTING
         breakpoints_complete = DATA(points)
       EXCEPTIONS
@@ -650,7 +672,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
     "session breakpoints - marker 2 is set ONCE at the end, together with
     "watch/coverage lines; setting it twice would erase the first set
-    LOOP AT points INTO DATA(point). "WHERE inclnamesrc = m_prg-include.
+    LOOP AT points INTO DATA(point) WHERE include = mv_source_inc.
       APPEND INITIAL LINE TO lines ASSIGNING FIELD-SYMBOL(<line>).
       <line> = point-line.
 
@@ -659,10 +681,22 @@ CLASS zcl_smd_window IMPLEMENTATION.
       <point>-type = 'S'.
     ENDLOOP.
 
-*    "exernal breakpoints
+    "The live debugger also has local points absent from the workbench.
+    TRY.
+        mt_breaks = cl_tpda_script_bp_services=>get_all_bps( ).
+      CATCH cx_root.
+        "Keep the last list obtained by the recorder.
+    ENDTRY.
+    LOOP AT mt_breaks INTO DATA(ls_live) WHERE inclnamesrc = mv_source_inc.
+      IF ls_live-linesrc > 0.
+        APPEND CONV i( ls_live-linesrc ) TO lines.
+      ENDIF.
+    ENDLOOP.
+    CLEAR points.
+    "External breakpoints
     CALL METHOD cl_abap_debugger=>read_breakpoints
       EXPORTING
-        main_program         = mo_debugger->mo_window->m_prg-include
+        main_program         = mv_source_main
         flag_other_session   = abap_true
       IMPORTING
         breakpoints_complete = points
@@ -676,11 +710,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
     "line would get the arrow marker too)
     DATA arrow_lines TYPE lntab.
     APPEND INITIAL LINE TO arrow_lines ASSIGNING <line>.
-    <line> = i_line.
+    <line> = mv_source_line.
     mo_code_viewer->set_marker( EXPORTING marker_number = 7 marker_lines = arrow_lines ).
 
     DATA ext_lines TYPE lntab.
-    LOOP AT points INTO point. "WHERE inclnamesrc = m_prg-include.
+    LOOP AT points INTO point WHERE include = mv_source_inc.
       APPEND INITIAL LINE TO ext_lines ASSIGNING <line>.
       <line> = point-line.
 
@@ -710,7 +744,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
       mo_code_viewer->select_lines( EXPORTING from_line = i_line to_line = i_line ).
     ENDIF.
 
-    mo_code_viewer->clear_line_markers( 'S' ).
     mo_code_viewer->draw( ).
 
   ENDMETHOD.
@@ -1044,46 +1077,57 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_editor_border_click.
-
-    DATA: type    TYPE char1.
-
-    IF cntrl_pressed_set IS INITIAL.
-      type = 'S'.
-    ELSE.
-      type = 'E'.
+    IF mv_source_main IS INITIAL OR mv_source_inc IS INITIAL OR line <= 0.
+      MESSAGE 'Cannot determine source program for breakpoint' TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
     ENDIF.
-
-    LOOP AT mt_bpoints ASSIGNING FIELD-SYMBOL(<point>) WHERE line = line.
-      type = <point>-type.
-
-      CALL FUNCTION 'RS_DELETE_BREAKPOINT'
-        EXPORTING
-          index        = line
-          mainprog     = m_prg-program
-          program      = m_prg-include
-          bp_type      = type
-        EXCEPTIONS
-          not_executed = 1
-          OTHERS       = 2.
-
-      IF sy-subrc = 0.
-        <point>-del = abap_true.
-      ENDIF.
-    ENDLOOP.
-
-    IF sy-subrc <> 0. "create
-      CALL FUNCTION 'RS_SET_BREAKPOINT'
-        EXPORTING
-          index        = line
-          program      = m_prg-include
-          mainprogram  = m_prg-program
-          bp_type      = type
-        EXCEPTIONS
-          not_executed = 1
-          OTHERS       = 2.
-
-    ENDIF.
-    DELETE mt_bpoints WHERE del IS NOT INITIAL.
+    DATA(lv_kind) = COND char1( WHEN cntrl_pressed_set IS INITIAL THEN 'S' ELSE 'E' ).
+    TRY.
+        mt_breaks = cl_tpda_script_bp_services=>get_all_bps( ).
+        READ TABLE mt_owned_bp INTO DATA(ls_owned)
+          WITH KEY prog = mv_source_main inc = mv_source_inc row_no = line.
+        DATA(lv_index) = COND i( WHEN sy-subrc = 0 THEN sy-tabix ELSE 0 ).
+        DATA(lv_live) = boolc( line_exists( mt_breaks[ inclnamesrc = mv_source_inc linesrc = line ] ) ).
+        IF lv_index > 0 AND lv_live <> abap_true.
+          DELETE mt_owned_bp INDEX lv_index.
+          CLEAR lv_index.
+        ENDIF.
+        IF lv_kind = 'S' AND lv_index > 0.
+          cl_tpda_script_bp_services=>delete_bp( ls_owned-bp_id ).
+          DELETE mt_owned_bp INDEX lv_index.
+        ELSEIF line_exists( mt_bpoints[ line = line type = lv_kind ] ).
+          CALL FUNCTION 'RS_DELETE_BREAKPOINT'
+            EXPORTING index = line mainprog = mv_source_main program = mv_source_inc bp_type = lv_kind
+            EXCEPTIONS not_executed = 1 OTHERS = 2.
+          IF sy-subrc <> 0.
+            MESSAGE 'SAP could not delete the breakpoint' TYPE 'S' DISPLAY LIKE 'E'.
+          ENDIF.
+        ELSEIF lv_kind = 'E'.
+          CALL FUNCTION 'RS_SET_BREAKPOINT'
+            EXPORTING index = line program = mv_source_inc mainprogram = mv_source_main bp_type = lv_kind
+            EXCEPTIONS not_executed = 1 OTHERS = 2.
+          IF sy-subrc <> 0.
+            MESSAGE 'SAP could not set the external breakpoint' TYPE 'S' DISPLAY LIKE 'E'.
+          ENDIF.
+        ELSEIF lv_live = abap_true.
+          MESSAGE 'Existing debugger breakpoint. Remove it in the SAP debugger.' TYPE 'S'.
+        ELSE.
+          DATA ls_target TYPE tpda_scr_bp_srcline.
+          ls_target-progname = mv_source_main.
+          ls_target-inclname = mv_source_inc.
+          ls_target-line = line.
+          DATA(lv_id) = cl_tpda_script_bp_services=>set_bp_source(
+            p_source = ls_target p_bpkind = cl_tpda_script_bp_services=>c_standard_bp ).
+          IF lv_id > 0.
+            APPEND VALUE #( prog = mv_source_main inc = mv_source_inc row_no = line bp_id = lv_id ) TO mt_owned_bp.
+          ELSE.
+            MESSAGE 'SAP could not set the breakpoint on this line' TYPE 'S' DISPLAY LIKE 'E'.
+          ENDIF.
+        ENDIF.
+      CATCH cx_root INTO DATA(lx_bp).
+        DATA(lv_error) = lx_bp->get_text( ).
+        MESSAGE lv_error TYPE 'S' DISPLAY LIKE 'E'.
+    ENDTRY.
     set_program_line( ).
   ENDMETHOD.
 
