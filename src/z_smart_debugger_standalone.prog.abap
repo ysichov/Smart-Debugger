@@ -1078,6 +1078,8 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
                      RETURNING VALUE(r_value) TYPE string.
 
   PROTECTED SECTION.
+    METHODS ace_value IMPORTING is_var TYPE zcl_smd_appl=>var_table
+                      RETURNING VALUE(rv_text) TYPE string.
 
     "The caller supplies MS_STACK and MS_STACK_PREV. No GUI access here.
     METHODS record_step IMPORTING i_marker TYPE tpda_sc_line OPTIONAL
@@ -21684,6 +21686,42 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
   ENDMETHOD.
+  METHOD ace_value.
+    "Export only. Never expand table deltas during recording.
+    IF is_var-del IS NOT INITIAL.
+      rv_text = '<removed>'.
+      RETURN.
+    ENDIF.
+    DATA(lr_value) = is_var-ref.
+    IF is_var-is_delta IS NOT INITIAL.
+      lr_value = restore_tab_hist( is_var ).
+      IF lr_value IS NOT BOUND.
+        rv_text = '<table snapshot unavailable>'.
+        RETURN.
+      ENDIF.
+    ELSEIF lr_value IS NOT BOUND.
+      rv_text = ctx_value_text( is_var ).
+      RETURN.
+    ENDIF.
+    ASSIGN lr_value->* TO FIELD-SYMBOL(<value>).
+    TRY.
+        DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
+        CALL TRANSFORMATION id SOURCE content = <value> RESULT XML lo_writer.
+        DATA(lv_json) = cl_abap_codepage=>convert_from( source = lo_writer->get_output( ) ).
+        "Keep VALUE a string for existing ACE viewers. Drop the transformation root.
+        FIND FIRST OCCURRENCE OF ':' IN lv_json MATCH OFFSET DATA(lv_start).
+        IF sy-subrc = 0.
+          ADD 1 TO lv_start.
+          DATA(lv_len) = strlen( lv_json ) - lv_start - 1.
+          rv_text = lv_json+lv_start(lv_len).
+        ELSE.
+          rv_text = lv_json.
+        ENDIF.
+      CATCH cx_root INTO DATA(lx_value).
+        rv_text = |<export error: { lx_value->get_text( ) }>|.
+    ENDTRY.
+  ENDMETHOD.
+
   METHOD ctx_value_text.
 
     CONSTANTS c_max_len   TYPE i VALUE 200.
@@ -23256,7 +23294,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     mo_window = NEW zcl_smd_window( me ).
     CLEAR mo_window->m_visualization.
     mo_window->mo_toolbar->add_button_group( VALUE #(
-      ( function = 'SAVE_ACE' text = 'Save ACE' quickinfo = 'Save recorded history as JSON' ) ) ).
+      ( function = 'SAVE_ACE' text = 'Save ACE JSON' quickinfo = 'Save full history for ACE' )
+      ( function = 'ACE_TEXT' text = 'Save TXT' quickinfo = 'Save readable steps and variable values' ) ) ).
     SET HANDLER on_save_ace FOR mo_window->mo_toolbar.
 
     mo_tree_imp = NEW zcl_smd_rtti_tree( i_header   = 'Importing parameters'
@@ -23279,11 +23318,19 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_save_ace.
-    CHECK fcode = 'SAVE_ACE'.
+    CHECK fcode = 'SAVE_ACE' OR fcode = 'ACE_TEXT'.
     IF mt_steps IS INITIAL.
       MESSAGE 'No recorded steps to save' TYPE 'S'.
       RETURN.
     ENDIF.
+    DATA(lv_ext) = COND string( WHEN fcode = 'ACE_TEXT' THEN 'txt' ELSE 'json' ).
+    DATA: lv_name TYPE string, lv_path TYPE string, lv_full TYPE string, lv_action TYPE i.
+    cl_gui_frontend_services=>file_save_dialog(
+      EXPORTING window_title = 'Save ACE recording' default_extension = lv_ext
+                default_file_name = |ACE-{ sy-datum }-{ sy-uzeit }.{ lv_ext }|
+      CHANGING filename = lv_name path = lv_path fullpath = lv_full user_action = lv_action
+      EXCEPTIONS OTHERS = 1 ).
+    CHECK sy-subrc = 0 AND lv_action = cl_gui_frontend_services=>action_ok.
     TYPES BEGIN OF ty_stop.
     INCLUDE TYPE zcl_smd_appl=>t_step_counter.
     TYPES code TYPE string.
@@ -23301,7 +23348,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
              system TYPE string,
              client TYPE string,
              steps TYPE STANDARD TABLE OF ty_stop WITH EMPTY KEY,
-             changes TYPE STANDARD TABLE OF ty_change WITH EMPTY KEY,
+             changes TYPE STANDARD TABLE OF ty_change WITH EMPTY KEY WITH NON-UNIQUE SORTED KEY by_step COMPONENTS step,
            END OF ty_session.
     DATA ls_session TYPE ty_session.
     ls_session-format = 'ace-session/1'.
@@ -23334,19 +23381,26 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       <change>-scope = <history>-leaf.
       <change>-instance = <history>-instance.
       <change>-removed = <history>-del.
-      <change>-value = ctx_value_text( <history> ).
+      <change>-value = ace_value( <history> ).
     ENDWHILE.
 
-    DATA: lv_name TYPE string, lv_path TYPE string, lv_full TYPE string, lv_action TYPE i.
-    cl_gui_frontend_services=>file_save_dialog(
-      EXPORTING window_title = 'Save ACE recording' default_extension = 'json'
-                default_file_name = |ACE-{ sy-datum }-{ sy-uzeit }.json|
-      CHANGING filename = lv_name path = lv_path fullpath = lv_full user_action = lv_action
-      EXCEPTIONS OTHERS = 1 ).
-    CHECK sy-subrc = 0 AND lv_action = cl_gui_frontend_services=>action_ok.
-    DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
-    CALL TRANSFORMATION id SOURCE session = ls_session RESULT XML lo_writer.
-    DATA(lv_bytes) = lo_writer->get_output( ).
+    DATA lv_bytes TYPE xstring.
+    IF fcode = 'ACE_TEXT'.
+      DATA lt_lines TYPE string_table.
+      APPEND |ACE { sy-sysid }/{ sy-mandt } - values before execution of each line; changes only| TO lt_lines.
+      LOOP AT ls_session-steps ASSIGNING <stop>.
+        APPEND |#{ <stop>-step } depth={ <stop>-stacklevel } call={ <stop>-activation } { <stop>-eventtype } { <stop>-eventname }| TO lt_lines.
+        APPEND |  { <stop>-program } { <stop>-include }:{ <stop>-line }  { <stop>-code }| TO lt_lines.
+        LOOP AT ls_session-changes ASSIGNING <change> USING KEY by_step WHERE step = <stop>-step.
+          APPEND |    { <change>-scope } { <change>-instance } { <change>-name } = { <change>-value }| TO lt_lines.
+        ENDLOOP.
+      ENDLOOP.
+      lv_bytes = cl_abap_codepage=>convert_to( source = concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ) ).
+    ELSE.
+      DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
+      CALL TRANSFORMATION id SOURCE session = ls_session RESULT XML lo_writer.
+      lv_bytes = lo_writer->get_output( ).
+    ENDIF.
     DATA lt_bin TYPE solix_tab.
     CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
       EXPORTING buffer = lv_bytes
@@ -23386,8 +23440,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-15T18:47:17.749Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-15T18:47:17.749Z`.
+* abapmerge 0.16.7 - 2026-12-16T05:01:17.395Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-16T05:01:17.395Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

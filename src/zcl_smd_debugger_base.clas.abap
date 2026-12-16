@@ -256,6 +256,8 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
                      RETURNING VALUE(r_value) TYPE string.
 
   PROTECTED SECTION.
+    METHODS ace_value IMPORTING is_var TYPE zcl_smd_appl=>var_table
+                      RETURNING VALUE(rv_text) TYPE string.
 
     "The caller supplies MS_STACK and MS_STACK_PREV. No GUI access here.
     METHODS record_step IMPORTING i_marker TYPE tpda_sc_line OPTIONAL
@@ -3365,6 +3367,42 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+
+  METHOD ace_value.
+    "Export only. Never expand table deltas during recording.
+    IF is_var-del IS NOT INITIAL.
+      rv_text = '<removed>'.
+      RETURN.
+    ENDIF.
+    DATA(lr_value) = is_var-ref.
+    IF is_var-is_delta IS NOT INITIAL.
+      lr_value = restore_tab_hist( is_var ).
+      IF lr_value IS NOT BOUND.
+        rv_text = '<table snapshot unavailable>'.
+        RETURN.
+      ENDIF.
+    ELSEIF lr_value IS NOT BOUND.
+      rv_text = ctx_value_text( is_var ).
+      RETURN.
+    ENDIF.
+    ASSIGN lr_value->* TO FIELD-SYMBOL(<value>).
+    TRY.
+        DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
+        CALL TRANSFORMATION id SOURCE content = <value> RESULT XML lo_writer.
+        DATA(lv_json) = cl_abap_codepage=>convert_from( source = lo_writer->get_output( ) ).
+        "Keep VALUE a string for existing ACE viewers. Drop the transformation root.
+        FIND FIRST OCCURRENCE OF ':' IN lv_json MATCH OFFSET DATA(lv_start).
+        IF sy-subrc = 0.
+          ADD 1 TO lv_start.
+          DATA(lv_len) = strlen( lv_json ) - lv_start - 1.
+          rv_text = lv_json+lv_start(lv_len).
+        ELSE.
+          rv_text = lv_json.
+        ENDIF.
+      CATCH cx_root INTO DATA(lx_value).
+        rv_text = |<export error: { lx_value->get_text( ) }>|.
+    ENDTRY.
+  ENDMETHOD.
 
   METHOD ctx_value_text.
 
