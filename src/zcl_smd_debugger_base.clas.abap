@@ -77,6 +77,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           m_refresh         TYPE xfeld, "to refactor
           m_update          TYPE xfeld,
           mv_snapshot_ready TYPE abap_bool,
+          mv_unrecorded     TYPE abap_bool,
           is_step           TYPE xfeld,
           ms_stack_prev     TYPE   zcl_smd_appl=>t_stack,
           ms_stack          TYPE   zcl_smd_appl=>t_stack,
@@ -171,6 +172,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       join_stack IMPORTING i_call TYPE string OPTIONAL CHANGING ct_stack TYPE zcl_smd_appl=>tt_stack,
       "! Names the step last recorded when its line is a call with DESTINATION.
       remote_call RETURNING VALUE(rv_call) TYPE string,
+      stop_before_rfc RETURNING VALUE(rv_stop) TYPE abap_bool,
       "! The end of a called session lets its caller run on: stepping goes on
       "! there only if a break-point stops it. These are removed on return.
       arm_return IMPORTING caller TYPE zcl_smd_appl=>t_stack
@@ -1618,10 +1620,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         CALL METHOD cl_tpda_script_bp_services=>get_all_bps RECEIVING p_bps_it = mo_window->mt_breaks.
 
+        IF mv_unrecorded = abap_true AND is_step IS INITIAL.
+          RETURN.
+        ENDIF.
         IF is_step = abap_true.
           "Only the interactive source viewer supplies synthetic control-flow lines.
           DATA marker_line TYPE tpda_sc_line.
-          IF m_step >= 2.
+          IF m_step >= 2 AND mv_unrecorded IS INITIAL.
             READ TABLE mt_steps INDEX m_step INTO DATA(one_step).
 
             IF ms_stack-line > one_step-line.
@@ -1640,7 +1645,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             ENDIF.
           ENDIF.
 
+          IF mv_unrecorded = abap_true.
+            CLEAR mt_state. "Rebuild the variable baseline after a recording gap.
+          ENDIF.
           record_step( i_marker = marker_line i_last = mo_window->m_prg-flag_eoev ).
+          CLEAR mv_unrecorded.
         ELSE.
           note_activation( ).
         ENDIF.
@@ -1711,6 +1720,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDIF.
     ENDTRY.
 
+    CHECK mv_unrecorded IS INITIAL.
     mo_tree_local->m_prg_info = mo_window->m_prg.
 
     DATA: optimize TYPE xfeld, lv_reuse TYPE abap_bool, lv_mode TYPE string,
@@ -2398,15 +2408,28 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   METHOD remote_call.
     CHECK mv_rfc_bridge = abap_false. "The waiting caller is not a new call.
 
-    READ TABLE mt_steps INDEX lines( mt_steps ) INTO DATA(ls_step).
-    CHECK sy-subrc = 0.
+    DATA ls_step TYPE zcl_smd_appl=>t_step_counter.
+    IF mv_unrecorded = abap_true.
+      MOVE-CORRESPONDING ms_stack TO ls_step.
+      ls_step-step = m_step.
+    ELSE.
+      READ TABLE mt_steps INDEX lines( mt_steps ) INTO ls_step.
+      CHECK sy-subrc = 0.
+    ENDIF.
     READ TABLE mo_window->mt_source WITH KEY include = ls_step-include INTO DATA(ls_source).
     CHECK sy-subrc = 0 AND ls_source-scan IS BOUND.
     READ TABLE ls_source-t_keytokens WITH KEY line = ls_step-line INTO DATA(ls_call).
     CHECK sy-subrc = 0 AND ls_call-name = 'CALL' AND ls_call-from > 0.
     READ TABLE ls_source-scan->tokens INDEX ls_call-from + 1 INTO DATA(ls_kind).
     CHECK sy-subrc = 0 AND ls_kind-str = 'FUNCTION'.
-    LOOP AT ls_source-scan->tokens INTO DATA(ls_token) FROM ls_call-from TO ls_call-to.
+    "Skip the function name and ignore parameters named DESTINATION.
+    DATA(lv_start) = ls_call-from + 3.
+    LOOP AT ls_source-scan->tokens INTO DATA(ls_token) FROM lv_start TO ls_call-to.
+      CASE ls_token-str.
+        WHEN 'EXPORTING' OR 'IMPORTING' OR 'CHANGING' OR 'TABLES' OR 'EXCEPTIONS'
+          OR 'PARAMETER-TABLE' OR 'EXCEPTION-TABLE'.
+          EXIT.
+      ENDCASE.
       IF ls_token-str = 'DESTINATION'.
         rv_call = |{ ls_step-step }|.
         RETURN.
@@ -2415,12 +2438,23 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD stop_before_rfc.
+    CHECK mo_window->m_stop_rfc IS NOT INITIAL.
+    CHECK remote_call( ) IS NOT INITIAL.
+    rv_stop = abap_true.
+  ENDMETHOD.
+
   METHOD catch_return.
     DATA lt_statements TYPE zcl_smd_rfc_stack=>tt_statements.
     rv_safe = abap_true.
     CHECK remote_call( ) IS NOT INITIAL.
-    READ TABLE mt_steps INDEX lines( mt_steps ) INTO DATA(ls_step).
-    READ TABLE mo_window->mt_source WITH KEY include = ls_step-include INTO DATA(ls_source).
+    "Use the existing F6 fallback without installing a return breakpoint.
+    IF mo_window->m_skip_rfc IS NOT INITIAL AND
+       ( mo_window->m_stop_rfc IS INITIAL OR mo_window->m_debug_button <> 'F5' OR mv_live_running = abap_true ).
+      rv_safe = abap_false.
+      RETURN.
+    ENDIF.
+    READ TABLE mo_window->mt_source WITH KEY include = ms_stack-include INTO DATA(ls_source).
     MOVE-CORRESPONDING ls_source-t_keytokens TO lt_statements.
     rv_safe = arm_return( caller = ms_stack call_id = m_step statements = lt_statements ).
   ENDMETHOD.
@@ -2907,6 +2941,33 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
     CLEAR mt_stop_cause. "a new run - the previous stop reason is history
+    IF mo_window->mv_rec_paused = abap_true OR mo_window->m_debug_button = 'SKIPONCE'.
+      CLEAR: is_step, mv_depth_keep, m_depth_base, m_f6_level, m_target_stack.
+      CASE mo_window->m_debug_button.
+        WHEN 'F5'.
+          step_into( ).
+        WHEN 'F6' OR 'SKIPONCE'.
+          f6( ).
+        WHEN 'F7'.
+          f7( ).
+        WHEN 'F8'.
+          f8( ).
+        WHEN OTHERS.
+          RETURN.
+      ENDCASE.
+      IF is_step IS INITIAL.
+        MESSAGE 'Debugger step did not advance' TYPE 'S' DISPLAY LIKE 'E'.
+        RETURN.
+      ENDIF.
+      "Refresh only the live position. Keep the last recorded step immutable.
+      CLEAR: is_step, mv_snapshot_ready, mt_callers, mv_class_read.
+      mv_unrecorded = abap_true.
+      run_script( ).
+      show_step( ).
+      MESSAGE 'Step not recorded. Variables show the last recorded values.' TYPE 'S'.
+      me->break( ).
+      RETURN.
+    ENDIF.
 
     READ TABLE mo_window->mt_stack INDEX 1 INTO DATA(stack).
     IF mo_window->m_debug_button = 'F6' AND mo_window->m_history IS NOT INITIAL.
@@ -2974,6 +3035,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       GET TIME STAMP FIELD mv_arrived.
       run_script( ).
       stop = hndl_script_buttons( mv_stack_changed ).
+      IF stop_before_rfc( ) = abap_true.
+        stop = abap_true.
+        CLEAR m_f6_level.
+        IF mo_window->m_debug_button = 'F8'.
+          mv_depth_keep = abap_true.
+        ENDIF.
+      ENDIF.
       READ TABLE mo_window->mt_stack INDEX 1 INTO stack.
       IF mo_window->m_visualization IS NOT INITIAL AND stack-stacklevel <> lv_displayed_stack.
         mo_window->show_stack( ).
@@ -3028,14 +3096,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     "when the Vars History (VARHIST) button is off, do not touch the variable
     "trees at all - neither recompute them nor refresh the cl_salv_tree controls
-    IF mo_window->m_varhist IS NOT INITIAL.
+    IF mo_window->m_varhist IS NOT INITIAL AND mv_unrecorded IS INITIAL.
       show_variables( CHANGING it_var = mt_state ).
       set_selected_vars( ).
     ENDIF.
     mo_window->set_program( mo_window->m_prg-include ).
     mo_window->set_program_line( mo_window->m_prg-line ).
     mo_window->show_stack( ).
-    IF mo_window->m_varhist IS NOT INITIAL.
+    IF mo_window->m_varhist IS NOT INITIAL AND mv_unrecorded IS INITIAL.
       mo_tree_imp->display( ).
       mo_tree_local->display( ).
       mo_tree_exp->display( ).
@@ -3059,6 +3127,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD live_run.
+
+    IF mo_window->mv_rec_paused = abap_true.
+      MESSAGE 'Turn REC ON to start a live trace' TYPE 'S'.
+      RETURN.
+    ENDIF.
 
     DATA: stop        TYPE xfeld,
           lv_last_key TYPE string,
@@ -3087,6 +3160,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
       ADD 1 TO guard.
 
+      IF stop_before_rfc( ) = abap_true.
+        stop = abap_true.
+      ENDIF.
       "stop when we land on a user breakpoint
       READ TABLE mo_window->mt_breaks
         WITH KEY inclnamesrc = mo_window->m_prg-include
@@ -3245,7 +3321,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           full_name  TYPE string.
 
     CHECK m_hist_step = m_step.
+    CHECK mv_unrecorded IS INITIAL.
     IF mo_window IS BOUND.
+      CHECK mo_window->mv_rec_paused IS INITIAL.
       CHECK mo_window->m_direction IS INITIAL.
     ENDIF.
     IF ir_up IS SUPPLIED.

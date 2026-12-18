@@ -127,8 +127,11 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
 
     DATA: m_version              TYPE x, " 0 - alpha, 01 - beta
           m_history              TYPE x,
+          mv_rec_paused          TYPE abap_bool,
           m_visualization        TYPE x,
           m_varhist              TYPE x,
+          m_skip_rfc             TYPE x VALUE '01',
+          m_stop_rfc             TYPE x,
           mv_hide_variables      TYPE abap_bool,
           mv_hide_stack          TYPE abap_bool,
           m_include_std_objects  TYPE x,
@@ -604,8 +607,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
           events TYPE cntl_simple_events,
           event  LIKE LINE OF events.
 
-    "the switches - visualization, both histories, Z/standard, engine and
-    "the script breakpoints - live in the settings popup, not here
     button  = VALUE #(
      ( function = 'SETTINGS' icon = CONV #( icon_tools ) quickinfo = 'Recording and engine settings' text = 'Settings' )
      ( function = 'STAT' text = 'Stat' quickinfo = 'Step timings and executed source, slowest first' )
@@ -613,6 +614,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'CPYCTX' icon = CONV #( icon_system_copy ) quickinfo = 'Put the same debug context on the clipboard instead of writing a file' text = 'To buffer' )
      ( function = 'PLAN' icon = CONV #( icon_system_paste ) quickinfo = 'Read a recording plan from the clipboard: depth, calls to skip, calls to record deeper' text = 'Plan' )
      ( butn_type = 3  )
+     ( function = 'RECHIST' text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
+       quickinfo = 'Pause or resume stack and variable recording' )
+     ( function = 'SKIPONCE' text = 'Skip once' quickinfo = 'One SAP F6 without recording stack or variables' )
      ( function = 'F5' icon = CONV #( icon_debugger_step_into ) quickinfo = 'Step into' text = 'Step into' )
      ( function = 'F6' icon = CONV #( icon_debugger_step_over ) quickinfo = 'Step over' text = 'Step over' )
      ( function = 'F7' icon = CONV #( icon_debugger_step_out ) quickinfo = 'Step out' text = 'Step out' )
@@ -1333,6 +1337,21 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
       WHEN 'CPYCTX'.
         copy_context( ).
+        RETURN.
+
+      WHEN 'RECHIST'.
+        mv_rec_paused = xsdbool( mv_rec_paused IS INITIAL ).
+        mo_toolbar->set_button_info( fcode = 'RECHIST'
+          text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
+          quickinfo = 'Pause or resume stack and variable recording' ).
+        RETURN.
+
+      WHEN 'SKIPONCE'.
+        IF m_direction IS INITIAL AND mo_debugger->m_hist_step = mo_debugger->m_step.
+          mo_debugger->make_step( ).
+        ELSE.
+          MESSAGE 'Skip once is available only at the live position' TYPE 'S'.
+        ENDIF.
         RETURN.
 
       WHEN 'SETTINGS'.

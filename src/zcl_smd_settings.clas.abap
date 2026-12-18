@@ -61,7 +61,7 @@ CLASS zcl_smd_settings IMPLEMENTATION.
 
     mo_box = create( i_name  = 'Smart Debugger settings'
                      i_width = 760
-                     i_hight = 280 ).
+                     i_hight = 305 ).
     IF mo_box IS NOT BOUND.
       RETURN.
     ENDIF.
@@ -101,6 +101,14 @@ CLASS zcl_smd_settings IMPLEMENTATION.
         name = 'Variables history'
         flag = boolc( io_window->m_varhist IS NOT INITIAL )
         info = 'Record every variable change - needed for the history search' )
+      ( id   = 'STOPRFC'
+        name = 'Stop before RFC calls'
+        flag = boolc( io_window->m_stop_rfc IS NOT INITIAL )
+        info = 'Pause before CALL FUNCTION ... DESTINATION during recording. F5 enters, Skip once steps over' )
+      ( id   = 'SKIPRFC'
+        name = 'Step over RFC calls (F6)'
+        flag = boolc( io_window->m_skip_rfc IS NOT INITIAL )
+        info = 'Execute CALL FUNCTION ... DESTINATION with F6 even when stepping with F5' )
       ( id   = 'INCLSTD'
         name = 'Include standard object instances'
         flag = boolc( io_window->m_include_std_objects IS NOT INITIAL )
@@ -209,6 +217,10 @@ CLASS zcl_smd_settings IMPLEMENTATION.
           mo_window->m_history = lv_on.
         WHEN 'VARHIST'.
           mo_window->m_varhist = lv_on.
+        WHEN 'STOPRFC'.
+          mo_window->m_stop_rfc = lv_on.
+        WHEN 'SKIPRFC'.
+          mo_window->m_skip_rfc = lv_on.
         WHEN 'INCLSTD'.
           mo_window->m_include_std_objects = lv_on.
         WHEN 'CODE'.
