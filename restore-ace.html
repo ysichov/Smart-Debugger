@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>Smart Debugger · Восстановление ACE</title>
+<style>
+body{max-width:620px;margin:10vh auto;padding:24px;font:16px/1.55 system-ui;color:#163348;background:#f3f7fa}
+main{background:white;border:1px solid #cad8e2;border-radius:16px;padding:32px}
+h1{font-size:26px;line-height:1.2}small{color:#45677d}input{width:100%;margin:16px 0}
+button,a{font:inherit;color:white;background:#075f78;padding:10px 16px;border-radius:8px;border:0;cursor:pointer;text-decoration:none}
+button:disabled{opacity:.5}p{overflow-wrap:anywhere}
+</style>
+<main><small>SMART DEBUGGER / ACE</small><h1>Восстановление трассы</h1>
+<p>Выберите части одной записи начиная с шага 1. Порядок файлов не важен. Если последний файл повреждён, выберите только завершённые части до него.</p>
+<input id="files" type="file" multiple accept=".json" aria-label="Части трассы">
+<button id="join">Проверить и объединить</button>
+<p id="status" role="status"></p><a hidden id="save" download="ACE-restored.json">Сохранить JSON</a>
+<p><small>Файлы обрабатываются в этом окне без отправки по сети. Результат содержит значения переменных.</small></p></main>
+<script>
+async function merge(files) {
+  const parts = files.map(file => {
+    const m = /^(.+)\.(\d+)-(\d+)\.json$/i.exec(file.name);
+    if (!m) throw Error('Неизвестное имя части — ' + file.name);
+    return {file, prefix:m[1], first:Number(m[2]), last:Number(m[3])};
+  }).sort((a,b)=>a.first-b.first);
+  if (!parts.length) throw Error('Выберите файлы Backup.');
+  let result, next=1;
+  for (const {file,prefix,first,last} of parts) {
+    if (prefix!==parts[0].prefix) throw Error('Выбраны разные записи.');
+    if(first!==next || last<first) throw Error('Ожидался шаг '+next+' перед файлом '+file.name);
+    let s;
+    try { s=JSON.parse(await file.text()).SESSION; } catch { throw Error('Не удалось прочитать '+file.name); }
+    if (s?.FORMAT!=='ace-session/1'||!Array.isArray(s.STEPS)||!Array.isArray(s.CHANGES)||
+        s.STEPS.length!==last-first+1||s.STEPS.some((x,i)=>Number(x.STEP)!==first+i)||
+        s.CHANGES.some(x=>!(Number(x.STEP)>=first&&Number(x.STEP)<=last))) throw Error('Проверьте данные в '+file.name);
+    if(!result) result={...s,STEPS:[],CHANGES:[]};
+    if(result.SYSTEM!==s.SYSTEM||result.CLIENT!==s.CLIENT) throw Error('Различаются системы или манданты.');
+    for(const step of s.STEPS) result.STEPS.push(step);
+    for(const change of s.CHANGES) result.CHANGES.push(change);
+    next=last+1;
+  }
+  return {SESSION:result};
+}
+const pick=document.querySelector('#files'), btn=document.querySelector('#join'), link=document.querySelector('#save'), msg=document.querySelector('#status');
+function reset(){ if(link.href) URL.revokeObjectURL(link.href); link.removeAttribute('href'); link.hidden=true; msg.textContent=''; }
+pick.onchange=reset;
+btn.onclick=async()=>{
+  reset(); btn.disabled=pick.disabled=true;
+  try {
+    const output=await merge(Array.from(pick.files));
+    link.href=URL.createObjectURL(new Blob([JSON.stringify(output)],{type:'application/json'}));
+    link.hidden=false;
+    msg.textContent='Шагов — '+output.SESSION.STEPS.length+'. Изменений — '+output.SESSION.CHANGES.length+'.';
+  } catch(e){ msg.textContent=e.message; }
+  finally {btn.disabled=pick.disabled=false;}
+};
+</script></html>

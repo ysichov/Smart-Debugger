@@ -143,6 +143,14 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     METHODS publish IMPORTING state TYPE string detail TYPE string OPTIONAL.
     METHODS collect RAISING cx_static_check cx_dynamic_check.
     METHODS run_to IMPORTING resume TYPE abap_bool DEFAULT abap_true RAISING cx_static_check cx_dynamic_check.
+    TYPES: BEGIN OF ty_rfc_source,
+             incl TYPE tpda_include,
+             calls TYPE HASHED TABLE OF i WITH UNIQUE KEY table_line,
+             statements TYPE zcl_smd_rfc_stack=>tt_statements,
+           END OF ty_rfc_source.
+    DATA rfc_sources TYPE HASHED TABLE OF ty_rfc_source WITH UNIQUE KEY incl.
+    DATA rfc_serial TYPE i.
+    METHODS prepare_rfc IMPORTING frame TYPE ty_frame RETURNING VALUE(token) TYPE string.
     METHODS advance IMPORTING action TYPE ui_func RAISING cx_static_check cx_dynamic_check.
     METHODS step IMPORTING command TYPE i RAISING cx_static_check cx_dynamic_check.
     DATA control TYPE REF TO cl_tpda_control.
@@ -151,7 +159,7 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_debugger_base.
     METHODS capture_stop IMPORTING frame TYPE ty_frame.
     METHODS export_history.
     DATA reason TYPE string.
-    METHODS read_root IMPORTING var_name TYPE string.
+    METHODS read_mcp_root IMPORTING var_name TYPE string.
     METHODS add_variable IMPORTING var_name TYPE string
                                    component_info TYPE tpda_scr_quick_info OPTIONAL.
     METHODS read_values IMPORTING frame TYPE ty_frame.
@@ -186,6 +194,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     DATA buttons TYPE ttb_button.
     buttons = VALUE #( ( function = 'SMD_MCP_V1' text = 'MCP | Refresh' )
                        ( function = 'STAT' text = 'Stat' quickinfo = 'Step timings and executed source' )
+                       ( function = 'ACE_BACKUP' text = 'Backup' quickinfo = 'Save ACE parts from the current command onward' )
+                       ( function = 'ACE_RESTORE' text = 'Restore' quickinfo = 'View ACE JSON or Backup parts' )
                        ( function = 'PROMPT' text = 'F8 Prompt' )
                        ( function = 'COPY' text = 'Copy' )
                        ( function = 'F5' text = 'F5 Into' )
@@ -223,6 +233,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD on_click.
     CHECK busy = abap_false AND output IS BOUND.
+    IF fcode = 'ACE_BACKUP' OR fcode = 'ACE_RESTORE'.
+      trace_tools( fcode = fcode parent = box ).
+      RETURN.
+    ENDIF.
     IF fcode = 'STAT'.
       IF stats IS NOT BOUND.
         CREATE OBJECT stats.
@@ -264,6 +278,16 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         IF fcode = 'SET_BREAKPOINT'.
           run_to( resume = abap_false ).
         ELSEIF fcode <> 'SMD_MCP_V1'.
+          "Do not discard the previous block if a backup write failed.
+          IF backup_trace( force_save = abap_true ) = abap_true.
+            reason = 'backup_failed'.
+            CLEAR offline.
+            publish( state = 'stopped' detail = 'Backup failed. Retry before moving.' ).
+            CLEAR busy.
+            RETURN.
+          ENDIF.
+          ADD saved_step TO backup_offset.
+          CLEAR: saved_step, saved_history.
           DATA(lv_moved) = abap_true.
           DATA(lt_before) = snapshot-stack.
           "One trace per movement command. Refresh preserves the last trace.
@@ -298,6 +322,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
             WHEN OTHERS.
               advance( fcode ).
           ENDCASE.
+        ENDIF.
+        IF lv_moved = abap_true AND reason <> 'backup_failed' AND backup_trace( force_save = abap_true ) = abap_true.
+          reason = 'backup_failed'.
         ENDIF.
         publish( COND #( WHEN ended = abap_true THEN `ended` ELSE `stopped` ) ).
       CATCH cx_root INTO DATA(error).
@@ -645,13 +672,63 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       AND frame-eventname <> 'SYSTEM-EXIT' AND is_z_or_custom_code( frame-program ) = abap_true THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
+  METHOD prepare_rfc.
+    "No editor in MCP. Scan each include just once, ignoring comments and literals.
+    CHECK frame-include IS NOT INITIAL AND frame-line > 0 AND frame-eventtype <> 'RFC'.
+    READ TABLE rfc_sources WITH TABLE KEY incl = frame-include ASSIGNING FIELD-SYMBOL(<src>).
+    IF sy-subrc <> 0.
+      INSERT VALUE #( incl = frame-include ) INTO TABLE rfc_sources ASSIGNING <src>.
+      DATA source_lines TYPE string_table.
+      DATA tokens TYPE STANDARD TABLE OF stokes WITH EMPTY KEY.
+      DATA statements TYPE STANDARD TABLE OF sstmnt WITH EMPTY KEY.
+      TRY.
+          READ REPORT frame-include INTO source_lines.
+          CHECK sy-subrc = 0.
+          SCAN ABAP-SOURCE source_lines TOKENS INTO tokens STATEMENTS INTO statements.
+          CHECK sy-subrc = 0.
+        CATCH cx_root.
+          RETURN.
+      ENDTRY.
+      LOOP AT statements INTO DATA(stmt).
+        CHECK stmt-from > 0.
+        READ TABLE tokens INDEX stmt-from INTO DATA(head).
+        CHECK sy-subrc = 0.
+        APPEND VALUE #( line = head-row name = head-str ) TO <src>-statements.
+        CHECK head-str = 'CALL' AND stmt-to >= stmt-from + 3.
+        READ TABLE tokens INDEX stmt-from + 1 INTO DATA(kind).
+        CHECK sy-subrc = 0 AND kind-str = 'FUNCTION'.
+        LOOP AT tokens INTO DATA(word) FROM stmt-from + 3 TO stmt-to.
+          IF word-str = 'DESTINATION'.
+            INSERT CONV i( head-row ) INTO TABLE <src>-calls.
+            EXIT.
+          ENDIF.
+          IF word-str = 'STARTING' OR word-str = 'BACKGROUND' OR word-str = 'EXPORTING'
+             OR word-str = 'IMPORTING' OR word-str = 'TABLES' OR word-str = 'CHANGING'.
+            EXIT.
+          ENDIF.
+        ENDLOOP.
+      ENDLOOP.
+    ENDIF.
+    CHECK line_exists( <src>-calls[ table_line = frame-line ] ).
+    ADD 1 TO rfc_serial.
+    IF arm_return( caller = CORRESPONDING #( frame ) call_id = rfc_serial statements = <src>-statements ) = abap_true.
+      token = |{ rfc_serial }|.
+    ELSE.
+      token = 'OVER'.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD advance.
     CHECK action = 'F5' OR action = 'F6' OR action = 'F7' OR action = 'F8'.
     DATA breaks TYPE tpda_bp_persistent_it.
     DATA initial_depth TYPE i.
     DATA frame TYPE ty_frame.
     DATA skip TYPE abap_bool.
-    initial_depth = snapshot-stack[ 1 ]-stacklevel.
+    frame = snapshot-stack[ 1 ].
+    initial_depth = frame-stacklevel.
+    DATA logical TYPE zcl_smd_appl=>tt_stack.
+    DATA call_token TYPE string.
+    DATA bridge_steps TYPE i.
     breaks = cl_tpda_script_bp_services=>get_all_bps( ).
 
     CLEAR estimated_bytes.
@@ -686,9 +763,29 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       ELSE.
         start_timing( ).
       ENDIF.
-      IF skip = abap_true.
-        step( cl_tpda_script_debugger_ctrl=>debug_step_out ).
+      CLEAR: call_token, mv_return_hit.
+      IF mv_rfc_bridge = abap_true.
+        ADD 1 TO bridge_steps.
+        IF bridge_steps > 4.
+          reason = 'rfc_stalled'.
+          RETURN.
+        ENDIF.
       ELSE.
+        CLEAR bridge_steps.
+        IF skip = abap_false.
+          call_token = prepare_rfc( frame ).
+        ENDIF.
+      ENDIF.
+      IF skip = abap_true AND mv_rfc_bridge = abap_false AND mo_rfc_stack IS BOUND
+         AND mo_rfc_stack->is_bottom( ) = abap_false.
+        mv_last_command = 'F7'.
+        step( cl_tpda_script_debugger_ctrl=>debug_step_out ).
+      ELSEIF call_token = 'OVER'.
+        CLEAR call_token.
+        mv_last_command = 'F6'.
+        step( cl_tpda_script_debugger_ctrl=>debug_step_over ).
+      ELSE.
+        mv_last_command = 'F5'.
         step( cl_tpda_script_debugger_ctrl=>debug_step_into ).
       ENDIF.
       IF ended = abap_true.
@@ -709,20 +806,34 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         ENDIF.
         RETURN.
       ENDIF.
+      MOVE-CORRESPONDING frames TO logical.
+      join_stack( EXPORTING i_call = call_token CHANGING ct_stack = logical ).
+      IF mv_return_hit = abap_true.
+        "Drop released temporary breakpoints from the per-command snapshot.
+        breaks = cl_tpda_script_bp_services=>get_all_bps( ).
+      ENDIF.
+      IF mv_rfc_bridge = abap_true AND action <> 'F5'
+         AND NOT line_exists( breaks[ inclnamesrc = current-include linesrc = current-line ] ).
+        CONTINUE.
+      ENDIF.
       IF flow_mode = abap_false.
         timing_arrived( steps_only ).
       ENDIF.
-      MOVE-CORRESPONDING current TO frame.
+      MOVE-CORRESPONDING logical[ 1 ] TO frame.
       CLEAR: snapshot-variables, snapshot-truncated, snapshot-message.
       IF steps_only = abap_false.
         read_values( frame ).
       ENDIF.
       IF flow_mode = abap_true.
-        MOVE-CORRESPONDING frames TO flow_frames.
+        MOVE-CORRESPONDING logical TO flow_frames.
         capture_flow( flow_frames ).
       ELSE.
         capture_stop( frame ).
         timing_saved( ).
+        IF backup_trace( ) = abap_true.
+          reason = 'backup_failed'.
+          RETURN.
+        ENDIF.
       ENDIF.
       IF trace_target-line > 0 AND frame-program = trace_target-progname
          AND frame-include = trace_target-inclname AND frame-line = trace_target-line.
@@ -899,7 +1010,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD collect.
     DATA(frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
-    MOVE-CORRESPONDING frames TO snapshot-stack.
+    DATA logical TYPE zcl_smd_appl=>tt_stack.
+    MOVE-CORRESPONDING frames TO logical.
+    IF logical IS NOT INITIAL.
+      join_stack( EXPORTING i_call = `` CHANGING ct_stack = logical ).
+    ENDIF.
+    MOVE-CORRESPONDING logical TO snapshot-stack.
     READ TABLE snapshot-stack INDEX 1 INTO DATA(frame).
     IF sy-subrc <> 0.
       snapshot-status = 'ended'.
@@ -927,17 +1043,17 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     "Keep the same names as the full Smart Debugger history.
     DATA(system_fields) = ctx_syst_keep( ).
     LOOP AT system_fields INTO DATA(system_field).
-      read_root( system_field-low ).
+      read_mcp_root( system_field-low ).
     ENDLOOP.
     TRY.
         DATA(locals) = cl_tpda_script_data_descr=>locals( ).
         LOOP AT locals INTO DATA(local).
-          read_root( local-name ).
+          read_mcp_root( local-name ).
         ENDLOOP.
         IF frame-eventtype = 'EVENT'.
           DATA(globals) = cl_tpda_script_data_descr=>globals( ).
           LOOP AT globals INTO DATA(global).
-            read_root( global-name ).
+            read_mcp_root( global-name ).
           ENDLOOP.
         ENDIF.
       CATCH cx_root INTO DATA(error).
@@ -945,7 +1061,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     ENDTRY.
   ENDMETHOD.
 
-  METHOD read_root.
+  METHOD read_mcp_root.
     DATA before TYPE i.
     DATA after TYPE i.
     DATA(count_before) = lines( names ).
@@ -1043,6 +1159,14 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_close.
+    IF ended = abap_false.
+      release_return( ).
+    ENDIF.
+    IF restore_view IS BOUND.
+      restore_view->on_box_close( box ).
+      CLEAR: restore_view, stats, output, bar, box.
+      RETURN.
+    ENDIF.
     IF stats IS BOUND.
       stats->on_box_close( box ).
       CLEAR stats.

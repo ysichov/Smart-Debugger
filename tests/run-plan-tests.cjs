@@ -7,8 +7,8 @@ const [modules, core] = process.argv.slice(2).map(p => path.resolve(p));
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'smd-plan-')));
 const input = path.join(dir, 'src');
 fs.mkdirSync(input);
-for (const part of ['abap', 'testclasses.abap', 'xml']) {
-  const name = 'zcl_smd_record_plan.clas.' + part;
+for (const part of ['record_plan', 'rfc_stack'].flatMap(c => ['abap', 'testclasses.abap', 'xml'].map(e => c + '.clas.' + e))) {
+  const name = 'zcl_smd_' + part;
   // The data element PROGRAM is not in open-abap-core.
   fs.writeFileSync(path.join(input, name), fs.readFileSync(path.join(__dirname, '..', 'src', name), 'utf8').replace('TYPE program.', 'TYPE c LENGTH 40.'));
 }

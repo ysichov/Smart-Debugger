@@ -230,7 +230,7 @@ every 10,000 with `Variables history` off. **Stop here** stops at the current li
 | `Beta engine` | Re-reads the variables on every step: slower, more precise. The default engine reads explicit targets and skips unknown statements. Indirect changes can be missed. Use Beta for a more complete recording | Off |
 | `Script breakpoints` | Stop inside the debugger script itself — for developing Smart Debugger, not for debugging your program | Off |
 | `Stop after steps` | `Continue` (F8) stops after this many recorded steps; press it again to go on. `0`: no limit, only the confirmation question during long runs | 1000 |
-| `Stack depth` | How many calls below the block where you start `Continue`, `Step over` or `Step out` are recorded. `0`: this block only, every call in it runs as F6; `1`: also the routines it calls, with their own calls run as F6. The recording stops when the block ends. Break-points inside a skipped call still stop the program. `Step into` always steps in. Empty: no limit. Needs `Stack history` | 0 |
+| `Stack depth` | How many calls below the block where you start `Continue`, `Step over` or `Step out` are recorded. `0`: this block only, every call in it runs as F6; `1`: also the routines it calls, with their own calls run as F6. The recording stops when the block ends. Break-points inside a skipped call still stop the program. `Step into` always steps in. Empty: no limit. A function called with `DESTINATION` counts as one call below its caller. Needs `Stack history` | 0 |
 
 ---
 
@@ -438,6 +438,14 @@ to 40 characters. Other values are cut at 200 characters. Every cut is marked in
 
 The text contains source code and business data. Check it before you send it anywhere.
 
+### Local trace backup
+
+In the interactive script, select **Backup** before a long run. Choose a new local filename prefix in a protected folder. The files contain source code and variable values. Backup starts with the existing history, then writes up to 1,000 new steps per JSON part and saves the remainder at a Continue stop. Click **Backup** again to flush and turn it off. A session timeout can still lose the unfinished part. Normal Save and Copy still export the whole recording.
+
+In Smart Debugger, select **Restore** next to **Backup**. Select one complete ACE JSON or all finished parts of one recording starting at step 1. The read-only SAP GUI window shows the recorded source line and changes at each step. Use the slider, step number or Find next to navigate. The active recording stays separate.
+
+To merge parts outside SAP, open [restore-ace.html](restore-ace.html) locally, select all completed parts from step 1 for one prefix and save the merged ACE JSON. The page works offline. This restores the recording for replay, not the SAP session.
+
 ### Recording plan
 
 Find a cause with several small recordings instead of one large one. Nothing but the clipboard is needed.
@@ -507,6 +515,21 @@ AI assistant  ──MCP──  SAP-GUI-MCP  ──SAP GUI Scripting──  Z_SMA
   the stack, the source around the line, the variables and the recorded changes as JSON.
 - **[SAP-GUI-MCP](https://github.com/ysichov/SAP-GUI-MCP)** is the MCP server: a Windows program that
   starts the script, presses its buttons and reads the result.
+
+### Recording across MCP commands
+
+**Save JSON** and **Save TXT** include accumulated command segments in the current session.
+Each movement starts a fresh working block. Refresh and Page preserve it.
+Enable **Backup** before tracing to keep the current block and subsequent recorded steps
+on disk. MCP writes ACE parts every 1000 recorded positions and at command boundaries.
+File numbering continues across commands and includes the initial position of each trace.
+Earlier segments remain available through Save JSON and Save TXT.
+**Restore** opens ACE files read-only. Select all consecutive parts starting at 1.
+The MCP Save JSON segment array uses a separate format.
+
+For synchronous RFC calls, MCP tries to set a temporary breakpoint after the call
+and steps through the RFC return frame. If it cannot secure a return position,
+it steps over the call.
 
 ### Step timings in the MCP panel
 
@@ -602,6 +625,7 @@ src/
   z_smart_debugger_mcp.prog.abap         debugger script for AI assistants
   z_smd_mcp_standalone.prog.abap         single-file variant of it
   zcl_smd_debugger_base.clas.abap        step engine, history, watchpoints
+  zcl_smd_rfc_stack.clas.abap            stack levels across an RFC
   zcl_smd_window.clas.abap               main window, toolbar, source viewer, export
   zcl_smd_settings.clas.abap             settings window
   zcl_smd_rtti_tree.clas.abap            variable trees (RTTI based)

@@ -106,6 +106,7 @@ CLASS zcl_smd_appl DEFINITION PUBLIC CREATE PUBLIC.
              program    TYPE tpda_program,
              include    TYPE tpda_include,
            END OF t_stack,
+           tt_stack TYPE STANDARD TABLE OF t_stack WITH DEFAULT KEY,
 
            BEGIN OF t_step_counter,
              step       TYPE i,

@@ -44,7 +44,7 @@ mo_window TYPE REF TO zcl_history, m_direction TYPE abap_bool, m_live_srch_on TY
 ${base.slice(base.indexOf('    CLASS-METHODS collect_hist_leaves'),base.indexOf('      "evaluates the armed')).trim().slice(0,-1)}.
 METHODS: ${base.slice(base.indexOf('      crit_cond_matches IMPORTING'),base.indexOf('    DATA: mt_live_srch'))}
 METHODS: search_hist IMPORTING it_crit TYPE tt_hist_crit RETURNING VALUE(rt_hits) TYPE tt_hist_hits,
-restore_tab_hist IMPORTING is_hist TYPE t_value RETURNING VALUE(rr_tab) TYPE REF TO data,
+restore_tab_hist IMPORTING is_hist TYPE t_value history_index TYPE i OPTIONAL RETURNING VALUE(rr_tab) TYPE REF TO data,
 hist_same_var IMPORTING is_a TYPE t_value is_b TYPE t_value RETURNING VALUE(r_same) TYPE abap_bool,
 capture_stop IMPORTING frame TYPE ty_frame, export_history,
 note_activation, record_step IMPORTING i_marker TYPE i OPTIONAL i_last TYPE abap_bool OPTIONAL,
@@ -148,8 +148,12 @@ METHOD replay.
  DATA(restored) = h->restore_tab_hist( h->mt_vars_hist[ lines( h->mt_vars_hist ) ] ).
  ASSIGN restored->* TO FIELD-SYMBOL(<actual>).
  cl_abap_unit_assert=>assert_equals( exp = <rows> act = <actual> ).
+ DATA(last_index) = lines( h->mt_vars_hist ).
  CLEAR <rows>.
  h->capture_stop( pos ).
+ DATA(saved) = h->restore_tab_hist( is_hist = h->mt_vars_hist[ last_index ] history_index = last_index ).
+ ASSIGN saved->* TO FIELD-SYMBOL(<saved>).
+ cl_abap_unit_assert=>assert_equals( exp = <actual> act = <saved> ).
  h->export_history( ).
  cl_abap_unit_assert=>assert_equals( exp = 5 act = lines( h->snapshot-tables ) ).
  cl_abap_unit_assert=>assert_equals( exp = 2 act = h->snapshot-tables[ 2 ]-delta_from ).

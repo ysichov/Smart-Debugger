@@ -7,7 +7,7 @@ They can run with ABAP Unit on SAP, or locally with:
 node tests/run-origin-tests.cjs <node_modules-directory> <open-abap-core-directory>
 ```
 
-The recording plan (`ZCL_SMD_RECORD_PLAN`) has its own runner with the same arguments:
+The recording plan (`ZCL_SMD_RECORD_PLAN`) and the stack levels across an RFC (`ZCL_SMD_RFC_STACK`) have their own runner with the same arguments:
 `node tests/run-plan-tests.cjs <node_modules-directory> <open-abap-core-directory>`.
 
 The Node modules directory must contain `@abaplint/transpiler-cli` and

@@ -107,6 +107,13 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mv_f7_stop        TYPE xfeld,
           m_f6_level        TYPE i,
           mo_plan           TYPE REF TO zcl_smd_record_plan, "places to skip or to record deeper
+          mo_rfc_stack      TYPE REF TO zcl_smd_rfc_stack, "stack levels across a called session
+          mt_rfc_log        TYPE string_table, "how the steps went through called sessions, for Copy TXT
+          mv_last_command   TYPE string,
+          mt_returns        TYPE zcl_smd_rfc_stack=>tt_guards,
+          mv_return_hit     TYPE abap_bool,
+          mv_rfc_bridge     TYPE abap_bool,
+          mv_bridge_repeats TYPE i,
           m_depth_base      TYPE i,        "stack level the recorded depth is counted from, 0 - not known yet
           mv_depth_keep     TYPE abap_bool, "Continue was cut short - the next one counts from the same level
           m_target_stack    TYPE i,
@@ -160,6 +167,25 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       "! The plan of the recording - always there, active once one was read.
       plan RETURNING VALUE(ro_plan) TYPE REF TO zcl_smd_record_plan,
       current_level RETURNING VALUE(rv_level) TYPE i,
+      "! Gives the stack of a stop levels that go on across an RFC.
+      join_stack IMPORTING i_call TYPE string OPTIONAL CHANGING ct_stack TYPE zcl_smd_appl=>tt_stack,
+      "! Names the step last recorded when its line is a call with DESTINATION.
+      remote_call RETURNING VALUE(rv_call) TYPE string,
+      "! The end of a called session lets its caller run on: stepping goes on
+      "! there only if a break-point stops it. These are removed on return.
+      arm_return IMPORTING caller TYPE zcl_smd_appl=>t_stack
+                           call_id TYPE i
+                           statements TYPE zcl_smd_rfc_stack=>tt_statements
+                 RETURNING VALUE(rv_safe) TYPE abap_bool,
+      catch_return RETURNING VALUE(rv_safe) TYPE abap_bool,
+      release_return IMPORTING i_last_only TYPE abap_bool DEFAULT abap_false,
+      has_moved RETURNING VALUE(rv_moved) TYPE xfeld,
+      "! Leaves a block nobody wants to record. The bottom of a called session
+      "! is stepped through: there is nothing to return to from it, and a step
+      "! out would run the whole called function unrecorded.
+      leave_block,
+      cross_rfc_bridge,
+      step_into,
       "! Distinguish functional calls from grouping and pure built-ins.
       may_call IMPORTING io_scan        TYPE REF TO cl_ci_scan
                          i_from         TYPE i
@@ -275,7 +301,21 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
     METHODS timing_read IMPORTING root TYPE string duration TYPE i.
     METHODS timing_saved.
     METHODS copy_trace_text IMPORTING iv_text TYPE string.
+    DATA restore_view TYPE REF TO zcl_smd_restore.
+    DATA backup_prefix TYPE string.
+    DATA saved_step TYPE i.
+    DATA saved_history TYPE i.
+    METHODS write_trace IMPORTING fcode TYPE syucomm lv_full TYPE string
+                                  first_step TYPE i DEFAULT 1
+                                  first_history TYPE i DEFAULT 1
+                                  last_step TYPE i OPTIONAL
+                        RETURNING VALUE(ok) TYPE abap_bool.
+    DATA backup_offset TYPE i.
+    METHODS trace_tools IMPORTING fcode TYPE ui_func parent TYPE REF TO cl_gui_dialogbox_container.
+    METHODS backup_trace IMPORTING force_save TYPE abap_bool DEFAULT abap_false
+                         RETURNING VALUE(failed) TYPE abap_bool.
     METHODS ace_value IMPORTING is_var TYPE zcl_smd_appl=>var_table
+                                history_index TYPE i OPTIONAL
                       RETURNING VALUE(rv_text) TYPE string.
 
     "The caller supplies MS_STACK and MS_STACK_PREV. No GUI access here.
@@ -409,6 +449,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
                          RETURNING VALUE(r_changed) TYPE xfeld,
 
       restore_tab_hist IMPORTING is_hist       TYPE zcl_smd_appl=>var_table
+                                 history_index TYPE i OPTIONAL
                        RETURNING VALUE(rr_tab) TYPE REF TO data.
 
     METHODS read_root IMPORTING i_name TYPE string
@@ -1359,11 +1400,17 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
       CLEAR vars_history.
 
+      DATA(lv_cursor) = 1.
       LOOP AT mt_steps INTO DATA(hist_steps) WHERE step <= hist_step.
         IF hist_steps-stacklevel < steps-stacklevel.
           DELETE vars_history WHERE leaf = 'LOCAL'.
         ENDIF.
-        LOOP AT vars_hist INTO DATA(hist) WHERE step = hist_steps-step.
+        LOOP AT vars_hist INTO DATA(hist) FROM lv_cursor.
+          IF hist-step > hist_steps-step.
+            EXIT.
+          ENDIF.
+          lv_cursor = sy-tabix + 1.
+          CHECK hist-step = hist_steps-step.
           IF m_debug IS NOT INITIAL. BREAK-POINT. ENDIF.
           IF  mo_tree_local->m_globals IS INITIAL AND hist-leaf = 'GLOBAL' OR hist-program <> steps-program.
             CONTINUE.
@@ -1564,6 +1611,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         READ TABLE mo_window->mt_stack INDEX 1 INTO ms_stack_prev.
 
         MOVE-CORRESPONDING stack TO mo_window->mt_stack.
+        join_stack( CHANGING ct_stack = mo_window->mt_stack ).
         READ TABLE mo_window->mt_stack INDEX 1 ASSIGNING FIELD-SYMBOL(<stack>).
         <stack>-step = m_step.
         ms_stack = <stack>.
@@ -1657,7 +1705,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ELSE.
           CLEAR mv_stack_changed.
         ENDIF.
-      CATCH cx_tpda_src_info.
+      CATCH cx_tpda_src_info INTO DATA(lo_no_source).
+        IF lines( mt_rfc_log ) < 300.
+          APPEND |after #{ m_step } { mv_last_command }: not recorded, { lo_no_source->get_text( ) }| TO mt_rfc_log.
+        ENDIF.
     ENDTRY.
 
     mo_tree_local->m_prg_info = mo_window->m_prg.
@@ -2226,6 +2277,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ELSEIF mo_window->m_debug_button IS NOT INITIAL.
       READ TABLE mo_window->mt_breaks WITH KEY inclnamesrc = mo_window->m_prg-include linesrc = mo_window->m_prg-line INTO DATA(gs_break).
       IF sy-subrc = 0.
+        APPEND |#{ m_step } stop: breakpoint { mo_window->m_prg-include }:{ mo_window->m_prg-line }| TO mt_rfc_log.
         stop = abap_true.
       ELSE.
 
@@ -2293,10 +2345,226 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD current_level.
+  METHOD join_stack.
+
+    DATA lt_frames TYPE zcl_smd_rfc_stack=>tt_frames.
+
+    MOVE-CORRESPONDING ct_stack TO lt_frames.
+
+    IF mo_rfc_stack IS NOT BOUND.
+      mo_rfc_stack = NEW #( ).
+    ENDIF.
+    DATA(lv_call) = i_call.
+    IF mo_window IS BOUND AND i_call IS NOT SUPPLIED.
+      lv_call = remote_call( ).
+    ENDIF.
+    DATA(lv_called) = mo_rfc_stack->is_called( ).
+    mo_rfc_stack->follow( it_stack = lt_frames i_call = lv_call ).
+
+    "only the ways in and out, the steps between them are in the recording
+    IF ( lv_call IS NOT INITIAL OR mo_rfc_stack->is_called( ) <> lv_called OR mo_rfc_stack->is_bottom( ) = abap_true )
+   AND lines( mt_rfc_log ) < 300.
+      READ TABLE ct_stack INDEX 1 INTO DATA(ls_top).
+      APPEND |after #{ m_step } { mv_last_command }: level { ls_top-stacklevel } as { mo_rfc_stack->level( CONV i( ls_top-stacklevel ) ) }| &&
+             | { ls_top-eventtype } { ls_top-eventname } { ls_top-program } { ls_top-include }:{ ls_top-line }| TO mt_rfc_log.
+    ENDIF.
+    LOOP AT ct_stack ASSIGNING FIELD-SYMBOL(<frame>).
+      <frame>-stacklevel = mo_rfc_stack->level( CONV i( <frame>-stacklevel ) ).
+    ENDLOOP.
+
+    IF mv_rfc_bridge = abap_true AND ct_stack IS NOT INITIAL.
+      DATA(ls_after) = ct_stack[ 1 ].
+      APPEND |RFC bridge { mv_last_command } -> { ls_after-eventtype } { ls_after-include }:{ ls_after-line }| TO mt_rfc_log.
+    ENDIF.
+    mv_rfc_bridge = zcl_smd_rfc_stack=>bridge_pair( lt_frames ).
+    IF mt_returns IS NOT INITIAL AND ct_stack IS NOT INITIAL.
+      DATA(ls_guard) = mt_returns[ lines( mt_returns ) ].
+      DATA(ls_here) = ct_stack[ 1 ].
+      IF mv_rfc_bridge = abap_false.
+        "Some kernels expose only the RFC frame at the caller's level.
+        mv_rfc_bridge = zcl_smd_rfc_stack=>at_bridge( guard = ls_guard top = CORRESPONDING #( ls_here )
+                                                     line = CONV i( ls_here-line ) ).
+      ENDIF.
+      IF zcl_smd_rfc_stack=>returned( guard = ls_guard top = CORRESPONDING #( ls_here )
+                                     line = CONV i( ls_here-line ) ) = abap_true.
+        CLEAR mv_rfc_bridge.
+        mv_return_hit = abap_true.
+        APPEND |RFC #{ ls_guard-step } returned via { mv_last_command } to { ls_here-include }:{ ls_here-line }| TO mt_rfc_log.
+        release_return( i_last_only = abap_true ).
+      ENDIF.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD remote_call.
+    CHECK mv_rfc_bridge = abap_false. "The waiting caller is not a new call.
+
+    READ TABLE mt_steps INDEX lines( mt_steps ) INTO DATA(ls_step).
+    CHECK sy-subrc = 0.
+    READ TABLE mo_window->mt_source WITH KEY include = ls_step-include INTO DATA(ls_source).
+    CHECK sy-subrc = 0 AND ls_source-scan IS BOUND.
+    READ TABLE ls_source-t_keytokens WITH KEY line = ls_step-line INTO DATA(ls_call).
+    CHECK sy-subrc = 0 AND ls_call-name = 'CALL' AND ls_call-from > 0.
+    READ TABLE ls_source-scan->tokens INDEX ls_call-from + 1 INTO DATA(ls_kind).
+    CHECK sy-subrc = 0 AND ls_kind-str = 'FUNCTION'.
+    LOOP AT ls_source-scan->tokens INTO DATA(ls_token) FROM ls_call-from TO ls_call-to.
+      IF ls_token-str = 'DESTINATION'.
+        rv_call = |{ ls_step-step }|.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD catch_return.
+    DATA lt_statements TYPE zcl_smd_rfc_stack=>tt_statements.
+    rv_safe = abap_true.
+    CHECK remote_call( ) IS NOT INITIAL.
+    READ TABLE mt_steps INDEX lines( mt_steps ) INTO DATA(ls_step).
+    READ TABLE mo_window->mt_source WITH KEY include = ls_step-include INTO DATA(ls_source).
+    MOVE-CORRESPONDING ls_source-t_keytokens TO lt_statements.
+    rv_safe = arm_return( caller = ms_stack call_id = m_step statements = lt_statements ).
+  ENDMETHOD.
+
+  METHOD arm_return.
+    DATA ls_target TYPE tpda_scr_bp_srcline.
+    rv_safe = abap_true.
+    CHECK NOT line_exists( mt_returns[ step = call_id ] ).
+    CLEAR rv_safe.
+    DATA ls_guard TYPE zcl_smd_rfc_stack=>ts_guard.
+    ls_guard-step = call_id.
+    ls_guard-caller = CORRESPONDING #( caller ).
+    ls_guard-call_line = caller-line.
+    DATA(lt_lines) = zcl_smd_rfc_stack=>next_lines( it_statements = statements i_line = CONV i( caller-line ) ).
+    LOOP AT lt_lines INTO DATA(lv_line).
+      TRY.
+          DATA(lt_breaks) = cl_tpda_script_bp_services=>get_all_bps( ).
+          "a break-point of the user there does the same and stays
+          IF line_exists( lt_breaks[ inclnamesrc = caller-include linesrc = lv_line ] ).
+            APPEND lv_line TO ls_guard-targets.
+            APPEND |RFC #{ call_id } existing breakpoint at { caller-include }:{ lv_line }| TO mt_rfc_log.
+            CONTINUE.
+          ENDIF.
+          ls_target-progname = caller-program.
+          ls_target-inclname = caller-include.
+          ls_target-line = lv_line.
+          DATA(lv_id) = cl_tpda_script_bp_services=>set_bp_source(
+            p_source = ls_target p_bpkind = cl_tpda_script_bp_services=>c_standard_bp ).
+          IF lv_id > 0.
+            APPEND lv_id TO ls_guard-owned.
+            APPEND lv_line TO ls_guard-targets.
+          ENDIF.
+          APPEND |return of #{ call_id } is awaited at { caller-include }:{ lv_line }, break-point { lv_id }| TO mt_rfc_log.
+        CATCH cx_root INTO DATA(lo_error).
+          APPEND |return of #{ call_id }: no break-point at { caller-include }:{ lv_line }, { lo_error->get_text( ) }| TO mt_rfc_log.
+      ENDTRY.
+    ENDLOOP.
+
+    IF ls_guard-targets IS NOT INITIAL.
+      APPEND ls_guard TO mt_returns.
+      rv_safe = abap_true.
+    ELSE.
+      APPEND |RFC #{ call_id }: no return breakpoint, stepping over with F6| TO mt_rfc_log.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD release_return.
+    WHILE mt_returns IS NOT INITIAL.
+      DATA(lv_last) = lines( mt_returns ).
+      DATA(ls_guard) = mt_returns[ lv_last ].
+      LOOP AT ls_guard-owned INTO DATA(lv_id).
+        TRY.
+            cl_tpda_script_bp_services=>delete_bp( lv_id ).
+          CATCH cx_root INTO DATA(lo_error).
+            APPEND |RFC #{ ls_guard-step } breakpoint { lv_id }: { lo_error->get_text( ) }| TO mt_rfc_log.
+        ENDTRY.
+      ENDLOOP.
+      DELETE mt_returns INDEX lv_last.
+      IF i_last_only = abap_true.
+        EXIT.
+      ENDIF.
+    ENDWHILE.
+  ENDMETHOD.
+
+  METHOD has_moved.
 
     TRY.
-        DATA(lt_stack) = cl_tpda_script_abapdescr=>get_abap_stack( ).
+        DATA(lt_frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
+        READ TABLE lt_frames INDEX 1 INTO DATA(ls_frame).
+        rv_moved = boolc( sy-subrc = 0 AND ( ls_frame-include <> ms_stack-include
+                                          OR ls_frame-line <> ms_stack-line
+                                          OR ls_frame-eventname <> ms_stack-eventname ) ).
+      CATCH cx_root.
+        CLEAR rv_moved.
+    ENDTRY.
+
+  ENDMETHOD.
+
+  METHOD leave_block.
+
+    current_level( ). "where the last step led to, recorded or not
+    CHECK mv_return_hit = abap_false.
+    IF mv_rfc_bridge = abap_true.
+      cross_rfc_bridge( ).
+      RETURN.
+    ENDIF.
+    IF mo_rfc_stack IS BOUND AND mo_rfc_stack->is_bottom( ) = abap_true.
+      step_into( ).
+    ELSE.
+      f7( ).
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD cross_rfc_bridge.
+    "The RFC pseudo-frame can remain visible for another debugger stop.
+    "Let the normal recording loop count each advance and check breakpoints.
+    IF mv_bridge_repeats >= 4.
+      APPEND |after #{ m_step } RFC frame unchanged after four F5 commands| TO mt_rfc_log.
+      CLEAR: is_step, mv_bridge_repeats.
+      RETURN.
+    ENDIF.
+    "Never step out of the suspended caller. Record the next stop before
+    "the Only-Z loop can issue another command against a different stack.
+    APPEND |after #{ m_step } RFC bridge: sending F5| TO mt_rfc_log.
+    CLEAR is_step.
+    step_into( ).
+    IF is_step = abap_true.
+      current_level( ).
+      IF mv_rfc_bridge = abap_true.
+        ADD 1 TO mv_bridge_repeats.
+      ELSE.
+        CLEAR mv_bridge_repeats.
+      ENDIF.
+    ELSE.
+      APPEND |RFC bridge F5 did not advance| TO mt_rfc_log.
+    ENDIF.
+    mv_return_hit = abap_true.
+  ENDMETHOD.
+
+  METHOD step_into.
+
+    TRY.
+        mv_last_command = `F5`.
+        CALL METHOD debugger_controller->debug_step
+          EXPORTING
+            p_command = cl_tpda_script_debugger_ctrl=>debug_step_into.
+        is_step = abap_true.
+      CATCH cx_tpda_scr_rtctrl_status .
+        "this may only say why it stopped, such as a break-point
+        is_step = has_moved( ).
+      CATCH cx_tpda_scr_rtctrl .
+    ENDTRY.
+
+  ENDMETHOD.
+
+  METHOD current_level.
+
+    DATA lt_stack TYPE zcl_smd_appl=>tt_stack.
+
+    TRY.
+        DATA(lt_frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
+        MOVE-CORRESPONDING lt_frames TO lt_stack.
+        join_stack( CHANGING ct_stack = lt_stack ).
         READ TABLE lt_stack INDEX 1 INTO DATA(ls_top).
         IF sy-subrc = 0.
           rv_level = ls_top-stacklevel.
@@ -2432,6 +2700,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD f5.
+    CLEAR mv_return_hit.
+    IF mv_rfc_bridge IS INITIAL.
+      CLEAR mv_bridge_repeats.
+    ENDIF.
+    IF mv_rfc_bridge = abap_true.
+      cross_rfc_bridge( ).
+      RETURN.
+    ENDIF.
 
     READ TABLE mo_window->mt_stack INTO DATA(stack) INDEX 1.
 
@@ -2453,7 +2729,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     IF mo_window->m_debug_button NE 'F5' AND mo_window->m_zcode IS NOT INITIAL.
       IF is_z_or_custom_code( stack-program ) = abap_false AND m_f6_level <> stack-stacklevel.
-        f7( ).
+        leave_block( ).
         RETURN.
       ENDIF.
     ENDIF.
@@ -2473,24 +2749,34 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                                  i_base    = m_depth_base
                                  i_depth   = mo_window->mv_stack_depth ).
     ENDIF.
-    IF lv_step = 'F7'.
-      f7( ).
+    IF lv_step = 'F5' AND catch_return( ) = abap_false.
+      f6( ).
+    ELSEIF mo_rfc_stack IS BOUND AND mo_rfc_stack->is_bottom( ) = abap_true.
+      step_into( ).
+    ELSEIF lv_step = 'F7'.
+      leave_block( ).
     ELSEIF lv_step = 'F6'.
       f6( ).
     ELSE.
-      TRY.
-          CALL METHOD debugger_controller->debug_step
-            EXPORTING
-              p_command = cl_tpda_script_debugger_ctrl=>debug_step_into.
-          is_step = abap_true.
-        CATCH cx_tpda_scr_rtctrl_status .
-        CATCH cx_tpda_scr_rtctrl .
-      ENDTRY.
+      step_into( ).
     ENDIF.
 
-    IF lv_limited = abap_true AND is_step = abap_true.
+    IF is_step = abap_true AND ( lv_limited = abap_true OR mt_returns IS NOT INITIAL
+                              OR ms_stack-eventtype = 'FUNCTION' ).
       DATA(lv_level) = current_level( ).
-      IF lv_level > 0 AND lv_level < m_depth_base.
+      IF mv_rfc_bridge = abap_true.
+        "A manual F5 must still be a single debugger command.
+        IF mo_window->m_debug_button <> 'F5' AND mv_return_hit = abap_false.
+          cross_rfc_bridge( ).
+        ENDIF.
+        RETURN.
+      ENDIF.
+      IF mv_return_hit = abap_true.
+        "A confirmed return belongs to this recording, even if SAP renumbered the stack.
+        RETURN.
+      ENDIF.
+      IF lv_limited = abap_true AND lv_level > 0 AND lv_level < m_depth_base.
+        APPEND |after #{ m_step } stop: left starting level { m_depth_base } at { lv_level }| TO mt_rfc_log.
         "the block is over: stop in its caller, before Only Z code runs on
         CLEAR: m_target_stack, m_f6_level, m_depth_base.
         m_is_find = abap_true.
@@ -2509,8 +2795,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "gets anywhere near this deep, so hitting the cap just means "give up
       "stepping out, stay where we are" instead of crashing.
       DO 200 TIMES.
+        IF mv_return_hit = abap_true.
+          EXIT.
+        ENDIF.
         IF is_z_or_custom_code( mo_window->m_prg-program ) = abap_false.
-          f7( ).
+          leave_block( ).
         ELSE.
           EXIT.
         ENDIF.
@@ -2563,11 +2852,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   METHOD f6.
 
     TRY.
+        mv_last_command = `F6`.
         CALL METHOD debugger_controller->debug_step
           EXPORTING
             p_command = cl_tpda_script_debugger_ctrl=>debug_step_over.
         is_step = abap_true.
       CATCH cx_tpda_scr_rtctrl_status .
+        "this may only say why it stopped, such as a break-point
+        is_step = has_moved( ).
       CATCH cx_tpda_scr_rtctrl .
     ENDTRY.
 
@@ -2576,11 +2868,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   METHOD f7.
 
     TRY.
+        mv_last_command = `F7`.
         CALL METHOD debugger_controller->debug_step
           EXPORTING
             p_command = cl_tpda_script_debugger_ctrl=>debug_step_out.
         is_step = abap_true.
       CATCH cx_tpda_scr_rtctrl_status .
+        "this may only say why it stopped, such as a break-point
+        is_step = has_moved( ).
       CATCH cx_tpda_scr_rtctrl .
     ENDTRY.
 
@@ -2588,6 +2883,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD f8.
 
+    mv_last_command = `F8`.
+    APPEND |after #{ m_step }: sending DEBUG_CONTINUE (F8), history disabled| TO mt_rfc_log.
     TRY.
         CALL METHOD debugger_controller->debug_step
           EXPORTING
@@ -2687,6 +2984,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "long uninterrupted runs (F6/F8) can spin through huge numbers of
       "statements; pause less often when variable history is disabled
       ADD 1 TO lv_ops.
+      DATA(lv_flush_backup) = COND abap_bool( WHEN mo_window->m_debug_button = 'F8'
+        AND ( stop = abap_true OR ( mo_window->mv_stop_steps > 0 AND lv_ops >= mo_window->mv_stop_steps ) )
+        THEN abap_true ELSE abap_false ).
+      IF backup_trace( force_save = lv_flush_backup ) = abap_true.
+        stop = mv_depth_keep = abap_true.
+        EXIT.
+      ENDIF.
       "Continue only: Step over and Step out have a target of their own, and
       "a stop on the way to it would leave them inside the called routine
       IF mo_window->m_debug_button = 'F8' AND mo_window->m_history IS NOT INITIAL
@@ -3374,6 +3678,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                    <ins> TYPE STANDARD TABLE.
 
     DATA(lv_pos) = lines( mt_vars_hist ).
+    IF history_index > 0 AND history_index <= lv_pos.
+      lv_pos = history_index.
+    ENDIF.
     WHILE lv_pos > 0.
       READ TABLE mt_vars_hist INDEX lv_pos ASSIGNING FIELD-SYMBOL(<past>).
       SUBTRACT 1 FROM lv_pos.
@@ -3921,6 +4228,189 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
   ENDMETHOD.
 
+  METHOD backup_trace.
+    CHECK backup_prefix IS NOT INITIAL.
+    WHILE saved_step < lines( mt_steps ).
+      IF force_save = abap_false AND lines( mt_steps ) - saved_step < 1000.
+        RETURN.
+      ENDIF.
+      DATA(first) = saved_step + 1.
+      DATA(last) = nmin( val1 = saved_step + 1000 val2 = lines( mt_steps ) ).
+      DATA(path) = |{ backup_prefix }.{ backup_offset + first }-{ backup_offset + last }.json|.
+      failed = abap_true.
+      TRY.
+          IF write_trace( fcode = 'ACE_BACKUP' lv_full = path first_step = first
+                          first_history = saved_history + 1 last_step = last ) = abap_false.
+            MESSAGE 'Backup failed. Recording paused. Check the destination and retry Backup.' TYPE 'I'.
+            RETURN.
+          ENDIF.
+        CATCH cx_root INTO DATA(problem).
+          DATA(reason) = problem->get_text( ).
+          MESSAGE reason TYPE 'I' DISPLAY LIKE 'E'.
+          RETURN.
+      ENDTRY.
+      saved_step = last.
+      failed = abap_false.
+    ENDWHILE.
+  ENDMETHOD.
+
+  METHOD trace_tools.
+    IF fcode = 'ACE_RESTORE'.
+      TRY.
+          IF restore_view IS NOT BOUND.
+            CREATE OBJECT restore_view.
+          ENDIF.
+          restore_view->show( parent ).
+        CATCH cx_root INTO DATA(restore_error).
+          DATA(restore_message) = restore_error->get_text( ).
+          MESSAGE restore_message TYPE 'I' DISPLAY LIKE 'E'.
+      ENDTRY.
+      RETURN.
+    ENDIF.
+    IF fcode = 'ACE_BACKUP'.
+      IF backup_prefix IS NOT INITIAL.
+        IF backup_trace( force_save = abap_true ) = abap_false.
+          CLEAR: backup_prefix, saved_step, saved_history, backup_offset.
+          MESSAGE 'Backup complete and switched off' TYPE 'S'.
+        ENDIF.
+        RETURN.
+      ENDIF.
+      DATA: base TYPE string, folder TYPE string, chosen TYPE string, action TYPE i.
+      GET TIME.
+      cl_gui_frontend_services=>file_save_dialog(
+        EXPORTING window_title = 'Backup including variable values - choose local file prefix'
+                  default_file_name = |ACE-{ sy-datum }-{ sy-uzeit }|
+        CHANGING filename = base path = folder fullpath = chosen user_action = action
+        EXCEPTIONS OTHERS = 1 ).
+      CHECK sy-subrc = 0 AND action = cl_gui_frontend_services=>action_ok AND chosen IS NOT INITIAL.
+      backup_prefix = chosen.
+      IF backup_trace( force_save = abap_true ) = abap_false.
+        MESSAGE 'Backup on. Saving every 1000 steps. Click Backup again to save the tail and stop.' TYPE 'S'.
+      ENDIF.
+      RETURN.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD write_trace.
+    TYPES BEGIN OF ty_stop.
+    INCLUDE TYPE zcl_smd_appl=>t_step_counter.
+    TYPES code TYPE string.
+    TYPES END OF ty_stop.
+    TYPES: BEGIN OF ty_change,
+             step TYPE i,
+             name TYPE string,
+             scope TYPE string,
+             instance TYPE string,
+             value TYPE string,
+             removed TYPE xfeld,
+           END OF ty_change,
+           BEGIN OF ty_session,
+             format TYPE string,
+             system TYPE string,
+             client TYPE string,
+             guide TYPE string_table,
+             plan TYPE string_table,
+             steps TYPE STANDARD TABLE OF ty_stop WITH EMPTY KEY,
+             changes TYPE STANDARD TABLE OF ty_change WITH EMPTY KEY WITH NON-UNIQUE SORTED KEY by_step COMPONENTS step,
+           END OF ty_session.
+    DATA ls_session TYPE ty_session.
+    ls_session-format = 'ace-session/1'.
+    ls_session-system = sy-sysid.
+    ls_session-client = sy-mandt.
+    ls_session-guide = zcl_smd_record_plan=>guide( ).
+    ls_session-plan = plan( )->mt_text.
+    DATA lt_source TYPE string_table.
+    DATA lv_include TYPE program.
+    DATA(offset_steps) = COND i( WHEN fcode = 'ACE_BACKUP' THEN backup_offset ELSE 0 ).
+    DATA(limit) = lines( mt_steps ).
+    IF last_step > 0.
+      limit = last_step.
+    ENDIF.
+    LOOP AT mt_steps INTO DATA(ls_step) FROM first_step TO limit.
+      APPEND INITIAL LINE TO ls_session-steps ASSIGNING FIELD-SYMBOL(<stop>).
+      MOVE-CORRESPONDING ls_step TO <stop>.
+      ADD offset_steps TO <stop>-step.
+      IF ls_step-include <> lv_include.
+        lv_include = ls_step-include.
+        CLEAR lt_source.
+        IF lv_include IS NOT INITIAL.
+          READ REPORT lv_include INTO lt_source.
+        ENDIF.
+      ENDIF.
+      IF ls_step-line > 0.
+        READ TABLE lt_source INDEX ls_step-line INTO <stop>-code.
+      ENDIF.
+    ENDLOOP.
+    DATA(history_end) = first_history - 1.
+    LOOP AT mt_vars_hist ASSIGNING FIELD-SYMBOL(<history>) FROM first_history.
+      IF <history>-step > limit.
+        EXIT.
+      ENDIF.
+      history_end = sy-tabix.
+      CHECK <history>-name IS NOT INITIAL.
+      APPEND INITIAL LINE TO ls_session-changes ASSIGNING FIELD-SYMBOL(<change>).
+      <change>-step = <history>-step + offset_steps.
+      <change>-name = <history>-name.
+      <change>-scope = <history>-leaf.
+      <change>-instance = <history>-instance.
+      <change>-removed = <history>-del.
+      <change>-value = ace_value( is_var = <history> history_index = history_end ).
+    ENDLOOP.
+
+    DATA lv_bytes TYPE xstring.
+    IF fcode = 'ACE_TEXT' OR fcode = 'COPY_TXT'.
+      DATA lt_lines TYPE string_table.
+      APPEND |ACE { sy-sysid }/{ sy-mandt } - values before execution of each line; changes only| TO lt_lines.
+      APPEND LINES OF ls_session-guide TO lt_lines.
+      IF ls_session-plan IS NOT INITIAL.
+        APPEND `Plan of this recording:` TO lt_lines.
+        APPEND LINES OF ls_session-plan TO lt_lines.
+      ENDIF.
+      LOOP AT ls_session-steps ASSIGNING <stop>.
+        APPEND |#{ <stop>-step } depth={ <stop>-stacklevel } call={ <stop>-activation } { <stop>-eventtype } { <stop>-eventname }| TO lt_lines.
+        APPEND |  { <stop>-program } { <stop>-include }:{ <stop>-line }  { <stop>-code }| TO lt_lines.
+        LOOP AT ls_session-changes ASSIGNING <change> USING KEY by_step WHERE step = <stop>-step.
+          APPEND |    { <change>-scope } { <change>-instance } { <change>-name } = { <change>-value }| TO lt_lines.
+        ENDLOOP.
+      ENDLOOP.
+      IF mt_rfc_log IS NOT INITIAL.
+        APPEND `Steps through called sessions, as the debugger gave them:` TO lt_lines.
+        APPEND LINES OF mt_rfc_log TO lt_lines.
+      ENDIF.
+      DATA(lv_text) = concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ).
+      IF fcode = 'COPY_TXT'.
+        copy_trace_text( lv_text ).
+        RETURN.
+      ENDIF.
+      lv_bytes = cl_abap_codepage=>convert_to( source = lv_text ).
+    ELSE.
+      DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
+      CALL TRANSFORMATION id SOURCE session = ls_session RESULT XML lo_writer.
+      lv_bytes = lo_writer->get_output( ).
+      IF fcode = 'COPY_JSON'.
+        copy_trace_text( cl_abap_codepage=>convert_from( source = lv_bytes ) ).
+        RETURN.
+      ENDIF.
+    ENDIF.
+    DATA lt_bin TYPE solix_tab.
+    CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
+      EXPORTING buffer = lv_bytes
+      TABLES binary_tab = lt_bin.
+    cl_gui_frontend_services=>gui_download(
+      EXPORTING filename = lv_full filetype = 'BIN' bin_filesize = xstrlen( lv_bytes )
+                confirm_overwrite = COND abap_bool( WHEN fcode = 'ACE_BACKUP' THEN abap_true ELSE abap_false )
+      CHANGING data_tab = lt_bin
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      MESSAGE 'Could not save ACE recording' TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    ok = abap_true.
+    IF fcode = 'ACE_BACKUP'.
+      saved_history = history_end.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD ace_value.
     "Export only. Never expand table deltas during recording.
     IF is_var-del IS NOT INITIAL.
@@ -3929,7 +4419,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
     DATA(lr_value) = is_var-ref.
     IF is_var-is_delta IS NOT INITIAL.
-      lr_value = restore_tab_hist( is_var ).
+      lr_value = restore_tab_hist( is_hist = is_var history_index = history_index ).
       IF lr_value IS NOT BOUND.
         rv_text = '<table snapshot unavailable>'.
         RETURN.

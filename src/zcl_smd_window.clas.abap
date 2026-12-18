@@ -170,7 +170,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           m_search_open          TYPE xfeld,
           m_flow_open            TYPE xfeld,
           mo_code_viewer         TYPE REF TO cl_gui_abapedit,
-          mt_stack               TYPE TABLE OF zcl_smd_appl=>t_stack,
+          mt_stack               TYPE zcl_smd_appl=>tt_stack,
           mo_toolbar             TYPE REF TO cl_gui_toolbar,
           mo_salv_stack          TYPE REF TO cl_salv_table,
           mo_salv_steps          TYPE REF TO cl_salv_table,
@@ -460,6 +460,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
         DATA lv_suffix TYPE string.
         SPLIT ls_position-program AT '=' INTO lv_class lv_suffix.
         lv_location = |{ lv_class }->{ ls_position-eventname }:{ ls_position-line }|.
+      ELSEIF ls_position-eventtype = 'FUNCTION' AND ls_position-eventname IS NOT INITIAL.
+        lv_location = |{ ls_position-eventname }:{ ls_position-line }|.
       ELSE.
         lv_location = |{ ls_position-program }:{ ls_position-eventname }:{ ls_position-line }|.
       ENDIF.
@@ -479,7 +481,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
       && COND string( WHEN lv_current >= lv_total THEN ` disabled` )
       && |>&#9654;</button> |
       && |<span id="smd-position">{ lv_current }</span> / { lv_total } |
-      && |<div style="overflow:hidden;text-overflow:ellipsis">{ lv_location }</div>|
+      && |<div style="overflow:hidden;text-overflow:ellipsis" |
+      && |title="{ escape( val = ls_position-program format = cl_abap_format=>e_html_attr ) }">|
+      && |{ escape( val = lv_location format = cl_abap_format=>e_html_text ) }</div>|
       && |</body></html>|.
     DATA lt_html TYPE STANDARD TABLE OF w3html WITH EMPTY KEY.
     DATA lv_offset TYPE i VALUE 0.

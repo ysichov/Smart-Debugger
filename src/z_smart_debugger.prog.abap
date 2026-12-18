@@ -71,6 +71,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     mo_window = NEW zcl_smd_window( me ).
     CLEAR mo_window->m_visualization.
     mo_window->mo_toolbar->add_button_group( VALUE #(
+      ( function = 'ACE_BACKUP' text = 'Backup' quickinfo = 'Choose a local file prefix for 1000-step JSON parts. Click again to finish.' )
+      ( function = 'ACE_RESTORE' text = 'Restore' quickinfo = 'View a saved ACE JSON or Backup parts without changing the current session' )
       ( function = 'SAVE_ACE' text = 'Save ACE JSON' quickinfo = 'Save full history for ACE' )
       ( function = 'ACE_TEXT' text = 'Save TXT' quickinfo = 'Save readable steps and variable values' )
       ( function = 'COPY_JSON' text = 'Copy JSON' )
@@ -97,6 +99,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_save_ace.
+    IF fcode = 'ACE_RESTORE' OR fcode = 'ACE_BACKUP'.
+      trace_tools( fcode = fcode parent = mo_window->mo_box ).
+      RETURN.
+    ENDIF.
     CHECK fcode = 'SAVE_ACE' OR fcode = 'ACE_TEXT' OR fcode = 'COPY_JSON' OR fcode = 'COPY_TXT'.
     IF mt_steps IS INITIAL.
       MESSAGE 'No recorded steps to save' TYPE 'S'.
@@ -112,102 +118,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         EXCEPTIONS OTHERS = 1 ).
       CHECK sy-subrc = 0 AND lv_action = cl_gui_frontend_services=>action_ok.
     ENDIF.
-    TYPES BEGIN OF ty_stop.
-    INCLUDE TYPE zcl_smd_appl=>t_step_counter.
-    TYPES code TYPE string.
-    TYPES END OF ty_stop.
-    TYPES: BEGIN OF ty_change,
-             step TYPE i,
-             name TYPE string,
-             scope TYPE string,
-             instance TYPE string,
-             value TYPE string,
-             removed TYPE xfeld,
-           END OF ty_change,
-           BEGIN OF ty_session,
-             format TYPE string,
-             system TYPE string,
-             client TYPE string,
-             guide TYPE string_table,
-             plan TYPE string_table,
-             steps TYPE STANDARD TABLE OF ty_stop WITH EMPTY KEY,
-             changes TYPE STANDARD TABLE OF ty_change WITH EMPTY KEY WITH NON-UNIQUE SORTED KEY by_step COMPONENTS step,
-           END OF ty_session.
-    DATA ls_session TYPE ty_session.
-    ls_session-format = 'ace-session/1'.
-    ls_session-system = sy-sysid.
-    ls_session-client = sy-mandt.
-    ls_session-guide = zcl_smd_record_plan=>guide( ).
-    ls_session-plan = plan( )->mt_text.
-    DATA lt_source TYPE string_table.
-    DATA lv_include TYPE program.
-    LOOP AT mt_steps INTO DATA(ls_step).
-      APPEND INITIAL LINE TO ls_session-steps ASSIGNING FIELD-SYMBOL(<stop>).
-      MOVE-CORRESPONDING ls_step TO <stop>.
-      IF ls_step-include <> lv_include.
-        lv_include = ls_step-include.
-        CLEAR lt_source.
-        IF lv_include IS NOT INITIAL.
-          READ REPORT lv_include INTO lt_source.
-        ENDIF.
-      ENDIF.
-      IF ls_step-line > 0.
-        READ TABLE lt_source INDEX ls_step-line INTO <stop>-code.
-      ENDIF.
-    ENDLOOP.
-    LOOP AT mt_vars_hist ASSIGNING FIELD-SYMBOL(<history>).
-      CHECK <history>-name IS NOT INITIAL.
-      APPEND INITIAL LINE TO ls_session-changes ASSIGNING FIELD-SYMBOL(<change>).
-      <change>-step = <history>-step.
-      <change>-name = <history>-name.
-      <change>-scope = <history>-leaf.
-      <change>-instance = <history>-instance.
-      <change>-removed = <history>-del.
-      <change>-value = ace_value( <history> ).
-    ENDLOOP.
-
-    DATA lv_bytes TYPE xstring.
-    IF fcode = 'ACE_TEXT' OR fcode = 'COPY_TXT'.
-      DATA lt_lines TYPE string_table.
-      APPEND |ACE { sy-sysid }/{ sy-mandt } - values before execution of each line; changes only| TO lt_lines.
-      APPEND LINES OF ls_session-guide TO lt_lines.
-      IF ls_session-plan IS NOT INITIAL.
-        APPEND `Plan of this recording:` TO lt_lines.
-        APPEND LINES OF ls_session-plan TO lt_lines.
-      ENDIF.
-      LOOP AT ls_session-steps ASSIGNING <stop>.
-        APPEND |#{ <stop>-step } depth={ <stop>-stacklevel } call={ <stop>-activation } { <stop>-eventtype } { <stop>-eventname }| TO lt_lines.
-        APPEND |  { <stop>-program } { <stop>-include }:{ <stop>-line }  { <stop>-code }| TO lt_lines.
-        LOOP AT ls_session-changes ASSIGNING <change> USING KEY by_step WHERE step = <stop>-step.
-          APPEND |    { <change>-scope } { <change>-instance } { <change>-name } = { <change>-value }| TO lt_lines.
-        ENDLOOP.
-      ENDLOOP.
-      DATA(lv_text) = concat_lines_of( table = lt_lines sep = cl_abap_char_utilities=>cr_lf ).
-      IF fcode = 'COPY_TXT'.
-        copy_trace_text( lv_text ).
-        RETURN.
-      ENDIF.
-      lv_bytes = cl_abap_codepage=>convert_to( source = lv_text ).
-    ELSE.
-      DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
-      CALL TRANSFORMATION id SOURCE session = ls_session RESULT XML lo_writer.
-      lv_bytes = lo_writer->get_output( ).
-      IF fcode = 'COPY_JSON'.
-        copy_trace_text( cl_abap_codepage=>convert_from( source = lv_bytes ) ).
-        RETURN.
-      ENDIF.
-    ENDIF.
-    DATA lt_bin TYPE solix_tab.
-    CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
-      EXPORTING buffer = lv_bytes
-      TABLES binary_tab = lt_bin.
-    cl_gui_frontend_services=>gui_download(
-      EXPORTING filename = lv_full filetype = 'BIN' bin_filesize = xstrlen( lv_bytes )
-      CHANGING data_tab = lt_bin
-      EXCEPTIONS OTHERS = 1 ).
-    IF sy-subrc <> 0.
-      MESSAGE 'Could not save ACE recording' TYPE 'S' DISPLAY LIKE 'E'.
-    ENDIF.
+    write_trace( fcode = fcode lv_full = lv_full ).
   ENDMETHOD.
 
   METHOD script.
@@ -219,6 +130,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD end.
+
+    release_return( ).
+    backup_trace( force_save = abap_true ).
 
     "the run is over, the recording is not: put the window back on the last
     "recorded step, which brings the history slider up with it
