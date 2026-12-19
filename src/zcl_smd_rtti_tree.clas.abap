@@ -1344,7 +1344,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       CLEAR mo_debugger->is_history.
     ENDIF.
 
-    IF mo_debugger->is_history = abap_true.
+    "after the end of the program only the recording is there to show
+    IF mo_debugger->is_history = abap_true OR mo_debugger->mv_ended = abap_true.
       mo_debugger->goto_hist_step( mo_debugger->m_hist_step ).
       RETURN.
     ENDIF.

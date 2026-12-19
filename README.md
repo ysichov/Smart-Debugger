@@ -79,6 +79,7 @@ Time is money.
 - [Tables and strings](#tables-and-strings)
 - [Search and watchpoints](#search-and-watchpoints)
 - [Time machine: backward debugging](#time-machine-backward-debugging)
+  - [When the program ends](#when-the-program-ends)
 - [Flow](#flow)
   - [Where a value comes from](#where-a-value-comes-from)
   - [SELECT replay](#select-replay)
@@ -331,8 +332,19 @@ every variable change while the program runs. There are several ways into the pa
   [Debug History](#debug-history-mermaid);
 - a click on a recorded step in the **Flow** panel.
 
-Each of them restores the source position and the variable trees of that step. When the program has
-ended, the window goes to the last recorded step.
+Each of them restores the source position and the variable trees of that step.
+
+### When the program ends
+
+When the program ends during a Smart Debugger step or run (F5, F6, F7, F8), the debugger window stays
+open instead of closing. Smart Debugger shows the last recorded step - the program's last statement -
+and says so in a message. Save the trace then with **Save ACE JSON** or **Save TXT**, or let an active
+**Backup** write its last part, which it does at once. Replay, search and Flow keep working on the
+recording; stepping on and reading live variables are not possible any more. Close the Smart Debugger
+window to end the debugger session.
+
+This does not cover the standard debugger's own buttons, closing the debugger window or leaving the
+transaction: there SAP ends the session at once. Use **Backup** for long runs.
 
 Internally, table snapshots are stored as **deltas** with a full snapshot every 20 changes, so a long
 run with large internal tables stays affordable in memory.

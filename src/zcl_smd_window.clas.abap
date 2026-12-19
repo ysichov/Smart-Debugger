@@ -231,7 +231,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       "! clipboard variant. Empty when no debugger session is bound.
       context_text RETURNING VALUE(rt_text) TYPE string_table,
       create_code_viewer,
-      show_stack.
+      show_stack,
+      on_box_close REDEFINITION.
 
   PRIVATE SECTION.
 
@@ -615,7 +616,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'PLAN' icon = CONV #( icon_system_paste ) quickinfo = 'Read a recording plan from the clipboard: depth, calls to skip, calls to record deeper' text = 'Plan' )
      ( butn_type = 3  )
      ( function = 'RECHIST' text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
-       quickinfo = 'Pause or resume stack and variable recording' )
+       quickinfo = 'Pause or resume recording' )
      ( function = 'SKIPONCE' text = 'Skip once' quickinfo = 'One SAP F6 without recording stack or variables' )
      ( function = 'F5' icon = CONV #( icon_debugger_step_into ) quickinfo = 'Step into' text = 'Step into' )
      ( function = 'F6' icon = CONV #( icon_debugger_step_over ) quickinfo = 'Step over' text = 'Step over' )
@@ -702,11 +703,15 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDLOOP.
 
     "The live debugger also has local points absent from the workbench.
-    TRY.
-        mt_breaks = cl_tpda_script_bp_services=>get_all_bps( ).
-      CATCH cx_root.
-        "Keep the last list obtained by the recorder.
-    ENDTRY.
+    "After the program has ended the last list stays: asking the debugger
+    "then makes SAP close it, and no CATCH prevents that.
+    IF mo_debugger IS NOT BOUND OR mo_debugger->mv_ended = abap_false.
+      TRY.
+          mt_breaks = cl_tpda_script_bp_services=>get_all_bps( ).
+        CATCH cx_root.
+          "Keep the last list obtained by the recorder.
+      ENDTRY.
+    ENDIF.
     LOOP AT mt_breaks INTO DATA(ls_live) WHERE inclnamesrc = mv_source_inc.
       IF ls_live-linesrc > 0.
         APPEND CONV i( ls_live-linesrc ) TO lines.
@@ -1193,6 +1198,10 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_editor_border_click.
+    IF mo_debugger IS BOUND AND mo_debugger->mv_ended = abap_true.
+      MESSAGE 'The program has ended: breakpoints cannot be changed any more.' TYPE 'S'.
+      RETURN.
+    ENDIF.
     IF mv_source_main IS INITIAL OR mv_source_inc IS INITIAL OR line <= 0.
       MESSAGE 'Cannot determine source program for breakpoint' TYPE 'S' DISPLAY LIKE 'E'.
       RETURN.
@@ -1306,6 +1315,12 @@ CLASS zcl_smd_window IMPLEMENTATION.
         RETURN.
 
       WHEN 'LOADVARS'.
+        IF mo_debugger->mv_ended = abap_true.
+          "the variables of an ended program are those of the recording
+          MESSAGE 'The program has ended. The variables shown are the recorded ones.' TYPE 'S'.
+          CLEAR m_debug_button.
+          RETURN.
+        ENDIF.
         DATA(lt_stack) = mt_stack.
         m_varhist = '01'.
         "Force discovery of locals and globals even at the same stop.
@@ -1343,7 +1358,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
         mv_rec_paused = xsdbool( mv_rec_paused IS INITIAL ).
         mo_toolbar->set_button_info( fcode = 'RECHIST'
           text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
-          quickinfo = 'Pause or resume stack and variable recording' ).
+          quickinfo = 'Pause or resume recording' ).
         RETURN.
 
       WHEN 'SKIPONCE'.
@@ -1511,6 +1526,18 @@ CLASS zcl_smd_window IMPLEMENTATION.
             ENDIF.
           ENDDO.
       ENDCASE.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD on_box_close.
+
+    "After the program has ended the debugger session stays only for this
+    "window: closing it ends the session, as SAP would have done at once.
+    DATA(lv_main) = boolc( sender = mo_box ).
+    super->on_box_close( sender ).
+    IF lv_main = abap_true AND mo_debugger IS BOUND AND mo_debugger->mv_ended = abap_true.
+      cl_tpda_ctrl_handler=>handle_comm_dbgsess_ended( ).
     ENDIF.
 
   ENDMETHOD.

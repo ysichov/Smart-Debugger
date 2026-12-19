@@ -463,6 +463,11 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
             zcl_smd_appl=>open_int_table( EXPORTING i_name = CONV #( e_column-fieldname ) it_ref = <ref> io_window = mo_window ).
           ENDIF.
         ELSE.
+          "an ended program has no live values; reading one would close the debugger
+          IF mo_window IS BOUND AND mo_window->mo_debugger IS BOUND AND mo_window->mo_debugger->mv_ended = abap_true.
+            MESSAGE 'The program has ended: only recorded values can be shown.' TYPE 'S'.
+            RETURN.
+          ENDIF.
           TRY.
               o_table_descr ?= cl_tpda_script_data_descr=>factory( |{ m_additional_name }[ { es_row_no-row_id } ]-{ e_column-fieldname }| ).
               table_clone = o_table_descr->elem_clone( ).
@@ -480,6 +485,9 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
         lv_hist_step = <val>.
         mo_window->mo_debugger->goto_hist_step( lv_hist_step ).
       WHEN OTHERS. "check if it is an embedded table.
+        IF mo_window IS BOUND AND mo_window->mo_debugger IS BOUND AND mo_window->mo_debugger->mv_ended = abap_true.
+          RETURN.
+        ENDIF.
         TRY.
             o_table_descr ?= cl_tpda_script_data_descr=>factory( |{ m_additional_name }[ { es_row_no-row_id } ]-{ e_column-fieldname }| ).
             table_clone = o_table_descr->elem_clone( ).

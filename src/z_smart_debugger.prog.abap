@@ -131,6 +131,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
   METHOD end.
 
+    "an ended program was saved and put on its last step when it ended
+    CHECK mv_ended = abap_false.
     release_return( ).
     backup_trace( force_save = abap_true ).
 

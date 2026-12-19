@@ -79,6 +79,9 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           mv_snapshot_ready TYPE abap_bool,
           mv_unrecorded     TYPE abap_bool,
           is_step           TYPE xfeld,
+          "the debuggee has ended while the debugger session and this window
+          "stay: no further debugger call may be made, it would close both
+          mv_ended          TYPE abap_bool,
           ms_stack_prev     TYPE   zcl_smd_appl=>t_stack,
           ms_stack          TYPE   zcl_smd_appl=>t_stack,
           "activation of the current frame, and the activation each stack level
@@ -182,6 +185,11 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       catch_return RETURNING VALUE(rv_safe) TYPE abap_bool,
       release_return IMPORTING i_last_only TYPE abap_bool DEFAULT abap_false,
       has_moved RETURNING VALUE(rv_moved) TYPE xfeld,
+      "! One debugger command. Sets IS_STEP when the debuggee advanced, and
+      "! MV_ENDED instead when it ended with this command.
+      debug_command IMPORTING i_command TYPE i,
+      "! The debuggee ended: show the last recorded step and keep the window.
+      program_ended,
       "! Leaves a block nobody wants to record. The bottom of a called session
       "! is stepped through: there is nothing to return to from it, and a step
       "! out would run the whole called function unrecorded.
@@ -327,6 +335,9 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
   PRIVATE SECTION.
 
     METHODS note_activation.
+    "Own controller for stepping: unlike DEBUGGER_CONTROLLER it does not end
+    "the debugger session when the debuggee ends - see DEBUG_COMMAND.
+    DATA mo_control TYPE REF TO cl_tpda_control.
     DATA: mv_timing_from TYPE i,
           mv_started TYPE timestampl,
           mv_editor TYPE timestampl,
@@ -1604,6 +1615,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD run_script.
 
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
+
     DATA: type TYPE string.
     CLEAR mt_expanded_objects.
     ADD 1 TO m_counter.
@@ -2445,6 +2459,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD catch_return.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
     DATA lt_statements TYPE zcl_smd_rfc_stack=>tt_statements.
     rv_safe = abap_true.
     CHECK remote_call( ) IS NOT INITIAL.
@@ -2460,6 +2477,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD arm_return.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
     DATA ls_target TYPE tpda_scr_bp_srcline.
     rv_safe = abap_true.
     CHECK NOT line_exists( mt_returns[ step = call_id ] ).
@@ -2502,6 +2522,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD release_return.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
     WHILE mt_returns IS NOT INITIAL.
       DATA(lv_last) = lines( mt_returns ).
       DATA(ls_guard) = mt_returns[ lv_last ].
@@ -2521,6 +2544,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD has_moved.
 
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
+
     TRY.
         DATA(lt_frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
         READ TABLE lt_frames INDEX 1 INTO DATA(ls_frame).
@@ -2535,6 +2561,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD leave_block.
 
+    CHECK mv_ended = abap_false.
     current_level( ). "where the last step led to, recorded or not
     CHECK mv_return_hit = abap_false.
     IF mv_rfc_bridge = abap_true.
@@ -2577,21 +2604,68 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD step_into.
 
+    mv_last_command = `F5`.
+    debug_command( cl_tpda_script_debugger_ctrl=>debug_step_into ).
+
+  ENDMETHOD.
+
+  METHOD debug_command.
+
+    "DEBUGGER_CONTROLLER->DEBUG_STEP ends the debugger session as soon as the
+    "debuggee ends, and this window and the unsaved recording go with it. The
+    "same kernel call through an own controller raises instead, so the last
+    "recorded step stays on screen to be saved. The MCP script does the same.
+    CHECK mv_ended = abap_false.
+    IF mo_control IS NOT BOUND.
+      CREATE OBJECT mo_control.
+    ENDIF.
     TRY.
-        mv_last_command = `F5`.
-        CALL METHOD debugger_controller->debug_step
-          EXPORTING
-            p_command = cl_tpda_script_debugger_ctrl=>debug_step_into.
+        mo_control->if_tpda_control~debug_step( cmd = i_command ).
         is_step = abap_true.
-      CATCH cx_tpda_scr_rtctrl_status .
+      CATCH cx_tpda_sys_comm_dbgsessionend.
+        CLEAR is_step.
+        mv_ended = abap_true.
+        APPEND |after #{ m_step } { mv_last_command }: the program ended| TO mt_rfc_log.
+        RETURN.
+      CATCH cx_tpda_sys_rtctrl_status.
         "this may only say why it stopped, such as a break-point
         is_step = has_moved( ).
-      CATCH cx_tpda_scr_rtctrl .
+      CATCH cx_static_check cx_dynamic_check INTO DATA(lo_failure).
+        CLEAR is_step.
+        APPEND |after #{ m_step } { mv_last_command }: { lo_failure->get_text( ) }| TO mt_rfc_log.
+        RETURN.
     ENDTRY.
+    cl_tpda_ctrl_handler=>raise_event_script_action( p_cmd = i_command ).
+
+  ENDMETHOD.
+
+  METHOD program_ended.
+
+    "The debuggee is gone, the session is not. Everything here works on the
+    "recording: a call to the debugger, breakpoints included, would end the
+    "session and close the window.
+    CLEAR: mv_suppress_stack, mv_live_running, m_target_stack, m_f6_level, m_depth_base.
+    IF mt_steps IS INITIAL.
+      MESSAGE 'The program has ended. Nothing was recorded.' TYPE 'I'.
+      RETURN.
+    ENDIF.
+    DATA(lv_last) = lines( mt_steps ).
+    READ TABLE mt_steps INDEX lv_last ASSIGNING FIELD-SYMBOL(<ls_last>).
+    "the last statement is a stop of its own: history replay ends on it
+    <ls_last>-last = abap_true.
+    backup_trace( force_save = abap_true ).
+    goto_hist_step( <ls_last>-step ).
+    DATA(lv_text) = |The program has ended. Step { <ls_last>-step }, { <ls_last>-include } line { <ls_last>-line }, | &&
+                    |was its last statement and is shown now. This window stays open until you close it: | &&
+                    |save the trace first (Save ACE JSON or Save TXT).|.
+    MESSAGE lv_text TYPE 'I'.
 
   ENDMETHOD.
 
   METHOD current_level.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
 
     DATA lt_stack TYPE zcl_smd_appl=>tt_stack.
 
@@ -2764,6 +2838,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF mo_window->m_debug_button NE 'F5' AND mo_window->m_zcode IS NOT INITIAL.
       IF is_z_or_custom_code( stack-program ) = abap_false AND m_f6_level <> stack-stacklevel.
         leave_block( ).
+        stop = mv_ended.
         RETURN.
       ENDIF.
     ENDIF.
@@ -2793,6 +2868,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       f6( ).
     ELSE.
       step_into( ).
+    ENDIF.
+    IF mv_ended = abap_true.
+      stop = abap_true.
+      RETURN.
     ENDIF.
 
     IF is_step = abap_true AND ( lv_limited = abap_true OR mt_returns IS NOT INITIAL
@@ -2834,6 +2913,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDIF.
         IF is_z_or_custom_code( mo_window->m_prg-program ) = abap_false.
           leave_block( ).
+          IF mv_ended = abap_true.
+            stop = abap_true.
+            RETURN.
+          ENDIF.
         ELSE.
           EXIT.
         ENDIF.
@@ -2885,33 +2968,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD f6.
 
-    TRY.
-        mv_last_command = `F6`.
-        CALL METHOD debugger_controller->debug_step
-          EXPORTING
-            p_command = cl_tpda_script_debugger_ctrl=>debug_step_over.
-        is_step = abap_true.
-      CATCH cx_tpda_scr_rtctrl_status .
-        "this may only say why it stopped, such as a break-point
-        is_step = has_moved( ).
-      CATCH cx_tpda_scr_rtctrl .
-    ENDTRY.
+    mv_last_command = `F6`.
+    debug_command( cl_tpda_script_debugger_ctrl=>debug_step_over ).
 
   ENDMETHOD.
 
   METHOD f7.
 
-    TRY.
-        mv_last_command = `F7`.
-        CALL METHOD debugger_controller->debug_step
-          EXPORTING
-            p_command = cl_tpda_script_debugger_ctrl=>debug_step_out.
-        is_step = abap_true.
-      CATCH cx_tpda_scr_rtctrl_status .
-        "this may only say why it stopped, such as a break-point
-        is_step = has_moved( ).
-      CATCH cx_tpda_scr_rtctrl .
-    ENDTRY.
+    mv_last_command = `F7`.
+    debug_command( cl_tpda_script_debugger_ctrl=>debug_step_out ).
 
   ENDMETHOD.
 
@@ -2919,14 +2984,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     mv_last_command = `F8`.
     APPEND |after #{ m_step }: sending DEBUG_CONTINUE (F8), history disabled| TO mt_rfc_log.
-    TRY.
-        CALL METHOD debugger_controller->debug_step
-          EXPORTING
-            p_command = cl_tpda_script_debugger_ctrl=>debug_continue.
-        is_step = abap_true.
-      CATCH cx_tpda_scr_rtctrl_status .
-      CATCH cx_tpda_scr_rtctrl .
-    ENDTRY.
+    debug_command( cl_tpda_script_debugger_ctrl=>debug_continue ).
 
   ENDMETHOD.
 
@@ -2940,6 +2998,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       lv_checkpoint = 10000.
     ENDIF.
 
+    IF mv_ended = abap_true.
+      MESSAGE 'The program has ended. The recording can be replayed and saved, not continued.' TYPE 'S'.
+      RETURN.
+    ENDIF.
     CLEAR mt_stop_cause. "a new run - the previous stop reason is history
     IF mo_window->mv_rec_paused = abap_true OR mo_window->m_debug_button = 'SKIPONCE'.
       CLEAR: is_step, mv_depth_keep, m_depth_base, m_f6_level, m_target_stack.
@@ -2955,6 +3017,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         WHEN OTHERS.
           RETURN.
       ENDCASE.
+      IF mv_ended = abap_true.
+        program_ended( ).
+        RETURN.
+      ENDIF.
       IF is_step IS INITIAL.
         MESSAGE 'Debugger step did not advance' TYPE 'S' DISPLAY LIKE 'E'.
         RETURN.
@@ -3027,6 +3093,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
 
       ENDCASE.
+      IF mv_ended = abap_true.
+        program_ended( ).
+        RETURN.
+      ENDIF.
       IF is_step IS INITIAL.
         CLEAR mv_suppress_stack.
         MESSAGE 'Debugger step did not advance; automatic stepping stopped' TYPE 'I' DISPLAY LIKE 'E'.
@@ -3128,6 +3198,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD live_run.
 
+    IF mv_ended = abap_true.
+      MESSAGE 'The program has ended. The recording can be replayed and saved, not continued.' TYPE 'S'.
+      RETURN.
+    ENDIF.
     IF mo_window->mv_rec_paused = abap_true.
       MESSAGE 'Turn REC ON to start a live trace' TYPE 'S'.
       RETURN.
@@ -3194,6 +3268,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     mo_window->m_zcode = save_zcode.
     CLEAR mv_live_running. "run finished - allow the final full refresh
+    IF mv_ended = abap_true.
+      program_ended( ).
+      RETURN.
+    ENDIF.
     show_step( ).
     me->break( ).
 
@@ -3247,6 +3325,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD read_class_globals.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
 
     DATA: compo_tmp TYPE TABLE OF scompo,
           class     TYPE seu_name.

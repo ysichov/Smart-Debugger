@@ -27,8 +27,8 @@ CLASS zcl_smd_rtti_tree DEFINITION DEFERRED.
 CLASS zcl_smd_rtti DEFINITION DEFERRED.
 CLASS zcl_smd_rfc_stack DEFINITION DEFERRED.
 CLASS zcl_smd_restore DEFINITION DEFERRED.
-CLASS zcl_smd_rec_formula DEFINITION DEFERRED.
 CLASS zcl_smd_record_plan DEFINITION DEFERRED.
+CLASS zcl_smd_rec_formula DEFINITION DEFERRED.
 CLASS zcl_smd_popup DEFINITION DEFERRED.
 CLASS zcl_smd_mermaid DEFINITION DEFERRED.
 CLASS zcl_smd_hist_search DEFINITION DEFERRED.
@@ -578,9 +578,11 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
 
     DATA: m_version              TYPE x, " 0 - alpha, 01 - beta
           m_history              TYPE x,
+          mv_rec_paused          TYPE abap_bool,
           m_visualization        TYPE x,
           m_varhist              TYPE x,
           m_skip_rfc             TYPE x VALUE '01',
+          m_stop_rfc             TYPE x,
           mv_hide_variables      TYPE abap_bool,
           mv_hide_stack          TYPE abap_bool,
           m_include_std_objects  TYPE x,
@@ -680,7 +682,8 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
       "! clipboard variant. Empty when no debugger session is bound.
       context_text RETURNING VALUE(rt_text) TYPE string_table,
       create_code_viewer,
-      show_stack.
+      show_stack,
+      on_box_close REDEFINITION.
 
   PRIVATE SECTION.
 
@@ -1029,7 +1032,11 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
           m_refresh         TYPE xfeld, "to refactor
           m_update          TYPE xfeld,
           mv_snapshot_ready TYPE abap_bool,
+          mv_unrecorded     TYPE abap_bool,
           is_step           TYPE xfeld,
+          "the debuggee has ended while the debugger session and this window
+          "stay: no further debugger call may be made, it would close both
+          mv_ended          TYPE abap_bool,
           ms_stack_prev     TYPE   zcl_smd_appl=>t_stack,
           ms_stack          TYPE   zcl_smd_appl=>t_stack,
           "activation of the current frame, and the activation each stack level
@@ -1123,6 +1130,7 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
       join_stack IMPORTING i_call TYPE string OPTIONAL CHANGING ct_stack TYPE zcl_smd_appl=>tt_stack,
       "! Names the step last recorded when its line is a call with DESTINATION.
       remote_call RETURNING VALUE(rv_call) TYPE string,
+      stop_before_rfc RETURNING VALUE(rv_stop) TYPE abap_bool,
       "! The end of a called session lets its caller run on: stepping goes on
       "! there only if a break-point stops it. These are removed on return.
       arm_return IMPORTING caller TYPE zcl_smd_appl=>t_stack
@@ -1132,6 +1140,11 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
       catch_return RETURNING VALUE(rv_safe) TYPE abap_bool,
       release_return IMPORTING i_last_only TYPE abap_bool DEFAULT abap_false,
       has_moved RETURNING VALUE(rv_moved) TYPE xfeld,
+      "! One debugger command. Sets IS_STEP when the debuggee advanced, and
+      "! MV_ENDED instead when it ended with this command.
+      debug_command IMPORTING i_command TYPE i,
+      "! The debuggee ended: show the last recorded step and keep the window.
+      program_ended,
       "! Leaves a block nobody wants to record. The bottom of a called session
       "! is stepped through: there is nothing to return to from it, and a step
       "! out would run the whole called function unrecorded.
@@ -1277,6 +1290,9 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
   PRIVATE SECTION.
 
     METHODS note_activation.
+    "Own controller for stepping: unlike DEBUGGER_CONTROLLER it does not end
+    "the debugger session when the debuggee ends - see DEBUG_COMMAND.
+    DATA mo_control TYPE REF TO cl_tpda_control.
     DATA: mv_timing_from TYPE i,
           mv_started TYPE timestampl,
           mv_editor TYPE timestampl,
@@ -2387,79 +2403,6 @@ CLASS zcl_smd_mermaid DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
       open_mermaid IMPORTING i_mm_string TYPE string.
 
 ENDCLASS.
-CLASS zcl_smd_record_plan DEFINITION
-  FINAL
-  CREATE PUBLIC .
-
-  PUBLIC SECTION.
-
-    CONSTANTS c_header TYPE string VALUE 'smd-plan/1' ##NO_TEXT.
-    CONSTANTS c_all TYPE i VALUE -1 .
-
-    TYPES: BEGIN OF ts_entry,
-             action  TYPE string,  " SKIP or DEEP
-             include TYPE string,
-             line    TYPE i,
-             depth   TYPE i,       " DEEP: levels recorded below the call
-             code    TYPE string,  " the line as it was recorded, may be empty
-           END OF ts_entry,
-           tt_entries TYPE STANDARD TABLE OF ts_entry WITH EMPTY KEY.
-
-    DATA mt_entries TYPE tt_entries READ-ONLY .
-    "! The depth and the step limit the plan asks for; the flags say whether
-    "! it names them at all.
-    DATA mv_depth TYPE i READ-ONLY .
-    DATA mv_has_depth TYPE abap_bool READ-ONLY .
-    DATA mv_steps TYPE i READ-ONLY .
-    DATA mv_has_steps TYPE abap_bool READ-ONLY .
-    DATA mt_text TYPE string_table READ-ONLY .
-
-    "! True when the text holds a plan at all.
-    CLASS-METHODS has_plan
-      IMPORTING it_lines       TYPE string_table
-      RETURNING VALUE(rv_plan) TYPE abap_bool .
-    "! The rules an assistant needs to read a limited recording and to ask
-    "! for the next one.
-    CLASS-METHODS guide
-      RETURNING VALUE(rt_text) TYPE string_table .
-    "! Takes over a plan. An error leaves the plan that is active alone.
-    METHODS load
-      IMPORTING it_lines        TYPE string_table
-      RETURNING VALUE(rv_error) TYPE string .
-    "! The addresses against the active source: a line that reads otherwise
-    "! now is not the call the plan was made for.
-    METHODS check_source
-      RETURNING VALUE(rv_error) TYPE string .
-    METHODS clear .
-    METHODS is_active
-      RETURNING VALUE(rv_active) TYPE abap_bool .
-    "! A new run: no call is open any more.
-    METHODS reset .
-    "! The step to make from a line: F5, F6 or F7.
-    METHODS decide
-      IMPORTING i_include      TYPE clike
-                i_line         TYPE i
-                i_level        TYPE i
-                i_base         TYPE i
-                i_depth        TYPE i
-      RETURNING VALUE(rv_step) TYPE string .
-
-  PROTECTED SECTION.
-  PRIVATE SECTION.
-
-    " A DEEP call that was stepped into: its own limit holds below LEVEL.
-    TYPES: BEGIN OF ts_open,
-             level TYPE i,
-             limit TYPE i,
-           END OF ts_open.
-
-    DATA mt_open TYPE STANDARD TABLE OF ts_open WITH EMPTY KEY .
-
-    CLASS-METHODS number
-      IMPORTING i_text      TYPE string
-      EXPORTING e_value     TYPE i
-                e_ok        TYPE abap_bool .
-ENDCLASS.
 CLASS zcl_smd_rec_formula DEFINITION
   CREATE PUBLIC.
 
@@ -3052,6 +2995,79 @@ CLASS zcl_smd_rec_formula DEFINITION
                 i_passed    TYPE abap_bool DEFAULT abap_false
                 i_read_name TYPE string OPTIONAL.
 
+ENDCLASS.
+CLASS zcl_smd_record_plan DEFINITION
+  FINAL
+  CREATE PUBLIC .
+
+  PUBLIC SECTION.
+
+    CONSTANTS c_header TYPE string VALUE 'smd-plan/1' ##NO_TEXT.
+    CONSTANTS c_all TYPE i VALUE -1 .
+
+    TYPES: BEGIN OF ts_entry,
+             action  TYPE string,  " SKIP or DEEP
+             include TYPE string,
+             line    TYPE i,
+             depth   TYPE i,       " DEEP: levels recorded below the call
+             code    TYPE string,  " the line as it was recorded, may be empty
+           END OF ts_entry,
+           tt_entries TYPE STANDARD TABLE OF ts_entry WITH EMPTY KEY.
+
+    DATA mt_entries TYPE tt_entries READ-ONLY .
+    "! The depth and the step limit the plan asks for; the flags say whether
+    "! it names them at all.
+    DATA mv_depth TYPE i READ-ONLY .
+    DATA mv_has_depth TYPE abap_bool READ-ONLY .
+    DATA mv_steps TYPE i READ-ONLY .
+    DATA mv_has_steps TYPE abap_bool READ-ONLY .
+    DATA mt_text TYPE string_table READ-ONLY .
+
+    "! True when the text holds a plan at all.
+    CLASS-METHODS has_plan
+      IMPORTING it_lines       TYPE string_table
+      RETURNING VALUE(rv_plan) TYPE abap_bool .
+    "! The rules an assistant needs to read a limited recording and to ask
+    "! for the next one.
+    CLASS-METHODS guide
+      RETURNING VALUE(rt_text) TYPE string_table .
+    "! Takes over a plan. An error leaves the plan that is active alone.
+    METHODS load
+      IMPORTING it_lines        TYPE string_table
+      RETURNING VALUE(rv_error) TYPE string .
+    "! The addresses against the active source: a line that reads otherwise
+    "! now is not the call the plan was made for.
+    METHODS check_source
+      RETURNING VALUE(rv_error) TYPE string .
+    METHODS clear .
+    METHODS is_active
+      RETURNING VALUE(rv_active) TYPE abap_bool .
+    "! A new run: no call is open any more.
+    METHODS reset .
+    "! The step to make from a line: F5, F6 or F7.
+    METHODS decide
+      IMPORTING i_include      TYPE clike
+                i_line         TYPE i
+                i_level        TYPE i
+                i_base         TYPE i
+                i_depth        TYPE i
+      RETURNING VALUE(rv_step) TYPE string .
+
+  PROTECTED SECTION.
+  PRIVATE SECTION.
+
+    " A DEEP call that was stepped into: its own limit holds below LEVEL.
+    TYPES: BEGIN OF ts_open,
+             level TYPE i,
+             limit TYPE i,
+           END OF ts_open.
+
+    DATA mt_open TYPE STANDARD TABLE OF ts_open WITH EMPTY KEY .
+
+    CLASS-METHODS number
+      IMPORTING i_text      TYPE string
+      EXPORTING e_value     TYPE i
+                e_ok        TYPE abap_bool .
 ENDCLASS.
 CLASS zcl_smd_restore DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
   PUBLIC SECTION.
@@ -4488,8 +4504,6 @@ CLASS zcl_smd_window IMPLEMENTATION.
           events TYPE cntl_simple_events,
           event  LIKE LINE OF events.
 
-    "the switches - visualization, both histories, Z/standard, engine and
-    "the script breakpoints - live in the settings popup, not here
     button  = VALUE #(
      ( function = 'SETTINGS' icon = CONV #( icon_tools ) quickinfo = 'Recording and engine settings' text = 'Settings' )
      ( function = 'STAT' text = 'Stat' quickinfo = 'Step timings and executed source, slowest first' )
@@ -4497,6 +4511,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'CPYCTX' icon = CONV #( icon_system_copy ) quickinfo = 'Put the same debug context on the clipboard instead of writing a file' text = 'To buffer' )
      ( function = 'PLAN' icon = CONV #( icon_system_paste ) quickinfo = 'Read a recording plan from the clipboard: depth, calls to skip, calls to record deeper' text = 'Plan' )
      ( butn_type = 3  )
+     ( function = 'RECHIST' text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
+       quickinfo = 'Pause or resume recording' )
+     ( function = 'SKIPONCE' text = 'Skip once' quickinfo = 'One SAP F6 without recording stack or variables' )
      ( function = 'F5' icon = CONV #( icon_debugger_step_into ) quickinfo = 'Step into' text = 'Step into' )
      ( function = 'F6' icon = CONV #( icon_debugger_step_over ) quickinfo = 'Step over' text = 'Step over' )
      ( function = 'F7' icon = CONV #( icon_debugger_step_out ) quickinfo = 'Step out' text = 'Step out' )
@@ -4582,11 +4599,15 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDLOOP.
 
     "The live debugger also has local points absent from the workbench.
-    TRY.
-        mt_breaks = cl_tpda_script_bp_services=>get_all_bps( ).
-      CATCH cx_root.
-        "Keep the last list obtained by the recorder.
-    ENDTRY.
+    "After the program has ended the last list stays: asking the debugger
+    "then makes SAP close it, and no CATCH prevents that.
+    IF mo_debugger IS NOT BOUND OR mo_debugger->mv_ended = abap_false.
+      TRY.
+          mt_breaks = cl_tpda_script_bp_services=>get_all_bps( ).
+        CATCH cx_root.
+          "Keep the last list obtained by the recorder.
+      ENDTRY.
+    ENDIF.
     LOOP AT mt_breaks INTO DATA(ls_live) WHERE inclnamesrc = mv_source_inc.
       IF ls_live-linesrc > 0.
         APPEND CONV i( ls_live-linesrc ) TO lines.
@@ -5067,6 +5088,10 @@ CLASS zcl_smd_window IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD on_editor_border_click.
+    IF mo_debugger IS BOUND AND mo_debugger->mv_ended = abap_true.
+      MESSAGE 'The program has ended: breakpoints cannot be changed any more.' TYPE 'S'.
+      RETURN.
+    ENDIF.
     IF mv_source_main IS INITIAL OR mv_source_inc IS INITIAL OR line <= 0.
       MESSAGE 'Cannot determine source program for breakpoint' TYPE 'S' DISPLAY LIKE 'E'.
       RETURN.
@@ -5178,6 +5203,12 @@ CLASS zcl_smd_window IMPLEMENTATION.
         RETURN.
 
       WHEN 'LOADVARS'.
+        IF mo_debugger->mv_ended = abap_true.
+          "the variables of an ended program are those of the recording
+          MESSAGE 'The program has ended. The variables shown are the recorded ones.' TYPE 'S'.
+          CLEAR m_debug_button.
+          RETURN.
+        ENDIF.
         DATA(lt_stack) = mt_stack.
         m_varhist = '01'.
         "Force discovery of locals and globals even at the same stop.
@@ -5209,6 +5240,21 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
       WHEN 'CPYCTX'.
         copy_context( ).
+        RETURN.
+
+      WHEN 'RECHIST'.
+        mv_rec_paused = xsdbool( mv_rec_paused IS INITIAL ).
+        mo_toolbar->set_button_info( fcode = 'RECHIST'
+          text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
+          quickinfo = 'Pause or resume recording' ).
+        RETURN.
+
+      WHEN 'SKIPONCE'.
+        IF m_direction IS INITIAL AND mo_debugger->m_hist_step = mo_debugger->m_step.
+          mo_debugger->make_step( ).
+        ELSE.
+          MESSAGE 'Skip once is available only at the live position' TYPE 'S'.
+        ENDIF.
         RETURN.
 
       WHEN 'SETTINGS'.
@@ -5366,6 +5412,18 @@ CLASS zcl_smd_window IMPLEMENTATION.
             ENDIF.
           ENDDO.
       ENDCASE.
+    ENDIF.
+
+  ENDMETHOD.
+
+  METHOD on_box_close.
+
+    "After the program has ended the debugger session stays only for this
+    "window: closing it ends the session, as SAP would have done at once.
+    DATA(lv_main) = boolc( sender = mo_box ).
+    super->on_box_close( sender ).
+    IF lv_main = abap_true AND mo_debugger IS BOUND AND mo_debugger->mv_ended = abap_true.
+      cl_tpda_ctrl_handler=>handle_comm_dbgsess_ended( ).
     ENDIF.
 
   ENDMETHOD.
@@ -8243,6 +8301,11 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
             zcl_smd_appl=>open_int_table( EXPORTING i_name = CONV #( e_column-fieldname ) it_ref = <ref> io_window = mo_window ).
           ENDIF.
         ELSE.
+          "an ended program has no live values; reading one would close the debugger
+          IF mo_window IS BOUND AND mo_window->mo_debugger IS BOUND AND mo_window->mo_debugger->mv_ended = abap_true.
+            MESSAGE 'The program has ended: only recorded values can be shown.' TYPE 'S'.
+            RETURN.
+          ENDIF.
           TRY.
               o_table_descr ?= cl_tpda_script_data_descr=>factory( |{ m_additional_name }[ { es_row_no-row_id } ]-{ e_column-fieldname }| ).
               table_clone = o_table_descr->elem_clone( ).
@@ -8260,6 +8323,9 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
         lv_hist_step = <val>.
         mo_window->mo_debugger->goto_hist_step( lv_hist_step ).
       WHEN OTHERS. "check if it is an embedded table.
+        IF mo_window IS BOUND AND mo_window->mo_debugger IS BOUND AND mo_window->mo_debugger->mv_ended = abap_true.
+          RETURN.
+        ENDIF.
         TRY.
             o_table_descr ?= cl_tpda_script_data_descr=>factory( |{ m_additional_name }[ { es_row_no-row_id } ]-{ e_column-fieldname }| ).
             table_clone = o_table_descr->elem_clone( ).
@@ -10663,6 +10729,10 @@ CLASS zcl_smd_settings IMPLEMENTATION.
         name = 'Variables history'
         flag = boolc( io_window->m_varhist IS NOT INITIAL )
         info = 'Record every variable change - needed for the history search' )
+      ( id   = 'STOPRFC'
+        name = 'Stop before RFC calls'
+        flag = boolc( io_window->m_stop_rfc IS NOT INITIAL )
+        info = 'Pause before CALL FUNCTION ... DESTINATION during recording. F5 enters, Skip once steps over' )
       ( id   = 'SKIPRFC'
         name = 'Step over RFC calls (F6)'
         flag = boolc( io_window->m_skip_rfc IS NOT INITIAL )
@@ -10769,6 +10839,8 @@ CLASS zcl_smd_settings IMPLEMENTATION.
           mo_window->m_history = lv_on.
         WHEN 'VARHIST'.
           mo_window->m_varhist = lv_on.
+        WHEN 'STOPRFC'.
+          mo_window->m_stop_rfc = lv_on.
         WHEN 'SKIPRFC'.
           mo_window->m_skip_rfc = lv_on.
         WHEN 'INCLSTD'.
@@ -12428,7 +12500,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
       CLEAR mo_debugger->is_history.
     ENDIF.
 
-    IF mo_debugger->is_history = abap_true.
+    "after the end of the program only the recording is there to show
+    IF mo_debugger->is_history = abap_true OR mo_debugger->mv_ended = abap_true.
       mo_debugger->goto_hist_step( mo_debugger->m_hist_step ).
       RETURN.
     ENDIF.
@@ -12758,6 +12831,254 @@ CLASS zcl_smd_restore IMPLEMENTATION.
     ENDIF.
     viewer->load_data( EXPORTING size = xstrlen( raw ) IMPORTING assigned_url = url CHANGING data_table = bytes ).
     viewer->show_data( url = url ).
+  ENDMETHOD.
+ENDCLASS.
+
+CLASS zcl_smd_record_plan IMPLEMENTATION.
+  METHOD has_plan.
+
+    LOOP AT it_lines INTO DATA(lv_line).
+      IF to_lower( condense( lv_line ) ) = c_header.
+        rv_plan = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD number.
+
+    CLEAR: e_value, e_ok.
+    IF i_text IS NOT INITIAL AND i_text CO '0123456789' AND strlen( i_text ) <= 6.
+      e_value = i_text.
+      e_ok = abap_true.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD load.
+
+    DATA lt_entries   TYPE tt_entries.
+    DATA lt_text      TYPE string_table.
+    DATA lt_words     TYPE string_table.
+    DATA ls_entry     TYPE ts_entry.
+    DATA lv_started   TYPE abap_bool.
+    DATA lv_depth     TYPE i.
+    DATA lv_has_depth TYPE abap_bool.
+    DATA lv_steps     TYPE i.
+    DATA lv_has_steps TYPE abap_bool.
+    DATA lv_ok        TYPE abap_bool.
+    DATA lv_head      TYPE string.
+    DATA lv_code      TYPE string.
+    DATA lv_word      TYPE string.
+    DATA lv_offset    TYPE i.
+
+    LOOP AT it_lines INTO DATA(lv_raw).
+      DATA(lv_line) = condense( lv_raw ).
+      IF lv_started = abap_false.
+        "an answer may say something before the plan
+        IF to_lower( lv_line ) = c_header.
+          lv_started = abap_true.
+          APPEND lv_line TO lt_text.
+        ENDIF.
+        CONTINUE.
+      ENDIF.
+      IF lv_line IS INITIAL.
+        CONTINUE.
+      ENDIF.
+      "the end of the code block the plan came in
+      IF strlen( lv_line ) >= 3 AND lv_line(3) = '```'.
+        EXIT.
+      ENDIF.
+
+      CLEAR: ls_entry, lv_code, lt_words.
+      lv_head = lv_line.
+      FIND FIRST OCCURRENCE OF '|' IN lv_line MATCH OFFSET lv_offset.
+      IF sy-subrc = 0.
+        lv_head = lv_line(lv_offset).
+        lv_offset = lv_offset + 1.
+        lv_code = condense( lv_line+lv_offset ).
+      ENDIF.
+      SPLIT condense( lv_head ) AT ` ` INTO TABLE lt_words.
+      READ TABLE lt_words INDEX 1 INTO lv_word.
+      lv_word = to_upper( lv_word ).
+
+      CASE lv_word.
+        WHEN 'DEPTH' OR 'STEPS'.
+          DATA lv_number TYPE i.
+          DATA lv_value TYPE string.
+          CLEAR lv_value.
+          READ TABLE lt_words INDEX 2 INTO lv_value.
+          IF lv_word = 'DEPTH' AND to_upper( lv_value ) = 'ALL'.
+            lv_number = c_all.
+            lv_ok = abap_true.
+          ELSE.
+            number( EXPORTING i_text = lv_value IMPORTING e_value = lv_number e_ok = lv_ok ).
+          ENDIF.
+          IF lv_ok = abap_false OR lines( lt_words ) <> 2.
+            rv_error = |Not a number: { lv_line }|.
+            RETURN.
+          ENDIF.
+          IF lv_word = 'DEPTH'.
+            lv_depth = lv_number.
+            lv_has_depth = abap_true.
+          ELSE.
+            lv_steps = lv_number.
+            lv_has_steps = abap_true.
+          ENDIF.
+
+        WHEN 'SKIP' OR 'DEEP'.
+          ls_entry-action = lv_word.
+          ls_entry-code = lv_code.
+          ls_entry-depth = 1.
+          READ TABLE lt_words INDEX 2 INTO ls_entry-include.
+          ls_entry-include = to_upper( ls_entry-include ).
+          CLEAR lv_value.
+          READ TABLE lt_words INDEX 3 INTO lv_value.
+          number( EXPORTING i_text = lv_value IMPORTING e_value = ls_entry-line e_ok = lv_ok ).
+          IF lv_ok = abap_true AND lv_word = 'DEEP' AND lines( lt_words ) = 4.
+            READ TABLE lt_words INDEX 4 INTO lv_value.
+            number( EXPORTING i_text = lv_value IMPORTING e_value = ls_entry-depth e_ok = lv_ok ).
+          ELSEIF lines( lt_words ) <> 3.
+            lv_ok = abap_false.
+          ENDIF.
+          IF lv_ok = abap_false OR ls_entry-line < 1 OR ls_entry-depth < 1.
+            rv_error = |Expected { to_lower( lv_word ) } INCLUDE LINE: { lv_line }|.
+            RETURN.
+          ENDIF.
+          READ TABLE lt_entries WITH KEY include = ls_entry-include line = ls_entry-line
+            TRANSPORTING NO FIELDS.
+          IF sy-subrc = 0.
+            rv_error = |The address is there twice: { ls_entry-include } { ls_entry-line }|.
+            RETURN.
+          ENDIF.
+          APPEND ls_entry TO lt_entries.
+
+        WHEN OTHERS.
+          rv_error = |Not a line of a plan: { lv_line }|.
+          RETURN.
+      ENDCASE.
+      APPEND lv_line TO lt_text.
+    ENDLOOP.
+
+    IF lv_started = abap_false.
+      rv_error = |No plan: the text has no line { c_header }|.
+      RETURN.
+    ENDIF.
+    IF lt_entries IS INITIAL AND lv_has_depth = abap_false AND lv_has_steps = abap_false.
+      rv_error = `The plan is empty`.
+      RETURN.
+    ENDIF.
+
+    mt_entries = lt_entries.
+    mt_text = lt_text.
+    mv_depth = lv_depth.
+    mv_has_depth = lv_has_depth.
+    mv_steps = lv_steps.
+    mv_has_steps = lv_has_steps.
+    reset( ).
+
+  ENDMETHOD.
+  METHOD check_source.
+
+    DATA lt_source  TYPE string_table.
+    DATA lv_include TYPE program.
+    DATA lv_line    TYPE string.
+
+    LOOP AT mt_entries INTO DATA(ls_entry).
+      lv_include = ls_entry-include.
+      CLEAR: lt_source, lv_line.
+      READ REPORT lv_include INTO lt_source.
+      IF sy-subrc <> 0.
+        rv_error = |The include does not exist: { ls_entry-include }|.
+        RETURN.
+      ENDIF.
+      READ TABLE lt_source INDEX ls_entry-line INTO lv_line.
+      IF sy-subrc <> 0.
+        rv_error = |{ ls_entry-include } has no line { ls_entry-line }|.
+        RETURN.
+      ENDIF.
+      IF ls_entry-code IS NOT INITIAL AND condense( lv_line ) <> ls_entry-code.
+        rv_error = |{ ls_entry-include } { ls_entry-line } reads now: { condense( lv_line ) }|.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+  METHOD clear.
+
+    CLEAR: mt_entries, mt_text, mv_depth, mv_has_depth, mv_steps, mv_has_steps.
+    reset( ).
+
+  ENDMETHOD.
+  METHOD is_active.
+
+    rv_active = boolc( mt_text IS NOT INITIAL ).
+
+  ENDMETHOD.
+  METHOD reset.
+
+    CLEAR mt_open.
+
+  ENDMETHOD.
+  METHOD decide.
+
+    DATA lv_limit TYPE i VALUE 2147483647.
+    DATA ls_open TYPE ts_open.
+
+    "back at the level of a DEEP call, or above it: that call is over
+    DELETE mt_open WHERE level >= i_level.
+
+    IF i_depth >= 0.
+      lv_limit = i_base + i_depth.
+    ENDIF.
+    IF mt_open IS NOT INITIAL.
+      READ TABLE mt_open INDEX lines( mt_open ) INTO ls_open.
+      lv_limit = ls_open-limit.
+    ENDIF.
+
+    IF i_level > lv_limit.
+      "a break-point inside a call that was run in one go
+      rv_step = 'F7'.
+      RETURN.
+    ENDIF.
+
+    READ TABLE mt_entries WITH KEY include = i_include line = i_line INTO DATA(ls_entry).
+    IF sy-subrc = 0.
+      IF ls_entry-action = 'SKIP'.
+        rv_step = 'F6'.
+      ELSE.
+        APPEND VALUE #( level = i_level limit = i_level + ls_entry-depth ) TO mt_open.
+        rv_step = 'F5'.
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    IF i_level < lv_limit.
+      rv_step = 'F5'.
+    ELSE.
+      rv_step = 'F6'.
+    ENDIF.
+
+  ENDMETHOD.
+  METHOD guide.
+
+    rt_text = VALUE #(
+      ( `A recording can be limited: calls below a depth, or at places a plan names, ran in one go.` )
+      ( `Such a call is a recorded line with no deeper steps after it; what it changed is at the next step.` )
+      ( `What it did to the database or to objects that are not recorded is not visible.` )
+      ( `If the recording proves the cause, answer with it. If not, find the call whose result is` )
+      ( `wrong although what went in was right, and ask for one more recording of only that call.` )
+      ( `Answer then with one code block; the user copies it and chooses Plan in Smart Debugger:` )
+      ( `smd-plan/1` )
+      ( `depth 0` )
+      ( `steps 3000` )
+      ( `skip INCLUDE LINE | text of the line` )
+      ( `deep INCLUDE LINE 1 | text of the line` )
+      ( `depth: levels recorded below the block the run starts in, or all. steps: where to stop, 0 = no limit.` )
+      ( `skip: the calls of this line run in one go. deep: they are recorded, so many levels down.` )
+      ( `INCLUDE and LINE are those of a recorded step, the text is that source line unchanged.` )
+      ( `An address stands once. Nothing under a skipped call is recorded. Leave out what is not needed.` )
+      ( `No suspicious call in sight: ask for depth 1 without addresses. Say also which block to start in.` ) ).
+
   ENDMETHOD.
 ENDCLASS.
 
@@ -15172,254 +15493,6 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
 
 
-ENDCLASS.
-
-CLASS zcl_smd_record_plan IMPLEMENTATION.
-  METHOD has_plan.
-
-    LOOP AT it_lines INTO DATA(lv_line).
-      IF to_lower( condense( lv_line ) ) = c_header.
-        rv_plan = abap_true.
-        RETURN.
-      ENDIF.
-    ENDLOOP.
-
-  ENDMETHOD.
-  METHOD number.
-
-    CLEAR: e_value, e_ok.
-    IF i_text IS NOT INITIAL AND i_text CO '0123456789' AND strlen( i_text ) <= 6.
-      e_value = i_text.
-      e_ok = abap_true.
-    ENDIF.
-
-  ENDMETHOD.
-  METHOD load.
-
-    DATA lt_entries   TYPE tt_entries.
-    DATA lt_text      TYPE string_table.
-    DATA lt_words     TYPE string_table.
-    DATA ls_entry     TYPE ts_entry.
-    DATA lv_started   TYPE abap_bool.
-    DATA lv_depth     TYPE i.
-    DATA lv_has_depth TYPE abap_bool.
-    DATA lv_steps     TYPE i.
-    DATA lv_has_steps TYPE abap_bool.
-    DATA lv_ok        TYPE abap_bool.
-    DATA lv_head      TYPE string.
-    DATA lv_code      TYPE string.
-    DATA lv_word      TYPE string.
-    DATA lv_offset    TYPE i.
-
-    LOOP AT it_lines INTO DATA(lv_raw).
-      DATA(lv_line) = condense( lv_raw ).
-      IF lv_started = abap_false.
-        "an answer may say something before the plan
-        IF to_lower( lv_line ) = c_header.
-          lv_started = abap_true.
-          APPEND lv_line TO lt_text.
-        ENDIF.
-        CONTINUE.
-      ENDIF.
-      IF lv_line IS INITIAL.
-        CONTINUE.
-      ENDIF.
-      "the end of the code block the plan came in
-      IF strlen( lv_line ) >= 3 AND lv_line(3) = '```'.
-        EXIT.
-      ENDIF.
-
-      CLEAR: ls_entry, lv_code, lt_words.
-      lv_head = lv_line.
-      FIND FIRST OCCURRENCE OF '|' IN lv_line MATCH OFFSET lv_offset.
-      IF sy-subrc = 0.
-        lv_head = lv_line(lv_offset).
-        lv_offset = lv_offset + 1.
-        lv_code = condense( lv_line+lv_offset ).
-      ENDIF.
-      SPLIT condense( lv_head ) AT ` ` INTO TABLE lt_words.
-      READ TABLE lt_words INDEX 1 INTO lv_word.
-      lv_word = to_upper( lv_word ).
-
-      CASE lv_word.
-        WHEN 'DEPTH' OR 'STEPS'.
-          DATA lv_number TYPE i.
-          DATA lv_value TYPE string.
-          CLEAR lv_value.
-          READ TABLE lt_words INDEX 2 INTO lv_value.
-          IF lv_word = 'DEPTH' AND to_upper( lv_value ) = 'ALL'.
-            lv_number = c_all.
-            lv_ok = abap_true.
-          ELSE.
-            number( EXPORTING i_text = lv_value IMPORTING e_value = lv_number e_ok = lv_ok ).
-          ENDIF.
-          IF lv_ok = abap_false OR lines( lt_words ) <> 2.
-            rv_error = |Not a number: { lv_line }|.
-            RETURN.
-          ENDIF.
-          IF lv_word = 'DEPTH'.
-            lv_depth = lv_number.
-            lv_has_depth = abap_true.
-          ELSE.
-            lv_steps = lv_number.
-            lv_has_steps = abap_true.
-          ENDIF.
-
-        WHEN 'SKIP' OR 'DEEP'.
-          ls_entry-action = lv_word.
-          ls_entry-code = lv_code.
-          ls_entry-depth = 1.
-          READ TABLE lt_words INDEX 2 INTO ls_entry-include.
-          ls_entry-include = to_upper( ls_entry-include ).
-          CLEAR lv_value.
-          READ TABLE lt_words INDEX 3 INTO lv_value.
-          number( EXPORTING i_text = lv_value IMPORTING e_value = ls_entry-line e_ok = lv_ok ).
-          IF lv_ok = abap_true AND lv_word = 'DEEP' AND lines( lt_words ) = 4.
-            READ TABLE lt_words INDEX 4 INTO lv_value.
-            number( EXPORTING i_text = lv_value IMPORTING e_value = ls_entry-depth e_ok = lv_ok ).
-          ELSEIF lines( lt_words ) <> 3.
-            lv_ok = abap_false.
-          ENDIF.
-          IF lv_ok = abap_false OR ls_entry-line < 1 OR ls_entry-depth < 1.
-            rv_error = |Expected { to_lower( lv_word ) } INCLUDE LINE: { lv_line }|.
-            RETURN.
-          ENDIF.
-          READ TABLE lt_entries WITH KEY include = ls_entry-include line = ls_entry-line
-            TRANSPORTING NO FIELDS.
-          IF sy-subrc = 0.
-            rv_error = |The address is there twice: { ls_entry-include } { ls_entry-line }|.
-            RETURN.
-          ENDIF.
-          APPEND ls_entry TO lt_entries.
-
-        WHEN OTHERS.
-          rv_error = |Not a line of a plan: { lv_line }|.
-          RETURN.
-      ENDCASE.
-      APPEND lv_line TO lt_text.
-    ENDLOOP.
-
-    IF lv_started = abap_false.
-      rv_error = |No plan: the text has no line { c_header }|.
-      RETURN.
-    ENDIF.
-    IF lt_entries IS INITIAL AND lv_has_depth = abap_false AND lv_has_steps = abap_false.
-      rv_error = `The plan is empty`.
-      RETURN.
-    ENDIF.
-
-    mt_entries = lt_entries.
-    mt_text = lt_text.
-    mv_depth = lv_depth.
-    mv_has_depth = lv_has_depth.
-    mv_steps = lv_steps.
-    mv_has_steps = lv_has_steps.
-    reset( ).
-
-  ENDMETHOD.
-  METHOD check_source.
-
-    DATA lt_source  TYPE string_table.
-    DATA lv_include TYPE program.
-    DATA lv_line    TYPE string.
-
-    LOOP AT mt_entries INTO DATA(ls_entry).
-      lv_include = ls_entry-include.
-      CLEAR: lt_source, lv_line.
-      READ REPORT lv_include INTO lt_source.
-      IF sy-subrc <> 0.
-        rv_error = |The include does not exist: { ls_entry-include }|.
-        RETURN.
-      ENDIF.
-      READ TABLE lt_source INDEX ls_entry-line INTO lv_line.
-      IF sy-subrc <> 0.
-        rv_error = |{ ls_entry-include } has no line { ls_entry-line }|.
-        RETURN.
-      ENDIF.
-      IF ls_entry-code IS NOT INITIAL AND condense( lv_line ) <> ls_entry-code.
-        rv_error = |{ ls_entry-include } { ls_entry-line } reads now: { condense( lv_line ) }|.
-        RETURN.
-      ENDIF.
-    ENDLOOP.
-
-  ENDMETHOD.
-  METHOD clear.
-
-    CLEAR: mt_entries, mt_text, mv_depth, mv_has_depth, mv_steps, mv_has_steps.
-    reset( ).
-
-  ENDMETHOD.
-  METHOD is_active.
-
-    rv_active = boolc( mt_text IS NOT INITIAL ).
-
-  ENDMETHOD.
-  METHOD reset.
-
-    CLEAR mt_open.
-
-  ENDMETHOD.
-  METHOD decide.
-
-    DATA lv_limit TYPE i VALUE 2147483647.
-    DATA ls_open TYPE ts_open.
-
-    "back at the level of a DEEP call, or above it: that call is over
-    DELETE mt_open WHERE level >= i_level.
-
-    IF i_depth >= 0.
-      lv_limit = i_base + i_depth.
-    ENDIF.
-    IF mt_open IS NOT INITIAL.
-      READ TABLE mt_open INDEX lines( mt_open ) INTO ls_open.
-      lv_limit = ls_open-limit.
-    ENDIF.
-
-    IF i_level > lv_limit.
-      "a break-point inside a call that was run in one go
-      rv_step = 'F7'.
-      RETURN.
-    ENDIF.
-
-    READ TABLE mt_entries WITH KEY include = i_include line = i_line INTO DATA(ls_entry).
-    IF sy-subrc = 0.
-      IF ls_entry-action = 'SKIP'.
-        rv_step = 'F6'.
-      ELSE.
-        APPEND VALUE #( level = i_level limit = i_level + ls_entry-depth ) TO mt_open.
-        rv_step = 'F5'.
-      ENDIF.
-      RETURN.
-    ENDIF.
-
-    IF i_level < lv_limit.
-      rv_step = 'F5'.
-    ELSE.
-      rv_step = 'F6'.
-    ENDIF.
-
-  ENDMETHOD.
-  METHOD guide.
-
-    rt_text = VALUE #(
-      ( `A recording can be limited: calls below a depth, or at places a plan names, ran in one go.` )
-      ( `Such a call is a recorded line with no deeper steps after it; what it changed is at the next step.` )
-      ( `What it did to the database or to objects that are not recorded is not visible.` )
-      ( `If the recording proves the cause, answer with it. If not, find the call whose result is` )
-      ( `wrong although what went in was right, and ask for one more recording of only that call.` )
-      ( `Answer then with one code block; the user copies it and chooses Plan in Smart Debugger:` )
-      ( `smd-plan/1` )
-      ( `depth 0` )
-      ( `steps 3000` )
-      ( `skip INCLUDE LINE | text of the line` )
-      ( `deep INCLUDE LINE 1 | text of the line` )
-      ( `depth: levels recorded below the block the run starts in, or all. steps: where to stop, 0 = no limit.` )
-      ( `skip: the calls of this line run in one go. deep: they are recorded, so many levels down.` )
-      ( `INCLUDE and LINE are those of a recorded step, the text is that source line unchanged.` )
-      ( `An address stands once. Nothing under a skipped call is recorded. Leave out what is not needed.` )
-      ( `No suspicious call in sight: ask for depth 1 without addresses. Say also which block to start in.` ) ).
-
-  ENDMETHOD.
 ENDCLASS.
 
 CLASS ZCL_SMD_POPUP IMPLEMENTATION.
@@ -21117,6 +21190,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD run_script.
 
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
+
     DATA: type TYPE string.
     CLEAR mt_expanded_objects.
     ADD 1 TO m_counter.
@@ -21133,10 +21209,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         CALL METHOD cl_tpda_script_bp_services=>get_all_bps RECEIVING p_bps_it = mo_window->mt_breaks.
 
+        IF mv_unrecorded = abap_true AND is_step IS INITIAL.
+          RETURN.
+        ENDIF.
         IF is_step = abap_true.
           "Only the interactive source viewer supplies synthetic control-flow lines.
           DATA marker_line TYPE tpda_sc_line.
-          IF m_step >= 2.
+          IF m_step >= 2 AND mv_unrecorded IS INITIAL.
             READ TABLE mt_steps INDEX m_step INTO DATA(one_step).
 
             IF ms_stack-line > one_step-line.
@@ -21155,7 +21234,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             ENDIF.
           ENDIF.
 
+          IF mv_unrecorded = abap_true.
+            CLEAR mt_state. "Rebuild the variable baseline after a recording gap.
+          ENDIF.
           record_step( i_marker = marker_line i_last = mo_window->m_prg-flag_eoev ).
+          CLEAR mv_unrecorded.
         ELSE.
           note_activation( ).
         ENDIF.
@@ -21226,6 +21309,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDIF.
     ENDTRY.
 
+    CHECK mv_unrecorded IS INITIAL.
     mo_tree_local->m_prg_info = mo_window->m_prg.
 
     DATA: optimize TYPE xfeld, lv_reuse TYPE abap_bool, lv_mode TYPE string,
@@ -21913,15 +21997,28 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   METHOD remote_call.
     CHECK mv_rfc_bridge = abap_false. "The waiting caller is not a new call.
 
-    READ TABLE mt_steps INDEX lines( mt_steps ) INTO DATA(ls_step).
-    CHECK sy-subrc = 0.
+    DATA ls_step TYPE zcl_smd_appl=>t_step_counter.
+    IF mv_unrecorded = abap_true.
+      MOVE-CORRESPONDING ms_stack TO ls_step.
+      ls_step-step = m_step.
+    ELSE.
+      READ TABLE mt_steps INDEX lines( mt_steps ) INTO ls_step.
+      CHECK sy-subrc = 0.
+    ENDIF.
     READ TABLE mo_window->mt_source WITH KEY include = ls_step-include INTO DATA(ls_source).
     CHECK sy-subrc = 0 AND ls_source-scan IS BOUND.
     READ TABLE ls_source-t_keytokens WITH KEY line = ls_step-line INTO DATA(ls_call).
     CHECK sy-subrc = 0 AND ls_call-name = 'CALL' AND ls_call-from > 0.
     READ TABLE ls_source-scan->tokens INDEX ls_call-from + 1 INTO DATA(ls_kind).
     CHECK sy-subrc = 0 AND ls_kind-str = 'FUNCTION'.
-    LOOP AT ls_source-scan->tokens INTO DATA(ls_token) FROM ls_call-from TO ls_call-to.
+    "Skip the function name and ignore parameters named DESTINATION.
+    DATA(lv_start) = ls_call-from + 3.
+    LOOP AT ls_source-scan->tokens INTO DATA(ls_token) FROM lv_start TO ls_call-to.
+      CASE ls_token-str.
+        WHEN 'EXPORTING' OR 'IMPORTING' OR 'CHANGING' OR 'TABLES' OR 'EXCEPTIONS'
+          OR 'PARAMETER-TABLE' OR 'EXCEPTION-TABLE'.
+          EXIT.
+      ENDCASE.
       IF ls_token-str = 'DESTINATION'.
         rv_call = |{ ls_step-step }|.
         RETURN.
@@ -21930,22 +22027,34 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD stop_before_rfc.
+    CHECK mo_window->m_stop_rfc IS NOT INITIAL.
+    CHECK remote_call( ) IS NOT INITIAL.
+    rv_stop = abap_true.
+  ENDMETHOD.
+
   METHOD catch_return.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
     DATA lt_statements TYPE zcl_smd_rfc_stack=>tt_statements.
     rv_safe = abap_true.
     CHECK remote_call( ) IS NOT INITIAL.
     "Use the existing F6 fallback without installing a return breakpoint.
-    IF mo_window->m_skip_rfc IS NOT INITIAL.
+    IF mo_window->m_skip_rfc IS NOT INITIAL AND
+       ( mo_window->m_stop_rfc IS INITIAL OR mo_window->m_debug_button <> 'F5' OR mv_live_running = abap_true ).
       rv_safe = abap_false.
       RETURN.
     ENDIF.
-    READ TABLE mt_steps INDEX lines( mt_steps ) INTO DATA(ls_step).
-    READ TABLE mo_window->mt_source WITH KEY include = ls_step-include INTO DATA(ls_source).
+    READ TABLE mo_window->mt_source WITH KEY include = ms_stack-include INTO DATA(ls_source).
     MOVE-CORRESPONDING ls_source-t_keytokens TO lt_statements.
     rv_safe = arm_return( caller = ms_stack call_id = m_step statements = lt_statements ).
   ENDMETHOD.
 
   METHOD arm_return.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
     DATA ls_target TYPE tpda_scr_bp_srcline.
     rv_safe = abap_true.
     CHECK NOT line_exists( mt_returns[ step = call_id ] ).
@@ -21988,6 +22097,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD release_return.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
     WHILE mt_returns IS NOT INITIAL.
       DATA(lv_last) = lines( mt_returns ).
       DATA(ls_guard) = mt_returns[ lv_last ].
@@ -22007,6 +22119,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD has_moved.
 
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
+
     TRY.
         DATA(lt_frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
         READ TABLE lt_frames INDEX 1 INTO DATA(ls_frame).
@@ -22021,6 +22136,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD leave_block.
 
+    CHECK mv_ended = abap_false.
     current_level( ). "where the last step led to, recorded or not
     CHECK mv_return_hit = abap_false.
     IF mv_rfc_bridge = abap_true.
@@ -22063,21 +22179,68 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD step_into.
 
+    mv_last_command = `F5`.
+    debug_command( cl_tpda_script_debugger_ctrl=>debug_step_into ).
+
+  ENDMETHOD.
+
+  METHOD debug_command.
+
+    "DEBUGGER_CONTROLLER->DEBUG_STEP ends the debugger session as soon as the
+    "debuggee ends, and this window and the unsaved recording go with it. The
+    "same kernel call through an own controller raises instead, so the last
+    "recorded step stays on screen to be saved. The MCP script does the same.
+    CHECK mv_ended = abap_false.
+    IF mo_control IS NOT BOUND.
+      CREATE OBJECT mo_control.
+    ENDIF.
     TRY.
-        mv_last_command = `F5`.
-        CALL METHOD debugger_controller->debug_step
-          EXPORTING
-            p_command = cl_tpda_script_debugger_ctrl=>debug_step_into.
+        mo_control->if_tpda_control~debug_step( cmd = i_command ).
         is_step = abap_true.
-      CATCH cx_tpda_scr_rtctrl_status .
+      CATCH cx_tpda_sys_comm_dbgsessionend.
+        CLEAR is_step.
+        mv_ended = abap_true.
+        APPEND |after #{ m_step } { mv_last_command }: the program ended| TO mt_rfc_log.
+        RETURN.
+      CATCH cx_tpda_sys_rtctrl_status.
         "this may only say why it stopped, such as a break-point
         is_step = has_moved( ).
-      CATCH cx_tpda_scr_rtctrl .
+      CATCH cx_static_check cx_dynamic_check INTO DATA(lo_failure).
+        CLEAR is_step.
+        APPEND |after #{ m_step } { mv_last_command }: { lo_failure->get_text( ) }| TO mt_rfc_log.
+        RETURN.
     ENDTRY.
+    cl_tpda_ctrl_handler=>raise_event_script_action( p_cmd = i_command ).
+
+  ENDMETHOD.
+
+  METHOD program_ended.
+
+    "The debuggee is gone, the session is not. Everything here works on the
+    "recording: a call to the debugger, breakpoints included, would end the
+    "session and close the window.
+    CLEAR: mv_suppress_stack, mv_live_running, m_target_stack, m_f6_level, m_depth_base.
+    IF mt_steps IS INITIAL.
+      MESSAGE 'The program has ended. Nothing was recorded.' TYPE 'I'.
+      RETURN.
+    ENDIF.
+    DATA(lv_last) = lines( mt_steps ).
+    READ TABLE mt_steps INDEX lv_last ASSIGNING FIELD-SYMBOL(<ls_last>).
+    "the last statement is a stop of its own: history replay ends on it
+    <ls_last>-last = abap_true.
+    backup_trace( force_save = abap_true ).
+    goto_hist_step( <ls_last>-step ).
+    DATA(lv_text) = |The program has ended. Step { <ls_last>-step }, { <ls_last>-include } line { <ls_last>-line }, | &&
+                    |was its last statement and is shown now. This window stays open until you close it: | &&
+                    |save the trace first (Save ACE JSON or Save TXT).|.
+    MESSAGE lv_text TYPE 'I'.
 
   ENDMETHOD.
 
   METHOD current_level.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
 
     DATA lt_stack TYPE zcl_smd_appl=>tt_stack.
 
@@ -22250,6 +22413,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF mo_window->m_debug_button NE 'F5' AND mo_window->m_zcode IS NOT INITIAL.
       IF is_z_or_custom_code( stack-program ) = abap_false AND m_f6_level <> stack-stacklevel.
         leave_block( ).
+        stop = mv_ended.
         RETURN.
       ENDIF.
     ENDIF.
@@ -22279,6 +22443,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       f6( ).
     ELSE.
       step_into( ).
+    ENDIF.
+    IF mv_ended = abap_true.
+      stop = abap_true.
+      RETURN.
     ENDIF.
 
     IF is_step = abap_true AND ( lv_limited = abap_true OR mt_returns IS NOT INITIAL
@@ -22320,6 +22488,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDIF.
         IF is_z_or_custom_code( mo_window->m_prg-program ) = abap_false.
           leave_block( ).
+          IF mv_ended = abap_true.
+            stop = abap_true.
+            RETURN.
+          ENDIF.
         ELSE.
           EXIT.
         ENDIF.
@@ -22371,33 +22543,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD f6.
 
-    TRY.
-        mv_last_command = `F6`.
-        CALL METHOD debugger_controller->debug_step
-          EXPORTING
-            p_command = cl_tpda_script_debugger_ctrl=>debug_step_over.
-        is_step = abap_true.
-      CATCH cx_tpda_scr_rtctrl_status .
-        "this may only say why it stopped, such as a break-point
-        is_step = has_moved( ).
-      CATCH cx_tpda_scr_rtctrl .
-    ENDTRY.
+    mv_last_command = `F6`.
+    debug_command( cl_tpda_script_debugger_ctrl=>debug_step_over ).
 
   ENDMETHOD.
 
   METHOD f7.
 
-    TRY.
-        mv_last_command = `F7`.
-        CALL METHOD debugger_controller->debug_step
-          EXPORTING
-            p_command = cl_tpda_script_debugger_ctrl=>debug_step_out.
-        is_step = abap_true.
-      CATCH cx_tpda_scr_rtctrl_status .
-        "this may only say why it stopped, such as a break-point
-        is_step = has_moved( ).
-      CATCH cx_tpda_scr_rtctrl .
-    ENDTRY.
+    mv_last_command = `F7`.
+    debug_command( cl_tpda_script_debugger_ctrl=>debug_step_out ).
 
   ENDMETHOD.
 
@@ -22405,14 +22559,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     mv_last_command = `F8`.
     APPEND |after #{ m_step }: sending DEBUG_CONTINUE (F8), history disabled| TO mt_rfc_log.
-    TRY.
-        CALL METHOD debugger_controller->debug_step
-          EXPORTING
-            p_command = cl_tpda_script_debugger_ctrl=>debug_continue.
-        is_step = abap_true.
-      CATCH cx_tpda_scr_rtctrl_status .
-      CATCH cx_tpda_scr_rtctrl .
-    ENDTRY.
+    debug_command( cl_tpda_script_debugger_ctrl=>debug_continue ).
 
   ENDMETHOD.
 
@@ -22426,7 +22573,42 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       lv_checkpoint = 10000.
     ENDIF.
 
+    IF mv_ended = abap_true.
+      MESSAGE 'The program has ended. The recording can be replayed and saved, not continued.' TYPE 'S'.
+      RETURN.
+    ENDIF.
     CLEAR mt_stop_cause. "a new run - the previous stop reason is history
+    IF mo_window->mv_rec_paused = abap_true OR mo_window->m_debug_button = 'SKIPONCE'.
+      CLEAR: is_step, mv_depth_keep, m_depth_base, m_f6_level, m_target_stack.
+      CASE mo_window->m_debug_button.
+        WHEN 'F5'.
+          step_into( ).
+        WHEN 'F6' OR 'SKIPONCE'.
+          f6( ).
+        WHEN 'F7'.
+          f7( ).
+        WHEN 'F8'.
+          f8( ).
+        WHEN OTHERS.
+          RETURN.
+      ENDCASE.
+      IF mv_ended = abap_true.
+        program_ended( ).
+        RETURN.
+      ENDIF.
+      IF is_step IS INITIAL.
+        MESSAGE 'Debugger step did not advance' TYPE 'S' DISPLAY LIKE 'E'.
+        RETURN.
+      ENDIF.
+      "Refresh only the live position. Keep the last recorded step immutable.
+      CLEAR: is_step, mv_snapshot_ready, mt_callers, mv_class_read.
+      mv_unrecorded = abap_true.
+      run_script( ).
+      show_step( ).
+      MESSAGE 'Step not recorded. Variables show the last recorded values.' TYPE 'S'.
+      me->break( ).
+      RETURN.
+    ENDIF.
 
     READ TABLE mo_window->mt_stack INDEX 1 INTO DATA(stack).
     IF mo_window->m_debug_button = 'F6' AND mo_window->m_history IS NOT INITIAL.
@@ -22486,6 +22668,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           ENDIF.
 
       ENDCASE.
+      IF mv_ended = abap_true.
+        program_ended( ).
+        RETURN.
+      ENDIF.
       IF is_step IS INITIAL.
         CLEAR mv_suppress_stack.
         MESSAGE 'Debugger step did not advance; automatic stepping stopped' TYPE 'I' DISPLAY LIKE 'E'.
@@ -22494,6 +22680,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       GET TIME STAMP FIELD mv_arrived.
       run_script( ).
       stop = hndl_script_buttons( mv_stack_changed ).
+      IF stop_before_rfc( ) = abap_true.
+        stop = abap_true.
+        CLEAR m_f6_level.
+        IF mo_window->m_debug_button = 'F8'.
+          mv_depth_keep = abap_true.
+        ENDIF.
+      ENDIF.
       READ TABLE mo_window->mt_stack INDEX 1 INTO stack.
       IF mo_window->m_visualization IS NOT INITIAL AND stack-stacklevel <> lv_displayed_stack.
         mo_window->show_stack( ).
@@ -22548,14 +22741,14 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     "when the Vars History (VARHIST) button is off, do not touch the variable
     "trees at all - neither recompute them nor refresh the cl_salv_tree controls
-    IF mo_window->m_varhist IS NOT INITIAL.
+    IF mo_window->m_varhist IS NOT INITIAL AND mv_unrecorded IS INITIAL.
       show_variables( CHANGING it_var = mt_state ).
       set_selected_vars( ).
     ENDIF.
     mo_window->set_program( mo_window->m_prg-include ).
     mo_window->set_program_line( mo_window->m_prg-line ).
     mo_window->show_stack( ).
-    IF mo_window->m_varhist IS NOT INITIAL.
+    IF mo_window->m_varhist IS NOT INITIAL AND mv_unrecorded IS INITIAL.
       mo_tree_imp->display( ).
       mo_tree_local->display( ).
       mo_tree_exp->display( ).
@@ -22579,6 +22772,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD live_run.
+
+    IF mv_ended = abap_true.
+      MESSAGE 'The program has ended. The recording can be replayed and saved, not continued.' TYPE 'S'.
+      RETURN.
+    ENDIF.
+    IF mo_window->mv_rec_paused = abap_true.
+      MESSAGE 'Turn REC ON to start a live trace' TYPE 'S'.
+      RETURN.
+    ENDIF.
 
     DATA: stop        TYPE xfeld,
           lv_last_key TYPE string,
@@ -22607,6 +22809,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
       ADD 1 TO guard.
 
+      IF stop_before_rfc( ) = abap_true.
+        stop = abap_true.
+      ENDIF.
       "stop when we land on a user breakpoint
       READ TABLE mo_window->mt_breaks
         WITH KEY inclnamesrc = mo_window->m_prg-include
@@ -22638,6 +22843,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     mo_window->m_zcode = save_zcode.
     CLEAR mv_live_running. "run finished - allow the final full refresh
+    IF mv_ended = abap_true.
+      program_ended( ).
+      RETURN.
+    ENDIF.
     show_step( ).
     me->break( ).
 
@@ -22691,6 +22900,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD read_class_globals.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
 
     DATA: compo_tmp TYPE TABLE OF scompo,
           class     TYPE seu_name.
@@ -22763,7 +22975,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           full_name  TYPE string.
 
     CHECK m_hist_step = m_step.
+    CHECK mv_unrecorded IS INITIAL.
     IF mo_window IS BOUND.
+      CHECK mo_window->mv_rec_paused IS INITIAL.
       CHECK mo_window->m_direction IS INITIAL.
     ENDIF.
     IF ir_up IS SUPPLIED.
@@ -26602,8 +26816,8 @@ ENDCLASS.
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-18T13:54:21.360Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-18T13:54:21.360Z`.
-  CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
+* abapmerge 0.16.10 - 2026-12-19T13:23:51.458Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-19T13:23:51.458Z`.
+  CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.10`.
 ENDINTERFACE.
 ****************************************************
