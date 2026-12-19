@@ -96,13 +96,13 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     ENDIF.
 
     mo_toolbar->add_button( fcode = 'STEP'  icon = icon_debugger_step_into butn_type = cntb_btype_button
-                            text = 'Step into' quickinfo = 'One step through an own controller' ).
+                            text = 'Step into' quickinfo = 'One step, own controller' ).
     mo_toolbar->add_button( fcode = 'RUN20' icon = icon_execute_object butn_type = cntb_btype_button
                             text = '20 steps' quickinfo = 'Twenty steps in one click' ).
     mo_toolbar->add_button( fcode = 'HIST'  icon = icon_history butn_type = cntb_btype_button
-                            text = 'History' quickinfo = 'Write the recorded history to the log' ).
+                            text = 'History' quickinfo = 'Write the history to the log' ).
     mo_toolbar->add_button( fcode = 'PING'  icon = icon_okay butn_type = cntb_btype_button
-                            text = 'Ping' quickinfo = 'Only checks that the click reaches the script' ).
+                            text = 'Ping' quickinfo = 'Does the click reach us?' ).
 
     ls_event-eventid = cl_gui_toolbar=>m_id_function_selected.
     ls_event-appl_event = space.  "a system event, as the Smart window uses
