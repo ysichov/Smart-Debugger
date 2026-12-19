@@ -26,6 +26,13 @@ REPORT rstpda_script_template.
 "  RUN_TO <program> <include> <line>
 "  BACKUP <file prefix>           write the history as ACE JSON parts there
 "  BACKUP OFF                     write the tail and stop the backup
+"  STATEFILE <local file>         after every command, write the snapshot there
+"  STATEFILE OFF                  stop writing it
+"
+"The state file holds the whole snapshot as Z_SMART_DEBUGGER_MCP sends it
+"(revision, status, reason, stack, trace, values), overwritten by every
+"command. An agent reads it from disk: the wrapper's table shows only the
+"rows that fit on the screen, and DIAG carries only those.
 "
 "The engine is ZCL_SMD_AGENT_ENGINE, the same as Z_SMART_DEBUGGER_MCP's. Each
 "movement command starts a new trace; with BACKUP on, every trace goes to the
@@ -43,10 +50,14 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_agent_engine.
     CONSTANTS c_command TYPE string VALUE `COMMAND`.
     DATA command TYPE string.
     DATA answered TYPE string.
+    DATA state_file TYPE string.
+    DATA state_failed TYPE string.
     METHODS run IMPORTING action TYPE string argument TYPE string
                 RAISING cx_static_check cx_dynamic_check.
     METHODS backup IMPORTING argument TYPE string.
     METHODS stop_state RETURNING VALUE(state) TYPE string.
+    METHODS state_file_command IMPORTING argument TYPE string.
+    METHODS write_state.
 ENDCLASS.
 
 CLASS lcl_debugger_script IMPLEMENTATION.
@@ -91,6 +102,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       CATCH cx_root INTO DATA(error).
         build_snapshot( state = 'error' detail = error->get_text( ) ).
     ENDTRY.
+
+    IF state_file IS NOT INITIAL.
+      write_state( ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD run.
@@ -101,6 +116,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
       WHEN `BACKUP`.
         backup( argument ).
+
+      WHEN `STATEFILE`.
+        state_file_command( argument ).
 
       WHEN `F5` OR `F6` OR `F7` OR `F8` OR `FLOW` OR `FAST` OR `RUN_TO`.
         IF ended = abap_true.
@@ -170,6 +188,35 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     build_snapshot( state = stop_state( ) detail = |Backup on to { argument }| ).
   ENDMETHOD.
 
+  METHOD state_file_command.
+    CLEAR reason.
+    IF to_upper( argument ) = `OFF`.
+      CLEAR state_file.
+      build_snapshot( state = stop_state( ) detail = 'State file off' ).
+    ELSEIF argument IS INITIAL.
+      build_snapshot( state = stop_state( ) detail = 'STATEFILE needs a local file name or OFF' ).
+    ELSE.
+      state_file = argument.
+      build_snapshot( state = stop_state( ) detail = |State file { argument }| ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD write_state.
+    DATA lt_bin TYPE solix_tab.
+    CLEAR state_failed.
+    DATA(bytes) = cl_abap_codepage=>convert_to( source = /ui2/cl_json=>serialize( data = snapshot ) ).
+    CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
+      EXPORTING buffer = bytes
+      TABLES binary_tab = lt_bin.
+    cl_gui_frontend_services=>gui_download(
+      EXPORTING filename = state_file filetype = 'BIN' bin_filesize = xstrlen( bytes )
+      CHANGING data_tab = lt_bin
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      state_failed = |State file { state_file } not written|.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD stop_state.
     state = COND #( WHEN ended = abap_true THEN `ended` ELSE `stopped` ).
   ENDMETHOD.
@@ -183,7 +230,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     APPEND VALUE #( id = `command`      value = answered ) TO p_parameter_values_it.
     APPEND VALUE #( id = `status`       value = snapshot-status ) TO p_parameter_values_it.
     APPEND VALUE #( id = `reason`       value = snapshot-reason ) TO p_parameter_values_it.
-    APPEND VALUE #( id = `message`      value = snapshot-message ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `message`      value = COND string( WHEN state_failed IS NOT INITIAL THEN state_failed ELSE snapshot-message ) )
+           TO p_parameter_values_it.
     APPEND VALUE #( id = `program`      value = frame-program ) TO p_parameter_values_it.
     APPEND VALUE #( id = `include`      value = frame-include ) TO p_parameter_values_it.
     APPEND VALUE #( id = `line`         value = |{ frame-line }| ) TO p_parameter_values_it.
@@ -194,6 +242,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
            TO p_parameter_values_it.
     APPEND VALUE #( id = `backup_steps` value = |{ backup_offset + saved_step }| ) TO p_parameter_values_it.
     APPEND VALUE #( id = `revision`     value = |{ snapshot-revision }| ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `state_file`   value = COND string( WHEN state_file IS INITIAL THEN `off` ELSE state_file ) )
+           TO p_parameter_values_it.
   ENDMETHOD.
 
   METHOD end.
