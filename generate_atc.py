@@ -229,7 +229,3 @@ if __name__ == '__main__':
         data = without_sql(convert(src.read_text(encoding='utf-8')))
         dst.write_text(data, encoding='utf-8')
         print(dst)
-        if name == 'z_smart_debugger_standalone':
-            limited = src.with_name(name + '_atc_no_sql.prog.abap')
-            limited.write_text(data, encoding='utf-8')
-            print(limited)

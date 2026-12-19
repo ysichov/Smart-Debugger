@@ -1,0 +1,207 @@
+*<SCRIPT:PERSISTENT>
+REPORT rstpda_script_template.
+
+*<SCRIPT:HEADER>
+*<SCRIPTNAME>Z_SMART_DEBUGGER_DIAG</SCRIPTNAME>
+*<SCRIPT_CLASS>LCL_DEBUGGER_SCRIPT</SCRIPT_CLASS>
+*<SINGLE_RUN>X</SINGLE_RUN>
+*</SCRIPT:HEADER>
+*<SCRIPT:PRESETTINGS>
+*</SCRIPT:PRESETTINGS>
+*<SCRIPT:SCRIPT_CLASS>
+
+"Smart Debugger for an agent that reads SAP GUI through DIAG, where there is
+"no GUI scripting. Load it in the debugger tool Script Wrapper (Desktop ->
+"New Tool -> Special Tools -> Script Wrapper). The wrapper shows the input
+"parameter COMMAND as a plain screen field and the result as a plain table
+"control, both readable and writable through DIAG; Start runs the command.
+"
+"Commands (one per Start):
+"  STATE                          the current stop, nothing moves
+"  F5 | F6 | F7                   step into, over, out
+"  F8                             trace on to the next stop (breakpoint, limit)
+"  FLOW                           record the call flow only
+"  FAST                           continue to the next breakpoint
+"  RUN_TO <program> <include> <line>
+"  BACKUP <file prefix>           write the history as ACE JSON parts there
+"  BACKUP OFF                     write the tail and stop the backup
+"
+"The engine is ZCL_SMD_AGENT_ENGINE, the same as Z_SMART_DEBUGGER_MCP's. Each
+"movement command starts a new trace; with BACKUP on, every trace goes to the
+"ACE parts <prefix>.<first>-<last>.json, numbered across the commands.
+
+CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_agent_engine.
+  PUBLIC SECTION.
+    INTERFACES: if_tpda_script_w_input,
+                if_tpda_script_w_output.
+    METHODS prologue REDEFINITION.
+    METHODS init REDEFINITION.
+    METHODS script REDEFINITION.
+    METHODS end REDEFINITION.
+  PRIVATE SECTION.
+    CONSTANTS c_command TYPE string VALUE `COMMAND`.
+    DATA command TYPE string.
+    DATA answered TYPE string.
+    METHODS run IMPORTING action TYPE string argument TYPE string
+                RAISING cx_static_check cx_dynamic_check.
+    METHODS backup IMPORTING argument TYPE string.
+    METHODS stop_state RETURNING VALUE(state) TYPE string.
+ENDCLASS.
+
+CLASS lcl_debugger_script IMPLEMENTATION.
+  METHOD prologue.
+    super->prologue( ).
+  ENDMETHOD.
+
+  METHOD init.
+    new_recording_id( ).
+  ENDMETHOD.
+
+  METHOD if_tpda_script_w_input~get_parameters.
+    "One parameter: the wrapper then shows a single input field.
+    APPEND VALUE #( id = c_command ) TO p_parameters_it.
+  ENDMETHOD.
+
+  METHOD if_tpda_script_w_input~set_parameter_values.
+    CLEAR command.
+    READ TABLE p_parameter_values_it WITH KEY id = c_command INTO DATA(entry).
+    IF sy-subrc = 0.
+      command = condense( entry-value ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD script.
+    DATA: action   TYPE string,
+          argument TYPE string.
+
+    answered = command.
+    SPLIT command AT space INTO action argument.
+    action = to_upper( action ).
+    argument = condense( argument ).
+
+    "advance( ) starts from the stop the snapshot holds: read it first
+    IF snapshot-stack IS INITIAL AND ended = abap_false.
+      CLEAR reason.
+      build_snapshot( 'stopped' ).
+    ENDIF.
+
+    TRY.
+        run( action = action argument = argument ).
+      CATCH cx_root INTO DATA(error).
+        build_snapshot( state = 'error' detail = error->get_text( ) ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD run.
+    CASE action.
+      WHEN `` OR `STATE`.
+        CLEAR reason.
+        build_snapshot( stop_state( ) ).
+
+      WHEN `BACKUP`.
+        backup( argument ).
+
+      WHEN `F5` OR `F6` OR `F7` OR `F8` OR `FLOW` OR `FAST` OR `RUN_TO`.
+        IF ended = abap_true.
+          build_snapshot( state = 'ended' detail = 'The program has ended' ).
+          RETURN.
+        ENDIF.
+        IF snapshot-status <> 'stopped'.
+          build_snapshot( state = snapshot-status detail = |No movement from status { snapshot-status }; send STATE| ).
+          RETURN.
+        ENDIF.
+
+        DATA payload TYPE string.
+        IF action = `RUN_TO`.
+          DATA: target   TYPE tpda_scr_bp_srcline,
+                lv_line  TYPE string.
+          SPLIT argument AT space INTO target-progname target-inclname lv_line.
+          TRANSLATE target-progname TO UPPER CASE.
+          TRANSLATE target-inclname TO UPPER CASE.
+          IF lv_line CO '0123456789' AND lv_line IS NOT INITIAL.
+            target-line = lv_line.
+          ENDIF.
+          payload = /ui2/cl_json=>serialize( data = target ).
+        ENDIF.
+
+        IF start_move( CONV ui_func( action ) ) = abap_false.
+          build_snapshot( state = 'stopped' detail = 'Backup failed. Retry before moving.' ).
+          RETURN.
+        ENDIF.
+        do_move( action = CONV ui_func( action ) payload = payload ).
+        build_snapshot( stop_state( ) ).
+
+      WHEN OTHERS.
+        build_snapshot( state = stop_state( ) detail = |Unknown command { action }| ).
+    ENDCASE.
+  ENDMETHOD.
+
+  METHOD backup.
+    CLEAR reason.
+    IF to_upper( argument ) = `OFF`.
+      IF backup_prefix IS INITIAL.
+        build_snapshot( state = stop_state( ) detail = 'Backup is off' ).
+        RETURN.
+      ENDIF.
+      IF backup_trace( force_save = abap_true ) = abap_true.
+        build_snapshot( state = stop_state( ) detail = 'Backup failed. Backup stays on; retry BACKUP OFF.' ).
+        RETURN.
+      ENDIF.
+      CLEAR: backup_prefix, saved_step, saved_history, backup_offset.
+      build_snapshot( state = stop_state( ) detail = 'Backup complete and switched off' ).
+      RETURN.
+    ENDIF.
+
+    IF argument IS INITIAL.
+      build_snapshot( state = stop_state( ) detail = 'BACKUP needs a local file prefix or OFF' ).
+      RETURN.
+    ENDIF.
+    IF backup_prefix IS NOT INITIAL.
+      build_snapshot( state = stop_state( ) detail = |Backup is already on to { backup_prefix }; send BACKUP OFF first| ).
+      RETURN.
+    ENDIF.
+    backup_prefix = argument.
+    IF backup_trace( force_save = abap_true ) = abap_true.
+      CLEAR backup_prefix.
+      build_snapshot( state = stop_state( ) detail = |Backup to { argument } failed; it is off| ).
+      RETURN.
+    ENDIF.
+    build_snapshot( state = stop_state( ) detail = |Backup on to { argument }| ).
+  ENDMETHOD.
+
+  METHOD stop_state.
+    state = COND #( WHEN ended = abap_true THEN `ended` ELSE `stopped` ).
+  ENDMETHOD.
+
+  METHOD if_tpda_script_w_output~get_parameter_values.
+    "Short rows only: the wrapper shows them in a table control. The history
+    "itself goes to the BACKUP files.
+    DATA frame TYPE ty_frame.
+    READ TABLE snapshot-stack INDEX 1 INTO frame.
+
+    APPEND VALUE #( id = `command`      value = answered ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `status`       value = snapshot-status ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `reason`       value = snapshot-reason ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `message`      value = snapshot-message ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `program`      value = frame-program ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `include`      value = frame-include ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `line`         value = |{ frame-line }| ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `event`        value = |{ frame-eventtype } { frame-eventname }| ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `stack_level`  value = |{ frame-stacklevel }| ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `trace_steps`  value = |{ lines( snapshot-mcp_trace ) }| ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `backup`       value = COND string( WHEN backup_prefix IS INITIAL THEN `off` ELSE backup_prefix ) )
+           TO p_parameter_values_it.
+    APPEND VALUE #( id = `backup_steps` value = |{ backup_offset + saved_step }| ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `revision`     value = |{ snapshot-revision }| ) TO p_parameter_values_it.
+  ENDMETHOD.
+
+  METHOD end.
+    "The wrapper calls end( ) when it unloads the script. A debuggee that
+    "still runs keeps no temporary breakpoint of ours.
+    IF ended = abap_false.
+      release_return( ).
+    ENDIF.
+  ENDMETHOD.
+ENDCLASS.
+*</SCRIPT:SCRIPT_CLASS>
+*</SCRIPT:PERSISTENT>

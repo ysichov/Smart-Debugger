@@ -57,7 +57,7 @@ class AtcBuild(unittest.TestCase):
         self.assertEqual(full.count('SELECT (lt_sel)'), 2)
         self.assertNotIn('SELECT (lt_sel)', limited)
         self.assertIn('SQL execution disabled', limited)
-        self.assertEqual(limited, base.with_name('z_smart_debugger_standalone_atc_no_sql.prog.abap').read_text())
+        self.assertEqual(limited, base.read_text())
 
     def test_builds(self):
         for name in INPUTS:
