@@ -144,6 +144,10 @@ CLASS zcl_smd_agent_engine DEFINITION PUBLIC ABSTRACT INHERITING FROM zcl_smd_de
     METHODS add_variable IMPORTING var_name TYPE string
                                    component_info TYPE tpda_scr_quick_info OPTIONAL.
     METHODS read_values IMPORTING frame TYPE ty_frame.
+    "A break-point on the last statement of every event block of the programs
+    "on the stack (MT_EVENT_ENDS). A trace stops there: the step after it may
+    "end the program, and the debugger with it, before the trace is saved.
+    METHODS arm_event_stops IMPORTING frames TYPE ty_frames.
 
   PRIVATE SECTION.
 ENDCLASS.
@@ -369,6 +373,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     IF flow_stack IS INITIAL.
       capture_stop( snapshot-stack[ 1 ] ).
     ENDIF.
+    arm_event_stops( snapshot-stack ).
     IF trace_target-line > 0 AND snapshot-stack[ 1 ]-program = trace_target-progname
        AND snapshot-stack[ 1 ]-include = trace_target-inclname AND snapshot-stack[ 1 ]-line = trace_target-line.
       reason = 'trace_target'.
@@ -439,6 +444,9 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         ENDIF.
         RETURN.
       ENDIF.
+      DATA event_frames TYPE ty_frames.
+      MOVE-CORRESPONDING frames TO event_frames.
+      arm_event_stops( event_frames ).
       MOVE-CORRESPONDING frames TO logical.
       join_stack( EXPORTING i_call = call_token CHANGING ct_stack = logical ).
       IF mv_return_hit = abap_true.
@@ -475,6 +483,10 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       ENDIF.
       IF line_exists( breaks[ inclnamesrc = frame-include linesrc = frame-line ] ).
         reason = 'breakpoint'.
+        RETURN.
+      ENDIF.
+      IF line_exists( mt_event_ends[ inclname = frame-include line = frame-line ] ).
+        reason = 'event_end'.
         RETURN.
       ENDIF.
       IF trace_target-stop_on_z_exit = abap_true.
@@ -784,5 +796,45 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         <var>-issue = read_error->get_text( ).
         snapshot-truncated = abap_true.
     ENDTRY.
+  ENDMETHOD.
+
+  METHOD arm_event_stops.
+    DATA target TYPE tpda_scr_bp_srcline.
+    DATA scan TYPE REF TO cl_ci_scan.
+
+    CHECK ended = abap_false.
+    LOOP AT frames INTO DATA(event_frame) WHERE eventtype = 'EVENT' AND include IS NOT INITIAL.
+      CHECK NOT line_exists( mt_event_armed[ table_line = event_frame-include ] ).
+      INSERT event_frame-include INTO TABLE mt_event_armed.
+      TRY.
+          scan = NEW cl_ci_scan( p_include = cl_ci_source_include=>create( p_name = event_frame-include ) ).
+        CATCH cx_root INTO DATA(scan_error).
+          APPEND |event ends of { event_frame-include }: { scan_error->get_text( ) }| TO mt_rfc_log.
+          CONTINUE.
+      ENDTRY.
+      DATA(existing) = cl_tpda_script_bp_services=>get_all_bps( ).
+      "structure type E: an event block, from its keyword to its last statement
+      LOOP AT scan->structures INTO DATA(struc) WHERE type = 'E'.
+        CHECK struc-stmnt_to > struc-stmnt_from.
+        READ TABLE scan->statements INDEX struc-stmnt_to INTO DATA(stmnt).
+        CHECK sy-subrc = 0.
+        READ TABLE scan->tokens INDEX stmnt-from INTO DATA(token).
+        CHECK sy-subrc = 0.
+        CLEAR target.
+        target-progname = event_frame-program.
+        target-inclname = event_frame-include.
+        target-line = token-row.
+        INSERT target INTO TABLE mt_event_ends.
+        "a break-point of the user there does the same and stays
+        CHECK NOT line_exists( existing[ inclnamesrc = target-inclname linesrc = target-line ] ).
+        TRY.
+            DATA(id) = cl_tpda_script_bp_services=>set_bp_source(
+              p_source = target p_bpkind = cl_tpda_script_bp_services=>c_standard_bp ).
+            APPEND |event end { target-inclname }:{ target-line }, break-point { id }| TO mt_rfc_log.
+          CATCH cx_root INTO DATA(bp_error).
+            APPEND |event end { target-inclname }:{ target-line }: { bp_error->get_text( ) }| TO mt_rfc_log.
+        ENDTRY.
+      ENDLOOP.
+    ENDLOOP.
   ENDMETHOD.
 ENDCLASS.

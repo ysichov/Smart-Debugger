@@ -18,6 +18,11 @@ trap 'rm -rf -- "$TARGET_DIR"' EXIT
 TARGET_SRC="$TARGET_DIR/src"
 mkdir -p "$TARGET_SRC"
 cp "$SD_SRC"/*.clas.abap "$SD_SRC"/*.intf.abap "$TARGET_SRC/"
+# abapmerge takes every class in the folder. The agent engine belongs to the
+# MCP and DIAG scripts only, so the main debugger build leaves it out.
+if [ "$SCRIPT" = z_smart_debugger ]; then
+  rm "$TARGET_SRC/zcl_smd_agent_engine.clas.abap"
+fi
 
 echo "Removing CLEAR_LINE_MARKERS call (cl_gui_abapedit on 7.50 doesn't have it,"
 echo "only CREATE_MARKER) - only the standalone working copy is touched."

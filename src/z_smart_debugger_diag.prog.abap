@@ -19,7 +19,8 @@ REPORT rstpda_script_template.
 "Commands (one per Start):
 "  STATE                          the current stop, nothing moves
 "  F5 | F6 | F7                   step into, over, out
-"  F8                             trace on to the next stop (breakpoint, limit)
+"  F8                             trace on to the next stop: a breakpoint, the last
+"                                 statement of an event block, the step limit
 "  FLOW                           record the call flow only
 "  FAST                           continue to the next breakpoint
 "  RUN_TO <program> <include> <line>
