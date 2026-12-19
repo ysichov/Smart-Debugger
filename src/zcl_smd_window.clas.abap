@@ -262,7 +262,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     mo_debugger = i_debugger.
     m_history = m_zcode = m_varhist = '01'.
     mv_stop_steps = 1000.
-    mv_stack_depth = 0.
+    mv_stack_depth = 10.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer v. 2.0' i_width = 1400 i_hight = 400 ).
     SET HANDLER on_box_close FOR mo_box.

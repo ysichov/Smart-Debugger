@@ -82,6 +82,10 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           "the debuggee has ended while the debugger session and this window
           "stay: no further debugger call may be made, it would close both
           mv_ended          TYPE abap_bool,
+          "includes whose event blocks got a break-point on their last statement,
+          "and those statements: the step after one may end the program
+          mt_event_armed    TYPE SORTED TABLE OF program WITH UNIQUE KEY table_line,
+          mt_event_ends     TYPE SORTED TABLE OF tpda_scr_bp_srcline WITH UNIQUE KEY inclname line,
           ms_stack_prev     TYPE   zcl_smd_appl=>t_stack,
           ms_stack          TYPE   zcl_smd_appl=>t_stack,
           "activation of the current frame, and the activation each stack level
@@ -197,6 +201,10 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       cross_rfc_bridge,
       step_into,
       "! Distinguish functional calls from grouping and pure built-ins.
+      "! A break-point on the last statement of every event block of the
+      "! programs on the stack: a step past it may end the program, and a
+      "! recording must stop before that step.
+      arm_event_ends,
       may_call IMPORTING io_scan        TYPE REF TO cl_ci_scan
                          i_from         TYPE i
                          i_to           TYPE i
@@ -2303,6 +2311,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF sy-subrc = 0.
         APPEND |#{ m_step } stop: breakpoint { mo_window->m_prg-include }:{ mo_window->m_prg-line }| TO mt_rfc_log.
         stop = abap_true.
+        IF line_exists( mt_event_ends[ inclname = mo_window->m_prg-include line = mo_window->m_prg-line ] ).
+          MESSAGE 'Last statement of the event: the next step may end the program and the debugger session' TYPE 'I'.
+        ENDIF.
       ELSE.
 
         IF mo_window->m_debug_button = 'F6BEG' AND m_target_stack = ms_stack-stacklevel.
@@ -2788,6 +2799,50 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ev_mode = lv_kind.
   ENDMETHOD.
 
+  METHOD arm_event_ends.
+
+    DATA ls_target TYPE tpda_scr_bp_srcline.
+
+    CHECK mv_ended = abap_false.
+    LOOP AT mo_window->mt_stack INTO DATA(ls_frame) WHERE eventtype = 'EVENT'.
+      CHECK NOT line_exists( mt_event_armed[ table_line = ls_frame-include ] ).
+      INSERT ls_frame-include INTO TABLE mt_event_armed.
+      READ TABLE mo_window->mt_source WITH KEY include = ls_frame-include INTO DATA(ls_source).
+      IF sy-subrc <> 0.
+        zcl_smd_source_parser=>parse_tokens( i_program = ls_frame-include io_debugger = me ).
+        READ TABLE mo_window->mt_source WITH KEY include = ls_frame-include INTO ls_source.
+      ENDIF.
+      IF sy-subrc <> 0 OR ls_source-scan IS NOT BOUND.
+        APPEND |event ends of { ls_frame-include }: source not available| TO mt_rfc_log.
+        CONTINUE.
+      ENDIF.
+      DATA(lt_breaks) = cl_tpda_script_bp_services=>get_all_bps( ).
+      "structure type E: an event block, from its keyword to its last statement
+      LOOP AT ls_source-scan->structures INTO DATA(ls_struc) WHERE type = 'E'.
+        CHECK ls_struc-stmnt_to > ls_struc-stmnt_from.
+        READ TABLE ls_source-scan->statements INDEX ls_struc-stmnt_to INTO DATA(ls_stmnt).
+        CHECK sy-subrc = 0.
+        READ TABLE ls_source-scan->tokens INDEX ls_stmnt-from INTO DATA(ls_token).
+        CHECK sy-subrc = 0.
+        CLEAR ls_target.
+        ls_target-progname = ls_frame-program.
+        ls_target-inclname = ls_frame-include.
+        ls_target-line = ls_token-row.
+        INSERT ls_target INTO TABLE mt_event_ends.
+        "a break-point of the user there does the same and stays
+        CHECK NOT line_exists( lt_breaks[ inclnamesrc = ls_target-inclname linesrc = ls_target-line ] ).
+        TRY.
+            DATA(lv_id) = cl_tpda_script_bp_services=>set_bp_source(
+              p_source = ls_target p_bpkind = cl_tpda_script_bp_services=>c_standard_bp ).
+            APPEND |event end { ls_target-inclname }:{ ls_target-line }, break-point { lv_id }| TO mt_rfc_log.
+          CATCH cx_root INTO DATA(lo_error).
+            APPEND |event end { ls_target-inclname }:{ ls_target-line }: { lo_error->get_text( ) }| TO mt_rfc_log.
+        ENDTRY.
+      ENDLOOP.
+    ENDLOOP.
+
+  ENDMETHOD.
+
   METHOD may_call.
 
     IF io_scan IS NOT BOUND OR i_from < 1.
@@ -3104,6 +3159,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       GET TIME STAMP FIELD mv_arrived.
       run_script( ).
+      arm_event_ends( ).
       stop = hndl_script_buttons( mv_stack_changed ).
       IF stop_before_rfc( ) = abap_true.
         stop = abap_true.
