@@ -86,6 +86,9 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
           "and those statements: the step after one may end the program
           mt_event_armed    TYPE SORTED TABLE OF program WITH UNIQUE KEY table_line,
           mt_event_ends     TYPE SORTED TABLE OF tpda_scr_bp_srcline WITH UNIQUE KEY inclname line,
+          "break-points set in the caller of the recorded block: the recording
+          "stops there even when a call runs in one go
+          mt_guard_bps      TYPE STANDARD TABLE OF i WITH EMPTY KEY,
           ms_stack_prev     TYPE   zcl_smd_appl=>t_stack,
           ms_stack          TYPE   zcl_smd_appl=>t_stack,
           "activation of the current frame, and the activation each stack level
@@ -205,6 +208,12 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       "! programs on the stack: a step past it may end the program, and a
       "! recording must stop before that step.
       arm_event_ends,
+      "! Break-points after the call in the caller of the block a recording
+      "! starts in, so that the recording never runs on above that block.
+      arm_caller_guard,
+      release_caller_guard,
+      "! The block the recording started in is over: below M_DEPTH_BASE.
+      left_base RETURNING VALUE(rv_left) TYPE abap_bool,
       may_call IMPORTING io_scan        TYPE REF TO cl_ci_scan
                          i_from         TYPE i
                          i_to           TYPE i
@@ -2286,6 +2295,19 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    "a break-point stops every recording, whatever button runs it
+    IF mo_window->m_debug_button IS NOT INITIAL AND mo_window->m_debug_button <> 'F5'
+   AND line_exists( mo_window->mt_breaks[ inclnamesrc = mo_window->m_prg-include
+                                          linesrc     = mo_window->m_prg-line ] ).
+      APPEND |#{ m_step } stop: breakpoint { mo_window->m_prg-include }:{ mo_window->m_prg-line }| TO mt_rfc_log.
+      CLEAR: m_target_stack, m_f6_level.
+      stop = abap_true.
+      IF line_exists( mt_event_ends[ inclname = mo_window->m_prg-include line = mo_window->m_prg-line ] ).
+        MESSAGE 'Last statement of the event: the next step may end the program and the debugger session' TYPE 'I'.
+      ENDIF.
+      RETURN.
+    ENDIF.
+
     IF mo_window->m_debug_button = 'F5'.
       stop = abap_true.
 
@@ -2307,18 +2329,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
 
     ELSEIF mo_window->m_debug_button IS NOT INITIAL.
-      READ TABLE mo_window->mt_breaks WITH KEY inclnamesrc = mo_window->m_prg-include linesrc = mo_window->m_prg-line INTO DATA(gs_break).
-      IF sy-subrc = 0.
-        APPEND |#{ m_step } stop: breakpoint { mo_window->m_prg-include }:{ mo_window->m_prg-line }| TO mt_rfc_log.
+      IF mo_window->m_debug_button = 'F6BEG' AND m_target_stack = ms_stack-stacklevel.
         stop = abap_true.
-        IF line_exists( mt_event_ends[ inclname = mo_window->m_prg-include line = mo_window->m_prg-line ] ).
-          MESSAGE 'Last statement of the event: the next step may end the program and the debugger session' TYPE 'I'.
-        ENDIF.
-      ELSE.
-
-        IF mo_window->m_debug_button = 'F6BEG' AND m_target_stack = ms_stack-stacklevel.
-          stop = abap_true.
-        ENDIF.
       ENDIF.
     ELSE.
       stop = abap_true.
@@ -2799,6 +2811,78 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ev_mode = lv_kind.
   ENDMETHOD.
 
+  METHOD left_base.
+
+    "a crossing of an RFC bridge or a confirmed return can show a stack that
+    "SAP numbered anew; the break-points of ARM_CALLER_GUARD cover those
+    CHECK m_depth_base > 0 AND mv_ended = abap_false
+      AND mv_rfc_bridge = abap_false AND mv_return_hit = abap_false.
+    DATA(lv_level) = current_level( ).
+    CHECK lv_level > 0 AND lv_level < m_depth_base.
+    APPEND |after #{ m_step } stop: left starting level { m_depth_base } at { lv_level }| TO mt_rfc_log.
+    release_caller_guard( ).
+    CLEAR: m_target_stack, m_f6_level, m_depth_base.
+    rv_left = abap_true.
+
+  ENDMETHOD.
+
+  METHOD arm_caller_guard.
+
+    DATA ls_target TYPE tpda_scr_bp_srcline.
+    DATA lt_statements TYPE zcl_smd_rfc_stack=>tt_statements.
+
+    CHECK mv_ended = abap_false AND m_depth_base > 1.
+    release_caller_guard( ).
+    READ TABLE mo_window->mt_stack WITH KEY stacklevel = m_depth_base - 1 INTO DATA(ls_caller).
+    CHECK sy-subrc = 0.
+    READ TABLE mo_window->mt_source WITH KEY include = ls_caller-include INTO DATA(ls_source).
+    IF sy-subrc <> 0.
+      zcl_smd_source_parser=>parse_tokens( i_program = ls_caller-include io_debugger = me ).
+      READ TABLE mo_window->mt_source WITH KEY include = ls_caller-include INTO ls_source.
+    ENDIF.
+    IF sy-subrc <> 0.
+      APPEND |caller guard { ls_caller-include }: source not available| TO mt_rfc_log.
+      RETURN.
+    ENDIF.
+    MOVE-CORRESPONDING ls_source-t_keytokens TO lt_statements.
+    DATA(lt_lines) = zcl_smd_rfc_stack=>next_lines( it_statements = lt_statements i_line = CONV i( ls_caller-line ) ).
+    DATA(lt_breaks) = cl_tpda_script_bp_services=>get_all_bps( ).
+    LOOP AT lt_lines INTO DATA(lv_line).
+      "a break-point of the user there does the same and stays
+      CHECK NOT line_exists( lt_breaks[ inclnamesrc = ls_caller-include linesrc = lv_line ] ).
+      CLEAR ls_target.
+      ls_target-progname = ls_caller-program.
+      ls_target-inclname = ls_caller-include.
+      ls_target-line = lv_line.
+      TRY.
+          DATA(lv_id) = cl_tpda_script_bp_services=>set_bp_source(
+            p_source = ls_target p_bpkind = cl_tpda_script_bp_services=>c_standard_bp ).
+          IF lv_id > 0.
+            APPEND lv_id TO mt_guard_bps.
+          ENDIF.
+          APPEND |caller guard { ls_caller-include }:{ lv_line }, break-point { lv_id }| TO mt_rfc_log.
+        CATCH cx_root INTO DATA(lo_error).
+          APPEND |caller guard { ls_caller-include }:{ lv_line }: { lo_error->get_text( ) }| TO mt_rfc_log.
+      ENDTRY.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD release_caller_guard.
+
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
+    LOOP AT mt_guard_bps INTO DATA(lv_id).
+      TRY.
+          cl_tpda_script_bp_services=>delete_bp( lv_id ).
+        CATCH cx_root INTO DATA(lo_error).
+          APPEND |caller guard break-point { lv_id }: { lo_error->get_text( ) }| TO mt_rfc_log.
+      ENDTRY.
+    ENDLOOP.
+    CLEAR mt_guard_bps.
+
+  ENDMETHOD.
+
   METHOD arm_event_ends.
 
     DATA ls_target TYPE tpda_scr_bp_srcline.
@@ -2879,15 +2963,19 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     "skip or to record deeper. F5 itself always steps in.
     DATA lv_limited TYPE abap_bool.
     DATA lv_step TYPE string VALUE 'F5'.
-    IF mo_window->m_debug_button <> 'F5' AND mo_window->m_history IS NOT INITIAL
-   AND ( mo_window->mv_stack_depth >= 0 OR plan( )->is_active( ) = abap_true ).
+    "The block the run starts in is also the highest one it records, whatever
+    "the depth: once it is over the recording stops in its caller.
+    IF mo_window->m_debug_button <> 'F5' AND mo_window->m_history IS NOT INITIAL.
       "standard code that is left at once under Only Z code is not the block
       "to record: the count starts at the first block that is
       IF m_depth_base = 0 AND ( mo_window->m_zcode IS INITIAL
                              OR is_z_or_custom_code( stack-program ) = abap_true ).
         m_depth_base = stack-stacklevel.
+        arm_caller_guard( ).
       ENDIF.
-      lv_limited = boolc( m_depth_base > 0 ).
+      IF mo_window->mv_stack_depth >= 0 OR plan( )->is_active( ) = abap_true.
+        lv_limited = boolc( m_depth_base > 0 ).
+      ENDIF.
     ENDIF.
 
     IF mo_window->m_debug_button NE 'F5' AND mo_window->m_zcode IS NOT INITIAL.
@@ -2946,6 +3034,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       IF lv_limited = abap_true AND lv_level > 0 AND lv_level < m_depth_base.
         APPEND |after #{ m_step } stop: left starting level { m_depth_base } at { lv_level }| TO mt_rfc_log.
         "the block is over: stop in its caller, before Only Z code runs on
+        release_caller_guard( ).
         CLEAR: m_target_stack, m_f6_level, m_depth_base.
         m_is_find = abap_true.
         stop = abap_true.
@@ -2967,6 +3056,18 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           EXIT.
         ENDIF.
         IF is_z_or_custom_code( mo_window->m_prg-program ) = abap_false.
+          "a step out from here would leave the block the recording started in
+          IF m_depth_base > 0 AND mv_rfc_bridge = abap_false.
+            DATA(lv_here) = current_level( ).
+            IF lv_here > 0 AND lv_here <= m_depth_base.
+              APPEND |after #{ m_step } stop: standard code at level { lv_here }, recording started at { m_depth_base }| TO mt_rfc_log.
+              release_caller_guard( ).
+              CLEAR: m_target_stack, m_f6_level, m_depth_base.
+              m_is_find = abap_true.
+              stop = abap_true.
+              RETURN.
+            ENDIF.
+          ENDIF.
           leave_block( ).
           IF mv_ended = abap_true.
             stop = abap_true.
@@ -3099,6 +3200,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     "that the step limit or the question interrupted
     IF mo_window->m_debug_button <> 'F8' OR mv_depth_keep IS INITIAL
     OR stack-stacklevel < m_depth_base.
+      release_caller_guard( ).
       CLEAR m_depth_base.
       plan( )->reset( ).
     ENDIF.
@@ -3161,6 +3263,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       run_script( ).
       arm_event_ends( ).
       stop = hndl_script_buttons( mv_stack_changed ).
+      IF stop IS INITIAL AND left_base( ) = abap_true.
+        stop = abap_true.
+      ENDIF.
       IF stop_before_rfc( ) = abap_true.
         stop = abap_true.
         CLEAR m_f6_level.
