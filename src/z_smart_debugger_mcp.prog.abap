@@ -82,6 +82,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'FLOW' text = 'Flow' )
                        ( function = 'RUN_TO' text = 'Run to' )
                        ( function = 'SET_BREAKPOINT' text = 'Set breakpoint' )
+                       ( function = 'PROFILE' text = 'Profile'
+                         quickinfo = 'Record by the profile JSON in the request field' )
                        ( function = 'FAST' text = 'Continue' )
                        ( function = 'MCP_PAGE' text = 'Page' )
                        ( function = 'MCP_SOURCE' text = 'Source' )
@@ -148,6 +150,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       RETURN.
     ENDIF.
     CHECK fcode = 'SMD_MCP_V1' OR snapshot-status = 'stopped'.
+    IF fcode = 'PROFILE'.
+      "the JSON in the request field becomes the session's profile; empty switches it off
+      CLEAR reason.
+      publish( state = 'stopped' detail = apply_profile( request_text( ) ) ).
+      RETURN.
+    ENDIF.
     busy = abap_true.
     offline = COND abap_bool( WHEN fcode = 'PROMPT' THEN abap_true ELSE abap_false ).
     TRY.

@@ -543,6 +543,37 @@ For synchronous RFC calls, MCP tries to set a temporary breakpoint after the cal
 and steps through the RFC return frame. If it cannot secure a return position,
 it steps over the call.
 
+### Recording profile
+
+A profile tells the recorder what to keep for the rest of the session, so a run spends no time and no
+context on code outside the part being examined. Put the JSON in the panel's request field and press
+**Profile** (`Z_SMART_DEBUGGER_MCP`), or send `PROFILE <local file>` (`Z_SMART_DEBUGGER_DIAG`); an empty
+request or `PROFILE OFF` switches it off. Names are in lower case:
+
+```json
+{
+  "record": ["ZCL_FREIGHT*", "ZFG_CALC"],
+  "skip": ["ZCL_LOGGER"],
+  "depth": 3,
+  "skip_rfc": true,
+  "variables": [{ "routine": "CALCULATE_BASE", "name": "LS_RESULT" }]
+}
+```
+
+- `record` — the objects whose code is recorded: class, program, include, function group or
+  function module, as `CP` patterns. None means all.
+- `skip` — objects never recorded.
+- `depth` — how many levels below the starting one are recorded; 0 means all.
+- `skip_rfc` — calls with `DESTINATION` are stepped over (F6).
+- `variables` — the only values read, each where its `program` and `routine` (method, form,
+  function module, event; patterns, empty is any) match. None means every local and global, as
+  without a profile.
+
+Code the profile leaves out is not stepped through: the step that enters it steps out again (F7),
+unless a breakpoint of yours stops there. The starting level and the code above it are always
+recorded. Every snapshot says which profile is in force (`PROFILE`) and what it left out (`SKIPPED`:
+the routine, why, and how often).
+
 ### Step timings in the MCP panel
 
 Click **Stat** next to **MCP | Refresh** after F5, F6, F7, F8 Trace, F8 Prompt or Rec steps.

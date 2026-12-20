@@ -32,6 +32,10 @@ REPORT rstpda_script_template.
 "  BACKUP OFF                     write the tail and stop the backup
 "  STATEFILE <local file>         after every command, write the snapshot there
 "  STATEFILE OFF                  stop writing it
+"  PROFILE <local file>           record by the profile in that JSON file for the
+"                                 rest of the session (see ZCL_SMD_AGENT_ENGINE
+"                                 TY_PROFILE; names in lower case)
+"  PROFILE OFF                    record everything again
 "
 "The state file holds the whole snapshot as Z_SMART_DEBUGGER_MCP sends it
 "(revision, status, reason, stack, trace, values), overwritten by every
@@ -61,6 +65,7 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_agent_engine.
     METHODS backup IMPORTING argument TYPE string.
     METHODS stop_state RETURNING VALUE(state) TYPE string.
     METHODS state_file_command IMPORTING argument TYPE string.
+    METHODS profile_command IMPORTING argument TYPE string.
     METHODS write_state.
 ENDCLASS.
 
@@ -123,6 +128,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
       WHEN `STATEFILE`.
         state_file_command( argument ).
+
+      WHEN `PROFILE`.
+        profile_command( argument ).
 
       WHEN `F5` OR `F6` OR `F7` OR `F8` OR `FLOW` OR `FAST` OR `RUN_TO`.
         IF ended = abap_true.
@@ -216,6 +224,29 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       state_file = argument.
       build_snapshot( state = stop_state( ) detail = |State file { argument }| ).
     ENDIF.
+  ENDMETHOD.
+
+  METHOD profile_command.
+    DATA profile_lines TYPE string_table.
+    CLEAR reason.
+    IF to_upper( argument ) = `OFF`.
+      build_snapshot( state = stop_state( ) detail = apply_profile( `` ) ).
+      RETURN.
+    ENDIF.
+    IF argument IS INITIAL.
+      build_snapshot( state = stop_state( ) detail = 'PROFILE needs a local file name or OFF' ).
+      RETURN.
+    ENDIF.
+    cl_gui_frontend_services=>gui_upload(
+      EXPORTING filename = argument filetype = 'ASC' codepage = '4110'
+      CHANGING data_tab = profile_lines
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      build_snapshot( state = stop_state( ) detail = |Profile { argument } not read; the profile is unchanged| ).
+      RETURN.
+    ENDIF.
+    DATA(json) = concat_lines_of( table = profile_lines sep = ` ` ).
+    build_snapshot( state = stop_state( ) detail = apply_profile( json ) ).
   ENDMETHOD.
 
   METHOD write_state.
