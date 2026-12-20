@@ -1580,8 +1580,9 @@ CLASS zcl_smd_agent_engine DEFINITION ABSTRACT INHERITING FROM zcl_smd_debugger_
              name TYPE string,
            END OF ty_profile_variable,
            "What a recording keeps, for the session (command PROFILE).
-           "RECORD: the objects whose code is recorded (class, program,
-           "include, function group, function module; CP patterns); none is
+           "RECORD: the objects whose code is recorded (class, local class,
+           "program, include, function group, function module, a routine as
+           "CLASS=>METHOD or PROGRAM=>FORM; CP patterns); none is
            "all. SKIP: objects never recorded. DEPTH: levels below the
            "starting one that are recorded; 0 is all. SKIP_RFC: calls with
            "DESTINATION are stepped over. VARIABLES: the only values read;
@@ -1709,7 +1710,8 @@ CLASS zcl_smd_agent_engine DEFINITION ABSTRACT INHERITING FROM zcl_smd_debugger_
     METHODS apply_profile IMPORTING json TYPE string RETURNING VALUE(detail) TYPE string.
     METHODS profile_text RETURNING VALUE(text) TYPE string.
     "Whether the profile keeps this frame: never the starting level or above.
-    METHODS in_profile IMPORTING frame TYPE ty_frame base TYPE i RETURNING VALUE(result) TYPE abap_bool.
+    METHODS in_profile IMPORTING frame TYPE ty_frame base TYPE i local_class TYPE csequence OPTIONAL
+                       RETURNING VALUE(result) TYPE abap_bool.
     METHODS note_skipped IMPORTING frame TYPE ty_frame why TYPE string.
 
   PRIVATE SECTION.
@@ -26340,7 +26342,11 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       MOVE-CORRESPONDING logical[ 1 ] TO frame.
       "code the profile leaves out: step out of it unrecorded, unless a
       "break-point of the user's stops there
-      IF in_profile( frame = frame base = initial_depth ) = abap_false
+      "the local class the debugger names for the current frame, so a
+      "profile can leave out LCL_X=>METHOD
+      DATA(local_class) = COND string( WHEN current-include = frame-include AND current-line = frame-line
+                                       THEN current-locclassname ).
+      IF in_profile( frame = frame base = initial_depth local_class = local_class ) = abap_false
          AND NOT line_exists( breaks[ inclnamesrc = frame-include linesrc = frame-line ] ).
         note_skipped( frame = frame why = 'stepped_out' ).
         skip = abap_true.
@@ -26772,10 +26778,27 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       ENDIF.
       APPEND class_name TO objects.
     ELSEIF strlen( program ) > 4 AND substring( val = program len = 4 ) = `SAPL`.
-      APPEND substring( val = program off = 4 ) TO objects.
+      DATA(group) = substring( val = program off = 4 ).
+      APPEND group TO objects.
     ENDIF.
     IF frame-eventtype = 'FUNCTION'.
       APPEND to_upper( frame-eventname ) TO objects.
+    ENDIF.
+    "a routine by its owner: CLASS=>METHOD (a local class by its own name,
+    "a global one by its pool), PROGRAM=>FORM, GROUP=>FORM for a function
+    "group; a local class alone too
+    DATA(owner) = to_upper( local_class ).
+    IF owner IS NOT INITIAL.
+      APPEND owner TO objects.
+    ELSEIF class_name IS NOT INITIAL.
+      owner = class_name.
+    ELSEIF group IS NOT INITIAL.
+      owner = group.
+    ELSE.
+      owner = program.
+    ENDIF.
+    IF ( frame-eventtype = 'METHOD' OR frame-eventtype = 'FORM' ) AND frame-eventname IS NOT INITIAL.
+      APPEND |{ owner }=>{ to_upper( frame-eventname ) }| TO objects.
     ENDIF.
     LOOP AT profile-skip INTO DATA(skip_mask).
       LOOP AT objects TRANSPORTING NO FIELDS WHERE table_line CP skip_mask.
@@ -27142,8 +27165,8 @@ ENDCLASS.
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-20T13:08:39.208Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-20T13:08:39.208Z`.
+* abapmerge 0.16.7 - 2026-12-20T14:05:58.475Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-20T14:05:58.475Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

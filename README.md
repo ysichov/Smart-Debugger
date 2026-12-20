@@ -560,9 +560,10 @@ request or `PROFILE OFF` switches it off. Names are in lower case:
 }
 ```
 
-- `record` — the objects whose code is recorded: class, program, include, function group or
-  function module, as `CP` patterns. None means all.
-- `skip` — objects never recorded.
+- `record` — the objects whose code is recorded: class, local class, program, include, function group,
+  function module or a routine (`CLASS=>METHOD`, `PROGRAM=>FORM`), as `CP` patterns. None means all.
+- `skip` — objects never recorded. Like `record`, it also takes a routine as `CLASS=>METHOD` (a local
+  class by its own name), `PROGRAM=>FORM` or `GROUP=>FORM`, and a local class by its name.
 - `depth` — how many levels below the starting one are recorded; 0 means all.
 - `skip_rfc` — calls with `DESTINATION` are stepped over (F6).
 - `variables` — the only values read, each where its `program` and `routine` (method, form,
