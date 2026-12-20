@@ -98,6 +98,10 @@ CLASS zcl_smd_agent_engine DEFINITION PUBLIC ABSTRACT INHERITING FROM zcl_smd_de
     DATA names TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
     "Set by the shell for a run without a step limit (the MCP prompt).
     DATA offline TYPE abap_bool.
+    "F5 n: how many steps into one F5 command takes, each recorded with its
+    "values; 0 or 1 is one. A break-point, the last statement of an event
+    "block or the end of the program stops it before.
+    DATA step_count TYPE i.
     DATA steps_only TYPE abap_bool.
     DATA flow_changes TYPE ty_flow_changes.
     DATA flow_steps TYPE i.
@@ -230,6 +234,11 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     ENDIF.
     snapshot-recording_id = recording_id.
     snapshot-recording_program = recording_program.
+    "the same warning the Smart Debugger window shows a user there; set
+    "after COLLECT, which takes a message for values it could not read
+    IF snapshot-status = 'stopped' AND reason = 'event_end' AND snapshot-message IS INITIAL.
+      snapshot-message = 'Last statement of the event: the next step may end the program and the debugger session'.
+    ENDIF.
     export_history( ).
     IF steps_only = abap_true AND trace_target-include_sources = abap_true.
       LOOP AT snapshot-mcp_trace INTO DATA(source_frame) WHERE include IS NOT INITIAL.
@@ -366,6 +375,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     DATA logical TYPE zcl_smd_appl=>tt_stack.
     DATA call_token TYPE string.
     DATA bridge_steps TYPE i.
+    DATA steps_taken TYPE i.
     breaks = cl_tpda_script_bp_services=>get_all_bps( ).
 
     CLEAR estimated_bytes.
@@ -481,12 +491,15 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         reason = 'trace_target'.
         RETURN.
       ENDIF.
-      IF line_exists( breaks[ inclnamesrc = frame-include linesrc = frame-line ] ).
-        reason = 'breakpoint'.
-        RETURN.
-      ENDIF.
+      "the last statement of an event block before a break-point: its own
+      "break-point (ARM_EVENT_STOPS) would otherwise hide that the next step
+      "may end the program
       IF line_exists( mt_event_ends[ inclname = frame-include line = frame-line ] ).
         reason = 'event_end'.
+        RETURN.
+      ENDIF.
+      IF line_exists( breaks[ inclnamesrc = frame-include linesrc = frame-line ] ).
+        reason = 'breakpoint'.
         RETURN.
       ENDIF.
       IF trace_target-stop_on_z_exit = abap_true.
@@ -511,8 +524,14 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         reason = 'volume'.
         RETURN.
       ENDIF.
-      IF action = 'F5' OR ( action = 'F6' AND frame-stacklevel <= initial_depth )
-                       OR ( action = 'F7' AND frame-stacklevel < initial_depth ).
+      IF action = 'F5'.
+        steps_taken = steps_taken + 1.
+        IF steps_taken >= step_count.
+          reason = 'step'.
+          RETURN.
+        ENDIF.
+      ELSEIF ( action = 'F6' AND frame-stacklevel <= initial_depth )
+          OR ( action = 'F7' AND frame-stacklevel < initial_depth ).
         reason = 'step'.
         RETURN.
       ENDIF.

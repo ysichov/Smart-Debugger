@@ -19,6 +19,10 @@ REPORT rstpda_script_template.
 "Commands (one per Start):
 "  STATE                          the current stop, nothing moves
 "  F5 | F6 | F7                   step into, over, out
+"  F5 <n>                         n steps into in one command (1-1000), each
+"                                 recorded; a breakpoint, the last statement of
+"                                 an event block or the program's end stops it
+"                                 before, and REASON says which
 "  F8                             trace on to the next stop: a breakpoint, the last
 "                                 statement of an event block, the step limit
 "  FLOW                           record the call flow only
@@ -131,6 +135,18 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         ENDIF.
 
         DATA payload TYPE string.
+        CLEAR step_count.
+        IF action = `F5` AND argument IS NOT INITIAL.
+          IF argument CO '0123456789' AND strlen( argument ) <= 4.
+            step_count = argument.
+          ENDIF.
+          IF step_count < 1 OR step_count > 1000.
+            CLEAR step_count.
+            build_snapshot( state  = stop_state( )
+                            detail = |F5 takes a number of steps from 1 to 1000, not { argument }| ).
+            RETURN.
+          ENDIF.
+        ENDIF.
         IF action = `RUN_TO`.
           DATA: target   TYPE tpda_scr_bp_srcline,
                 lv_line  TYPE string.
@@ -148,6 +164,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           RETURN.
         ENDIF.
         do_move( action = CONV ui_func( action ) payload = payload ).
+        CLEAR step_count.
         build_snapshot( stop_state( ) ).
 
       WHEN OTHERS.
