@@ -25,6 +25,7 @@ REPORT rstpda_script_template.
 "                                 before, and REASON says which
 "  F8                             trace on to the next stop: a breakpoint, the last
 "                                 statement of an event block, the step limit
+"  F8_STEPS                       as F8, but every line without its values
 "  FLOW                           record the call flow only
 "  FAST                           continue to the next breakpoint
 "  RUN_TO <program> <include> <line>
@@ -132,7 +133,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       WHEN `PROFILE`.
         profile_command( argument ).
 
-      WHEN `F5` OR `F6` OR `F7` OR `F8` OR `FLOW` OR `FAST` OR `RUN_TO`.
+      WHEN `F5` OR `F6` OR `F7` OR `F8` OR `F8_STEPS` OR `FLOW` OR `FAST` OR `RUN_TO`.
         IF ended = abap_true.
           build_snapshot( state = 'ended' detail = 'The program has ended' ).
           RETURN.

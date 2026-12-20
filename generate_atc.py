@@ -1,9 +1,9 @@
-"""Build separate ABAP 7.40 ATC candidates from the two current standalone files."""
+"""Build separate ABAP 7.40 ATC candidates from the current standalone files."""
 from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parent
-INPUTS = ('z_smart_debugger_standalone', 'z_smd_mcp_standalone')
+INPUTS = ('z_smart_debugger_standalone', 'z_smd_mcp_standalone', 'z_smd_diag_standalone')
 START = re.compile(r'^( *)(READ TABLE|REPLACE (?:ALL|FIRST))\s', re.I)
 RESULT = re.compile(r'\s+(?:(INTO|ASSIGNING)\s+(\S+)|TRANSPORTING\s+NO\s+FIELDS)(?=\s|$)', re.I)
 
@@ -120,10 +120,18 @@ def split_statement(line, n):
     call = f'lcl_atc_text=>parts( source = {source} sep = {sep}'
     if targets.upper().startswith('TABLE '):
         return [f'{indent}{targets[6:]} = {call} ).']
-    first, rest = targets.split()
-    name = f'atc_pair_{n}'
-    return [f'{indent}DATA({name}) = {call} pair = abap_true ).',
-            f'{indent}{first} = {name}[ 1 ].', f'{indent}{rest} = {name}[ 2 ].']
+    names = targets.split()
+    if len(names) == 2:
+        name = f'atc_pair_{n}'
+        return [f'{indent}DATA({name}) = {call} pair = abap_true ).',
+                f'{indent}{names[0]} = {name}[ 1 ].', f'{indent}{names[1]} = {name}[ 2 ].']
+    # More targets: each takes the next part and the last one the rest, unsplit, as SPLIT does.
+    out = []
+    for i, target in enumerate(names[:-1], 1):
+        name = f'atc_pair_{n}_{i}'
+        out += [f'{indent}DATA({name}) = {call} pair = abap_true ).', f'{indent}{target} = {name}[ 1 ].']
+        call = f'lcl_atc_text=>parts( source = {name}[ 2 ] sep = {sep}'
+    return out + [f'{indent}{names[-1]} = {name}[ 2 ].']
 
 
 def prepare_loops(text):

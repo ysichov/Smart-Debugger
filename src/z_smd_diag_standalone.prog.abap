@@ -1571,6 +1571,39 @@ CLASS zcl_smd_agent_engine DEFINITION ABSTRACT INHERITING FROM zcl_smd_debugger_
              include TYPE progname,
              lines TYPE string_table,
            END OF ty_trace_source,
+           "A variable a profile reads: its name where the program and the
+           "routine (method, form, function module, event) match; patterns
+           "as in CP, empty is any.
+           BEGIN OF ty_profile_variable,
+             program TYPE string,
+             routine TYPE string,
+             name TYPE string,
+           END OF ty_profile_variable,
+           "What a recording keeps, for the session (command PROFILE).
+           "RECORD: the objects whose code is recorded (class, program,
+           "include, function group, function module; CP patterns); none is
+           "all. SKIP: objects never recorded. DEPTH: levels below the
+           "starting one that are recorded; 0 is all. SKIP_RFC: calls with
+           "DESTINATION are stepped over. VARIABLES: the only values read;
+           "none is every local and global as before. Code left out is not
+           "stepped through: the step that enters it steps out (F7).
+           BEGIN OF ty_profile,
+             record TYPE string_table,
+             skip TYPE string_table,
+             depth TYPE i,
+             skip_rfc TYPE abap_bool,
+             variables TYPE STANDARD TABLE OF ty_profile_variable WITH EMPTY KEY,
+           END OF ty_profile,
+           "Code a recording left out because of the profile, by routine:
+           "how often it was entered and stepped out of, or stepped over.
+           BEGIN OF ty_skipped,
+             program TYPE string,
+             include TYPE tpda_include,
+             eventtype TYPE string,
+             eventname TYPE string,
+             why TYPE string,
+             entries TYPE i,
+           END OF ty_skipped,
            BEGIN OF ty_snapshot,
              tables TYPE STANDARD TABLE OF ty_table_event WITH EMPTY KEY,
              initial_values TYPE STANDARD TABLE OF ty_initial WITH EMPTY KEY,
@@ -1596,6 +1629,8 @@ CLASS zcl_smd_agent_engine DEFINITION ABSTRACT INHERITING FROM zcl_smd_debugger_
              source TYPE string_table,
              variables TYPE STANDARD TABLE OF ty_variable WITH EMPTY KEY,
              truncated TYPE abap_bool,
+             profile TYPE string,
+             skipped TYPE STANDARD TABLE OF ty_skipped WITH EMPTY KEY,
            END OF ty_snapshot,
            BEGIN OF ty_rfc_source,
              incl TYPE tpda_include,
@@ -1612,6 +1647,14 @@ CLASS zcl_smd_agent_engine DEFINITION ABSTRACT INHERITING FROM zcl_smd_debugger_
     DATA names TYPE HASHED TABLE OF string WITH UNIQUE KEY table_line.
     "Set by the shell for a run without a step limit (the MCP prompt).
     DATA offline TYPE abap_bool.
+    "F5 n: how many steps into one F5 command takes, each recorded with its
+    "values; 0 or 1 is one. A break-point, the last statement of an event
+    "block or the end of the program stops it before.
+    DATA step_count TYPE i.
+    "The recording profile of the session, and what it left out of the
+    "current trace.
+    DATA profile TYPE ty_profile.
+    DATA skipped TYPE STANDARD TABLE OF ty_skipped WITH EMPTY KEY.
     DATA steps_only TYPE abap_bool.
     DATA flow_changes TYPE ty_flow_changes.
     DATA flow_steps TYPE i.
@@ -1623,7 +1666,6 @@ CLASS zcl_smd_agent_engine DEFINITION ABSTRACT INHERITING FROM zcl_smd_debugger_
             inclname TYPE progname,
             line TYPE i,
             stop_on_z_exit TYPE abap_bool,
-            include_sources TYPE abap_bool,
           END OF trace_target.
     DATA sent_sources TYPE HASHED TABLE OF progname WITH UNIQUE KEY table_line.
     DATA rfc_sources TYPE HASHED TABLE OF ty_rfc_source WITH UNIQUE KEY incl.
@@ -1662,6 +1704,13 @@ CLASS zcl_smd_agent_engine DEFINITION ABSTRACT INHERITING FROM zcl_smd_debugger_
     "on the stack (MT_EVENT_ENDS). A trace stops there: the step after it may
     "end the program, and the debugger with it, before the trace is saved.
     METHODS arm_event_stops IMPORTING frames TYPE ty_frames.
+    "Sets the session's profile from JSON (ty_profile, names in lower case);
+    "an empty text switches it off. DETAIL says what it holds now.
+    METHODS apply_profile IMPORTING json TYPE string RETURNING VALUE(detail) TYPE string.
+    METHODS profile_text RETURNING VALUE(text) TYPE string.
+    "Whether the profile keeps this frame: never the starting level or above.
+    METHODS in_profile IMPORTING frame TYPE ty_frame base TYPE i RETURNING VALUE(result) TYPE abap_bool.
+    METHODS note_skipped IMPORTING frame TYPE ty_frame why TYPE string.
 
   PRIVATE SECTION.
 ENDCLASS.
@@ -25986,7 +26035,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     CLEAR: mt_steps, mt_vars_hist, mt_vars_hist_view, mt_state, mt_activation,
            ms_stack, ms_stack_prev, m_step, m_hist_step, m_act_now, clipped.
     CLEAR trace_target.
-    CLEAR: flow_changes, flow_stack, flow_steps.
+    CLEAR: flow_changes, flow_stack, flow_steps, skipped.
     steps_only = COND abap_bool( WHEN action = 'F8_STEPS' OR action = 'FLOW' THEN abap_true ELSE abap_false ).
     ok = abap_true.
   ENDMETHOD.
@@ -26039,20 +26088,33 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     ENDIF.
     snapshot-recording_id = recording_id.
     snapshot-recording_program = recording_program.
-    export_history( ).
-    IF steps_only = abap_true AND trace_target-include_sources = abap_true.
-      LOOP AT snapshot-mcp_trace INTO DATA(source_frame) WHERE include IS NOT INITIAL.
-        IF line_exists( sent_sources[ table_line = source_frame-include ] ).
-          CONTINUE.
-        ENDIF.
-        DATA(source_entry) = VALUE ty_trace_source( include = source_frame-include ).
-        READ REPORT source_entry-include INTO source_entry-lines.
-        INSERT source_entry-include INTO TABLE sent_sources.
-        IF sy-subrc = 0 AND source_entry-lines IS NOT INITIAL.
-          APPEND source_entry TO snapshot-trace_sources.
-        ENDIF.
-      ENDLOOP.
+    snapshot-profile = profile_text( ).
+    snapshot-skipped = skipped.
+    "the same warning the Smart Debugger window shows a user there; set
+    "after COLLECT, which takes a message for values it could not read
+    IF snapshot-status = 'stopped' AND reason = 'event_end' AND snapshot-message IS INITIAL.
+      snapshot-message = 'Last statement of the event: the next step may end the program and the debugger session'.
     ENDIF.
+    export_history( ).
+    "Every include the recording names goes along once, with the first
+    "snapshot that names it, read in this session at this moment: the
+    "replay shows the code that ran, and needs no ADT.
+    DATA(source_frames) = snapshot-mcp_trace.
+    APPEND LINES OF snapshot-stack TO source_frames.
+    LOOP AT snapshot-flow_changes INTO DATA(flow_change).
+      APPEND LINES OF flow_change-pushed TO source_frames.
+    ENDLOOP.
+    LOOP AT source_frames INTO DATA(source_frame) WHERE include IS NOT INITIAL.
+      IF line_exists( sent_sources[ table_line = source_frame-include ] ).
+        CONTINUE.
+      ENDIF.
+      INSERT CONV progname( source_frame-include ) INTO TABLE sent_sources.
+      DATA(source_entry) = VALUE ty_trace_source( include = source_frame-include ).
+      READ REPORT source_entry-include INTO source_entry-lines.
+      IF sy-subrc = 0 AND source_entry-lines IS NOT INITIAL.
+        APPEND source_entry TO snapshot-trace_sources.
+      ENDIF.
+    ENDLOOP.
     IF snapshot-stack IS NOT INITIAL AND mt_steps IS NOT INITIAL.
       snapshot-stack[ 1 ]-activation = m_act_now.
     ENDIF.
@@ -26156,6 +26218,11 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       ENDLOOP.
     ENDIF.
     CHECK line_exists( <src>-calls[ table_line = frame-line ] ).
+    IF profile-skip_rfc = abap_true.
+      note_skipped( frame = frame why = 'rfc_stepped_over' ).
+      token = 'OVER'.
+      RETURN.
+    ENDIF.
     ADD 1 TO rfc_serial.
     IF arm_return( caller = CORRESPONDING #( frame ) call_id = rfc_serial statements = <src>-statements ) = abap_true.
       token = |{ rfc_serial }|.
@@ -26175,6 +26242,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     DATA logical TYPE zcl_smd_appl=>tt_stack.
     DATA call_token TYPE string.
     DATA bridge_steps TYPE i.
+    DATA steps_taken TYPE i.
     breaks = cl_tpda_script_bp_services=>get_all_bps( ).
 
     CLEAR estimated_bytes.
@@ -26270,6 +26338,14 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         timing_arrived( steps_only ).
       ENDIF.
       MOVE-CORRESPONDING logical[ 1 ] TO frame.
+      "code the profile leaves out: step out of it unrecorded, unless a
+      "break-point of the user's stops there
+      IF in_profile( frame = frame base = initial_depth ) = abap_false
+         AND NOT line_exists( breaks[ inclnamesrc = frame-include linesrc = frame-line ] ).
+        note_skipped( frame = frame why = 'stepped_out' ).
+        skip = abap_true.
+        CONTINUE.
+      ENDIF.
       CLEAR: snapshot-variables, snapshot-truncated, snapshot-message.
       IF steps_only = abap_false.
         read_values( frame ).
@@ -26290,12 +26366,15 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         reason = 'trace_target'.
         RETURN.
       ENDIF.
-      IF line_exists( breaks[ inclnamesrc = frame-include linesrc = frame-line ] ).
-        reason = 'breakpoint'.
-        RETURN.
-      ENDIF.
+      "the last statement of an event block before a break-point: its own
+      "break-point (ARM_EVENT_STOPS) would otherwise hide that the next step
+      "may end the program
       IF line_exists( mt_event_ends[ inclname = frame-include line = frame-line ] ).
         reason = 'event_end'.
+        RETURN.
+      ENDIF.
+      IF line_exists( breaks[ inclnamesrc = frame-include linesrc = frame-line ] ).
+        reason = 'breakpoint'.
         RETURN.
       ENDIF.
       IF trace_target-stop_on_z_exit = abap_true.
@@ -26320,8 +26399,14 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         reason = 'volume'.
         RETURN.
       ENDIF.
-      IF action = 'F5' OR ( action = 'F6' AND frame-stacklevel <= initial_depth )
-                       OR ( action = 'F7' AND frame-stacklevel < initial_depth ).
+      IF action = 'F5'.
+        steps_taken = steps_taken + 1.
+        IF steps_taken >= step_count.
+          reason = 'step'.
+          RETURN.
+        ENDIF.
+      ELSEIF ( action = 'F6' AND frame-stacklevel <= initial_depth )
+          OR ( action = 'F7' AND frame-stacklevel < initial_depth ).
         reason = 'step'.
         RETURN.
       ENDIF.
@@ -26493,6 +26578,17 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
 
   METHOD read_values.
     CLEAR names.
+    IF profile-variables IS NOT INITIAL.
+      DATA(program) = to_upper( frame-program ).
+      DATA(routine) = to_upper( frame-eventname ).
+      LOOP AT profile-variables INTO DATA(wanted)
+           WHERE name IS NOT INITIAL.
+        CHECK ( wanted-program IS INITIAL OR program CP wanted-program )
+          AND ( wanted-routine IS INITIAL OR routine CP wanted-routine ).
+        read_mcp_root( wanted-name ).
+      ENDLOOP.
+      RETURN.
+    ENDIF.
     "Read debuggee system fields explicitly; locals/globals omit SYST.
     "Keep the same names as the full Smart Debugger history.
     DATA(system_fields) = ctx_syst_keep( ).
@@ -26607,6 +26703,106 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     ENDTRY.
   ENDMETHOD.
 
+  METHOD apply_profile.
+    CLEAR profile.
+    IF json IS NOT INITIAL.
+      /ui2/cl_json=>deserialize( EXPORTING json        = json
+                                           pretty_name = /ui2/cl_json=>pretty_mode-low_case
+                                 CHANGING  data        = profile ).
+    ENDIF.
+    LOOP AT profile-record ASSIGNING FIELD-SYMBOL(<record>).
+      <record> = to_upper( condense( <record> ) ).
+    ENDLOOP.
+    DELETE profile-record WHERE table_line IS INITIAL.
+    LOOP AT profile-skip ASSIGNING FIELD-SYMBOL(<skip>).
+      <skip> = to_upper( condense( <skip> ) ).
+    ENDLOOP.
+    DELETE profile-skip WHERE table_line IS INITIAL.
+    LOOP AT profile-variables ASSIGNING FIELD-SYMBOL(<variable>).
+      <variable>-program = to_upper( condense( <variable>-program ) ).
+      <variable>-routine = to_upper( condense( <variable>-routine ) ).
+      <variable>-name = to_upper( condense( <variable>-name ) ).
+    ENDLOOP.
+    DELETE profile-variables WHERE name IS INITIAL.
+    IF profile-depth < 0.
+      CLEAR profile-depth.
+    ENDIF.
+    detail = profile_text( ).
+  ENDMETHOD.
+
+  METHOD profile_text.
+    IF profile IS INITIAL.
+      text = `no profile: everything recorded`.
+      RETURN.
+    ENDIF.
+    DATA(recorded) = COND string( WHEN profile-record IS INITIAL THEN `all`
+                                  ELSE concat_lines_of( table = profile-record sep = `, ` ) ).
+    text = |profile: record { recorded }|.
+    IF profile-skip IS NOT INITIAL.
+      text = |{ text }; skip { concat_lines_of( table = profile-skip sep = `, ` ) }|.
+    ENDIF.
+    IF profile-depth > 0.
+      text = |{ text }; depth { profile-depth }|.
+    ENDIF.
+    IF profile-skip_rfc = abap_true.
+      text = |{ text }; RFC calls stepped over|.
+    ENDIF.
+    IF profile-variables IS NOT INITIAL.
+      text = |{ text }; { lines( profile-variables ) } variables read, no others|.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD in_profile.
+    DATA objects TYPE string_table.
+    result = abap_true.
+    CHECK frame-stacklevel > base.
+    IF profile-depth > 0 AND frame-stacklevel > base + profile-depth.
+      result = abap_false.
+      RETURN.
+    ENDIF.
+    CHECK profile-record IS NOT INITIAL OR profile-skip IS NOT INITIAL.
+    DATA(program) = to_upper( frame-program ).
+    APPEND program TO objects.
+    APPEND to_upper( frame-include ) TO objects.
+    "a class pool ZCL_X=====...CP gives the class, SAPLZFG the function group
+    IF strlen( program ) = 32 AND substring( val = program off = 30 len = 2 ) = `CP`.
+      DATA(class_name) = substring_before( val = program sub = `=` ).
+      IF class_name IS INITIAL.
+        class_name = substring( val = program len = 30 ).
+      ENDIF.
+      APPEND class_name TO objects.
+    ELSEIF strlen( program ) > 4 AND substring( val = program len = 4 ) = `SAPL`.
+      APPEND substring( val = program off = 4 ) TO objects.
+    ENDIF.
+    IF frame-eventtype = 'FUNCTION'.
+      APPEND to_upper( frame-eventname ) TO objects.
+    ENDIF.
+    LOOP AT profile-skip INTO DATA(skip_mask).
+      LOOP AT objects TRANSPORTING NO FIELDS WHERE table_line CP skip_mask.
+        result = abap_false.
+        RETURN.
+      ENDLOOP.
+    ENDLOOP.
+    CHECK profile-record IS NOT INITIAL.
+    LOOP AT profile-record INTO DATA(record_mask).
+      LOOP AT objects TRANSPORTING NO FIELDS WHERE table_line CP record_mask.
+        RETURN.
+      ENDLOOP.
+    ENDLOOP.
+    result = abap_false.
+  ENDMETHOD.
+
+  METHOD note_skipped.
+    READ TABLE skipped WITH KEY program = frame-program include = frame-include
+                                eventname = frame-eventname why = why
+         ASSIGNING FIELD-SYMBOL(<skipped>).
+    IF sy-subrc <> 0.
+      APPEND VALUE #( program = frame-program include = frame-include eventtype = frame-eventtype
+                      eventname = frame-eventname why = why ) TO skipped ASSIGNING <skipped>.
+    ENDIF.
+    <skipped>-entries = <skipped>-entries + 1.
+  ENDMETHOD.
+
   METHOD arm_event_stops.
     DATA target TYPE tpda_scr_bp_srcline.
     DATA scan TYPE REF TO cl_ci_scan.
@@ -26657,13 +26853,29 @@ ENDCLASS.
 "Commands (one per Start):
 "  STATE                          the current stop, nothing moves
 "  F5 | F6 | F7                   step into, over, out
+"  F5 <n>                         n steps into in one command (1-1000), each
+"                                 recorded; a breakpoint, the last statement of
+"                                 an event block or the program's end stops it
+"                                 before, and REASON says which
 "  F8                             trace on to the next stop: a breakpoint, the last
 "                                 statement of an event block, the step limit
+"  F8_STEPS                       as F8, but every line without its values
 "  FLOW                           record the call flow only
 "  FAST                           continue to the next breakpoint
 "  RUN_TO <program> <include> <line>
 "  BACKUP <file prefix>           write the history as ACE JSON parts there
 "  BACKUP OFF                     write the tail and stop the backup
+"  STATEFILE <local file>         after every command, write the snapshot there
+"  STATEFILE OFF                  stop writing it
+"  PROFILE <local file>           record by the profile in that JSON file for the
+"                                 rest of the session (see ZCL_SMD_AGENT_ENGINE
+"                                 TY_PROFILE; names in lower case)
+"  PROFILE OFF                    record everything again
+"
+"The state file holds the whole snapshot as Z_SMART_DEBUGGER_MCP sends it
+"(revision, status, reason, stack, trace, values), overwritten by every
+"command. An agent reads it from disk: the wrapper's table shows only the
+"rows that fit on the screen, and DIAG carries only those.
 "
 "The engine is ZCL_SMD_AGENT_ENGINE, the same as Z_SMART_DEBUGGER_MCP's. Each
 "movement command starts a new trace; with BACKUP on, every trace goes to the
@@ -26681,10 +26893,15 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_agent_engine.
     CONSTANTS c_command TYPE string VALUE `COMMAND`.
     DATA command TYPE string.
     DATA answered TYPE string.
+    DATA state_file TYPE string.
+    DATA state_failed TYPE string.
     METHODS run IMPORTING action TYPE string argument TYPE string
                 RAISING cx_static_check cx_dynamic_check.
     METHODS backup IMPORTING argument TYPE string.
     METHODS stop_state RETURNING VALUE(state) TYPE string.
+    METHODS state_file_command IMPORTING argument TYPE string.
+    METHODS profile_command IMPORTING argument TYPE string.
+    METHODS write_state.
 ENDCLASS.
 
 CLASS lcl_debugger_script IMPLEMENTATION.
@@ -26729,6 +26946,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       CATCH cx_root INTO DATA(error).
         build_snapshot( state = 'error' detail = error->get_text( ) ).
     ENDTRY.
+
+    IF state_file IS NOT INITIAL.
+      write_state( ).
+    ENDIF.
   ENDMETHOD.
 
   METHOD run.
@@ -26740,7 +26961,13 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       WHEN `BACKUP`.
         backup( argument ).
 
-      WHEN `F5` OR `F6` OR `F7` OR `F8` OR `FLOW` OR `FAST` OR `RUN_TO`.
+      WHEN `STATEFILE`.
+        state_file_command( argument ).
+
+      WHEN `PROFILE`.
+        profile_command( argument ).
+
+      WHEN `F5` OR `F6` OR `F7` OR `F8` OR `F8_STEPS` OR `FLOW` OR `FAST` OR `RUN_TO`.
         IF ended = abap_true.
           build_snapshot( state = 'ended' detail = 'The program has ended' ).
           RETURN.
@@ -26751,6 +26978,18 @@ CLASS lcl_debugger_script IMPLEMENTATION.
         ENDIF.
 
         DATA payload TYPE string.
+        CLEAR step_count.
+        IF action = `F5` AND argument IS NOT INITIAL.
+          IF argument CO '0123456789' AND strlen( argument ) <= 4.
+            step_count = argument.
+          ENDIF.
+          IF step_count < 1 OR step_count > 1000.
+            CLEAR step_count.
+            build_snapshot( state  = stop_state( )
+                            detail = |F5 takes a number of steps from 1 to 1000, not { argument }| ).
+            RETURN.
+          ENDIF.
+        ENDIF.
         IF action = `RUN_TO`.
           DATA: target   TYPE tpda_scr_bp_srcline,
                 lv_line  TYPE string.
@@ -26768,6 +27007,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           RETURN.
         ENDIF.
         do_move( action = CONV ui_func( action ) payload = payload ).
+        CLEAR step_count.
         build_snapshot( stop_state( ) ).
 
       WHEN OTHERS.
@@ -26808,6 +27048,58 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     build_snapshot( state = stop_state( ) detail = |Backup on to { argument }| ).
   ENDMETHOD.
 
+  METHOD state_file_command.
+    CLEAR reason.
+    IF to_upper( argument ) = `OFF`.
+      CLEAR state_file.
+      build_snapshot( state = stop_state( ) detail = 'State file off' ).
+    ELSEIF argument IS INITIAL.
+      build_snapshot( state = stop_state( ) detail = 'STATEFILE needs a local file name or OFF' ).
+    ELSE.
+      state_file = argument.
+      build_snapshot( state = stop_state( ) detail = |State file { argument }| ).
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD profile_command.
+    DATA profile_lines TYPE string_table.
+    CLEAR reason.
+    IF to_upper( argument ) = `OFF`.
+      build_snapshot( state = stop_state( ) detail = apply_profile( `` ) ).
+      RETURN.
+    ENDIF.
+    IF argument IS INITIAL.
+      build_snapshot( state = stop_state( ) detail = 'PROFILE needs a local file name or OFF' ).
+      RETURN.
+    ENDIF.
+    cl_gui_frontend_services=>gui_upload(
+      EXPORTING filename = argument filetype = 'ASC' codepage = '4110'
+      CHANGING data_tab = profile_lines
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      build_snapshot( state = stop_state( ) detail = |Profile { argument } not read; the profile is unchanged| ).
+      RETURN.
+    ENDIF.
+    DATA(json) = concat_lines_of( table = profile_lines sep = ` ` ).
+    build_snapshot( state = stop_state( ) detail = apply_profile( json ) ).
+  ENDMETHOD.
+
+  METHOD write_state.
+    DATA lt_bin TYPE solix_tab.
+    CLEAR state_failed.
+    DATA(bytes) = cl_abap_codepage=>convert_to( source = /ui2/cl_json=>serialize( data = snapshot ) ).
+    CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
+      EXPORTING buffer = bytes
+      TABLES binary_tab = lt_bin.
+    cl_gui_frontend_services=>gui_download(
+      EXPORTING filename = state_file filetype = 'BIN' bin_filesize = xstrlen( bytes )
+      CHANGING data_tab = lt_bin
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      state_failed = |State file { state_file } not written|.
+    ENDIF.
+  ENDMETHOD.
+
   METHOD stop_state.
     state = COND #( WHEN ended = abap_true THEN `ended` ELSE `stopped` ).
   ENDMETHOD.
@@ -26821,7 +27113,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     APPEND VALUE #( id = `command`      value = answered ) TO p_parameter_values_it.
     APPEND VALUE #( id = `status`       value = snapshot-status ) TO p_parameter_values_it.
     APPEND VALUE #( id = `reason`       value = snapshot-reason ) TO p_parameter_values_it.
-    APPEND VALUE #( id = `message`      value = snapshot-message ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `message`      value = COND string( WHEN state_failed IS NOT INITIAL THEN state_failed ELSE snapshot-message ) )
+           TO p_parameter_values_it.
     APPEND VALUE #( id = `program`      value = frame-program ) TO p_parameter_values_it.
     APPEND VALUE #( id = `include`      value = frame-include ) TO p_parameter_values_it.
     APPEND VALUE #( id = `line`         value = |{ frame-line }| ) TO p_parameter_values_it.
@@ -26832,6 +27125,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
            TO p_parameter_values_it.
     APPEND VALUE #( id = `backup_steps` value = |{ backup_offset + saved_step }| ) TO p_parameter_values_it.
     APPEND VALUE #( id = `revision`     value = |{ snapshot-revision }| ) TO p_parameter_values_it.
+    APPEND VALUE #( id = `state_file`   value = COND string( WHEN state_file IS INITIAL THEN `off` ELSE state_file ) )
+           TO p_parameter_values_it.
   ENDMETHOD.
 
   METHOD end.
@@ -26847,8 +27142,8 @@ ENDCLASS.
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-19T20:35:29.976Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-19T20:35:29.976Z`.
+* abapmerge 0.16.7 - 2026-12-20T13:08:39.208Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-20T13:08:39.208Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

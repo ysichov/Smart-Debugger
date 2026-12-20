@@ -9,6 +9,14 @@ class AtcBuild(unittest.TestCase):
         self.assertIn('ASSIGN rows[ sy-tabix + 1 ]', out)
         self.assertIn('IF sy-subrc = 0.\n  DATA(item) = <atc_row_1>.\nENDIF.', out)
 
+    def test_split_into_three(self):
+        out = convert('  SPLIT argument AT space INTO prog incl rest.')
+        self.assertIn('  DATA(atc_pair_1_1) = lcl_atc_text=>parts( source = argument sep = ` ` pair = abap_true ).\n'
+                      '  prog = atc_pair_1_1[ 1 ].\n'
+                      '  DATA(atc_pair_1_2) = lcl_atc_text=>parts( source = atc_pair_1_1[ 2 ] sep = ` ` pair = abap_true ).\n'
+                      '  incl = atc_pair_1_2[ 1 ].\n'
+                      '  rest = atc_pair_1_2[ 2 ].', out)
+
     def test_alias_and_named_key(self):
         out = convert('READ TABLE rows WITH KEY by_name COMPONENTS\n name = x ASSIGNING <hit>.')
         self.assertEqual(out, 'ASSIGN rows[ KEY by_name COMPONENTS name = x ]\n  TO <hit>.\n')
@@ -71,9 +79,12 @@ class AtcBuild(unittest.TestCase):
             self.assertEqual(out.count('CLASS lcl_atc_text DEFINITION'), 1)
             # cl_abap_char_utilities=>cr_lf is c LENGTH 2, not a string
             self.assertIn('source TYPE csequence sep TYPE csequence', out)
-            self.assertEqual(len(re.findall(r'(?im)^ *SPLIT .+ AT ', src)), out.count('lcl_atc_text=>parts('))
+            splits = re.findall(r'(?im)^ *SPLIT .+? AT .+? INTO (.+)\.$', src)
+            self.assertEqual(sum(1 if t.upper().startswith('TABLE ') else len(t.split()) - 1 for t in splits),
+                             out.count('lcl_atc_text=>parts('))
             self.assertNotRegex(out, r'(?im)^ *SPLIT .+ AT ')
-            self.assertEqual(len(re.findall(r'(?m)^ *DO\.$', out)), int('mcp' in name))
+            # The recording engine's loop (MCP and DIAG scripts) ends by its step limit.
+            self.assertEqual(len(re.findall(r'(?m)^ *DO\.$', out)), int(name != 'z_smart_debugger_standalone'))
             self.assertEqual(len(re.findall(r'(?im)^ *(?:REPLACE |CONDENSE rv_include NO-GAPS)', src)),
                              out.count(' = replace( val = ') - src.count(' = replace( val = '))
             self.assertNotRegex(out, r'mt_state\[ KEY by_name [^\]]+ program =')

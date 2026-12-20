@@ -7,7 +7,7 @@ Smart Debugger and its MCP script each exist in two forms:
 | Form | Files | Usage | Maintenance |
 |------|-------|-------|-------------|
 | **Modular** | `zcl_smd_*.clas.abap` | Development, testing, version control | Primary — edit these |
-| **Standalone** | `z_smart_debugger_standalone.prog.abap`, `z_smd_mcp_standalone.prog.abap` | Single-file deployment, transport | **Generated — do not edit** |
+| **Standalone** | `z_smart_debugger_standalone.prog.abap`, `z_smd_mcp_standalone.prog.abap`, `z_smd_diag_standalone.prog.abap` | Single-file deployment, transport | **Generated — do not edit** |
 
 ## When to Generate
 
@@ -18,7 +18,7 @@ Generate a new standalone version when you:
 
 **Do NOT manually edit** the standalone files. Changes will be lost on the next generation.
 
-A change in the classes affects both files, so run both generators.
+A change in the classes affects all three files, so run all three generators.
 
 ## Generation Process
 
@@ -28,6 +28,7 @@ Double-click the `.bat` files or run:
 ```batch
 generate_standalone.bat
 generate_standalone_mcp.bat
+generate_standalone_diag.bat
 ```
 
 ### Linux/macOS/WSL
@@ -35,10 +36,12 @@ generate_standalone_mcp.bat
 ```bash
 ./generate_standalone.sh
 ./generate_standalone_mcp.sh
+./generate_standalone_diag.sh
 ```
 
-The `.bat` files start the `.sh` scripts in Git Bash. `generate_standalone_mcp.sh` calls
-`generate_standalone.sh` with the names of the MCP script and its standalone file.
+The `.bat` files start the `.sh` scripts in Git Bash. `generate_standalone_mcp.sh` and
+`generate_standalone_diag.sh` call `generate_standalone.sh` with the names of the MCP or DIAG script and its
+standalone file.
 
 `generate_standalone_mac.sh` is the macOS variant. It builds the main file only.
 
@@ -83,6 +86,7 @@ On success, the script generates:
 - `src/z_smart_debugger_standalone.prog.abap` — the debugger window
 - `src/z_smd_mcp_standalone.prog.abap` — the MCP script. The name is short because a report name has at most
   30 characters
+- `src/z_smd_diag_standalone.prog.abap` — the DIAG script (`Z_SMART_DEBUGGER_DIAG`) for the SAP GUI DIAG server
 
 If abapmerge is not installed or bash is not available, you will see an error. Check prerequisites above.
 
@@ -98,9 +102,10 @@ files are serialized in lower case):
 ```bash
 grep -cEi "^class +zcl_smd_[a-z_]+ +implementation" src/z_smart_debugger_standalone.prog.abap
 grep -cEi "^class +zcl_smd_[a-z_]+ +implementation" src/z_smd_mcp_standalone.prog.abap
+grep -cEi "^class +zcl_smd_[a-z_]+ +implementation" src/z_smd_diag_standalone.prog.abap
 ```
 
-Both should equal the number of `src/zcl_smd_*.clas.abap` files (currently 24).
+Each should equal the number of `src/zcl_smd_*.clas.abap` files (currently 24).
 
 ## Troubleshooting
 
