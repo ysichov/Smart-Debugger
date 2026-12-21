@@ -132,6 +132,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           m_varhist              TYPE x,
           m_skip_rfc             TYPE x VALUE '01',
           m_stop_rfc             TYPE x,
+          m_skip_submit          TYPE x VALUE '01', " SUBMIT runs as F6, F5 itself still enters
           mv_hide_variables      TYPE abap_bool,
           mv_hide_stack          TYPE abap_bool,
           m_include_std_objects  TYPE x,

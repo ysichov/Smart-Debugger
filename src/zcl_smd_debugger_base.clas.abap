@@ -183,6 +183,7 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       "! Names the step last recorded when its line is a call with DESTINATION.
       remote_call RETURNING VALUE(rv_call) TYPE string,
       stop_before_rfc RETURNING VALUE(rv_stop) TYPE abap_bool,
+      at_submit RETURNING VALUE(rv_submit) TYPE abap_bool,
       "! The end of a called session lets its caller run on: stepping goes on
       "! there only if a break-point stops it. These are removed on return.
       arm_return IMPORTING caller TYPE zcl_smd_appl=>t_stack
@@ -2698,6 +2699,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD at_submit.
+
+    "the statement the program stands at, not yet executed, starts another report
+    READ TABLE mo_window->mt_source WITH KEY include = ms_stack-include INTO DATA(ls_source).
+    CHECK sy-subrc = 0.
+    READ TABLE ls_source-t_keytokens WITH KEY line = ms_stack-line INTO DATA(ls_statement).
+    rv_submit = boolc( sy-subrc = 0 AND ls_statement-name = 'SUBMIT' ).
+
+  ENDMETHOD.
+
   METHOD stop_before_rfc.
     CHECK mo_window->m_stop_rfc IS NOT INITIAL.
     CHECK remote_call( ) IS NOT INITIAL.
@@ -3234,7 +3245,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                                  i_base    = m_depth_base
                                  i_depth   = mo_window->mv_stack_depth ).
     ENDIF.
-    IF lv_step = 'F5' AND catch_return( ) = abap_false.
+    IF mo_window->m_skip_submit IS NOT INITIAL AND mo_window->m_debug_button <> 'F5'
+       AND lv_step <> 'F7' AND at_submit( ) = abap_true.
+      f6( ).
+    ELSEIF lv_step = 'F5' AND catch_return( ) = abap_false.
       f6( ).
     ELSEIF mo_rfc_stack IS BOUND AND mo_rfc_stack->is_bottom( ) = abap_true.
       step_into( ).

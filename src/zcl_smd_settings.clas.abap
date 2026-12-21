@@ -61,7 +61,7 @@ CLASS zcl_smd_settings IMPLEMENTATION.
 
     mo_box = create( i_name  = 'Smart Debugger settings'
                      i_width = 760
-                     i_hight = 305 ).
+                     i_hight = 325 ).
     IF mo_box IS NOT BOUND.
       RETURN.
     ENDIF.
@@ -109,6 +109,10 @@ CLASS zcl_smd_settings IMPLEMENTATION.
         name = 'Step over RFC calls (F6)'
         flag = boolc( io_window->m_skip_rfc IS NOT INITIAL )
         info = 'Execute CALL FUNCTION ... DESTINATION with F6 even when stepping with F5' )
+      ( id   = 'SKIPSUB'
+        name = 'Step over SUBMIT (F6)'
+        flag = boolc( io_window->m_skip_submit IS NOT INITIAL )
+        info = 'Run a submitted report in one go, without recording it. Step into (F5) still enters it' )
       ( id   = 'INCLSTD'
         name = 'Include standard object instances'
         flag = boolc( io_window->m_include_std_objects IS NOT INITIAL )
@@ -230,6 +234,8 @@ CLASS zcl_smd_settings IMPLEMENTATION.
           mo_window->m_stop_rfc = lv_on.
         WHEN 'SKIPRFC'.
           mo_window->m_skip_rfc = lv_on.
+        WHEN 'SKIPSUB'.
+          mo_window->m_skip_submit = lv_on.
         WHEN 'INCLSTD'.
           mo_window->m_include_std_objects = lv_on.
         WHEN 'CODE'.

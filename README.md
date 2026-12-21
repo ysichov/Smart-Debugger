@@ -226,6 +226,7 @@ every 10,000 with `Variables history` off. **Stop here** stops at the current li
 | `Visualization` | Follow the execution line by line during long runs | Off |
 | `Stack history` | Record the executed steps. Needed to step backwards | **On** |
 | `Variables history` | Record observed variable changes. Needed for the search, the derivation from the recording and the trace in the export | **On** |
+| `Step over SUBMIT (F6)` | A report started with `SUBMIT` runs in one go and is not recorded. Break-points in it still stop. `Step into` always enters it | **On** |
 | `Include standard object instances` | Record the attributes of standard SAP object instances too | Off |
 | `Only Z code` | Off: standard SAP code is recorded as well, which is far more data | **On** |
 | `Beta engine` | Re-reads the variables on every step: slower, more precise. The default engine reads explicit targets and skips unknown statements. Indirect changes can be missed. Use Beta for a more complete recording | Off |

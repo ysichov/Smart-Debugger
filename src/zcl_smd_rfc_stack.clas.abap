@@ -192,6 +192,7 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
     DATA lv_remote TYPE abap_bool.
     DATA lv_lowest TYPE i.
     DATA lv_index TYPE i.
+    DATA lv_database TYPE abap_bool.
 
     IF it_stack IS INITIAL.
       RETURN.
@@ -200,6 +201,21 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
     CLEAR mv_server.
     "from the bottom up: what only receives the call, then the first real block
     lv_index = lines( it_stack ).
+    "A report with a logical database has SYSTEM-EXIT at its bottom too, with the
+    "form %_ROOT of the database on it. Nothing is called remotely there: the
+    "levels are those of the debugger.
+    READ TABLE it_stack INDEX lv_index INTO ls_frame.
+    IF lv_index > 1 AND ls_frame-program <> c_server AND ls_frame-eventname = 'SYSTEM-EXIT'.
+      lv_root = |{ ls_frame-program }/{ ls_frame-eventtype }/{ ls_frame-eventname }|.
+      READ TABLE it_stack INDEX lv_index - 1 INTO ls_frame.
+      IF ls_frame-eventtype = 'FORM' AND ls_frame-eventname = '%_ROOT'.
+        lv_database = abap_true.
+        lv_lowest = lv_index.
+        CLEAR lv_index.
+      ELSE.
+        CLEAR lv_root.
+      ENDIF.
+    ENDIF.
     WHILE lv_index > 0.
       READ TABLE it_stack INDEX lv_index INTO ls_frame.
       IF ls_frame-program = c_server OR ls_frame-include = '<SYSINI>' OR ls_frame-eventname = 'SYSTEM-EXIT'.
@@ -254,6 +270,17 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
 
     mv_bottom = boolc( lv_root IS INITIAL AND lv_remote = abap_true
                     OR mt_waiting IS NOT INITIAL AND mv_server = 0 AND lv_lowest = 1 ).
+    IF lv_database = abap_true.
+      "A step out of a database form would run past the GET events of the report,
+      "so these forms are stepped through until one is reached.
+      mv_bottom = abap_true.
+      LOOP AT it_stack INTO ls_frame WHERE stacklevel > 1.
+        IF ls_frame-eventtype <> 'FORM' OR ls_frame-eventname CP '%_GET_*'.
+          mv_bottom = abap_false.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
     IF lv_root IS NOT INITIAL.
       READ TABLE it_stack INDEX 1 INTO ls_frame.
       mv_top = level( ls_frame-stacklevel ).

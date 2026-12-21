@@ -20,6 +20,9 @@ CLASS ltcl_rfc DEFINITION FINAL FOR TESTING DURATION SHORT RISK LEVEL HARMLESS.
     METHODS rfc_pair FOR TESTING.
     METHODS lines_after_a_call FOR TESTING.
     METHODS another_program FOR TESTING.
+    METHODS logical_database FOR TESTING.
+    "the report ZREP read by a logical database: its frames from level 1 up to i_top
+    METHODS database IMPORTING i_top TYPE i RETURNING VALUE(rv_level) TYPE i.
 ENDCLASS.
 
 CLASS ltcl_rfc IMPLEMENTATION.
@@ -195,6 +198,41 @@ CLASS ltcl_rfc IMPLEMENTATION.
     remote( 6 ).
     mo_stack->follow( VALUE #( ( stacklevel = 1 eventtype = `EVENT` eventname = `START-OF-SELECTION` program = `ZREP` ) ) ).
     cl_abap_unit_assert=>assert_equals( act = mo_stack->level( 1 ) exp = 1 ).
+  ENDMETHOD.
+
+  METHOD database.
+    DATA lt_stack TYPE zcl_smd_rfc_stack=>tt_frames.
+    lt_stack = VALUE #(
+      ( stacklevel = 9 eventtype = `METHOD` eventname = `GET_INSTANCE` program = `CL_HRSEN` )
+      ( stacklevel = 8 eventtype = `FORM` eventname = `F_GET_WAGETYPE` program = `ZREP` )
+      ( stacklevel = 7 eventtype = `FORM` eventname = `F_GET_PERNR` program = `ZREP` )
+      ( stacklevel = 6 eventtype = `FORM` eventname = `%_GET_PERAS` program = `ZREP` )
+      ( stacklevel = 5 eventtype = `FORM` eventname = `PUT_PERAS` program = `SAPDBPNPCE` )
+      ( stacklevel = 4 eventtype = `FORM` eventname = `PUT_GROUP` program = `SAPDBPNPCE` )
+      ( stacklevel = 3 eventtype = `FORM` eventname = `PUT_PERSON` program = `SAPDBPNPCE` )
+      ( stacklevel = 2 eventtype = `FORM` eventname = `%_ROOT` program = `SAPDBPNPCE` )
+      ( stacklevel = 1 eventtype = `EVENT` eventname = `SYSTEM-EXIT` program = `ZREP` include = `<SYSINI>` ) ).
+    DELETE lt_stack WHERE stacklevel > i_top.
+    mo_stack->follow( lt_stack ).
+    rv_level = mo_stack->level( i_top ).
+  ENDMETHOD.
+
+  METHOD logical_database.
+    mo_stack->follow( VALUE #( ( stacklevel = 1 eventtype = `EVENT` eventname = `START-OF-SELECTION` program = `ZREP` ) ) ).
+    database( 1 ).
+    "the database forms are stepped through until they reach a GET event
+    cl_abap_unit_assert=>assert_equals( act = database( 2 ) exp = 2 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_stack->is_bottom( ) exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals( act = mo_stack->is_called( ) exp = abap_false ).
+    cl_abap_unit_assert=>assert_equals( act = database( 5 ) exp = 5 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_stack->is_bottom( ) exp = abap_true ).
+    "from there on the stack is an ordinary one, and a call can be left
+    cl_abap_unit_assert=>assert_equals( act = database( 6 ) exp = 6 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_stack->is_bottom( ) exp = abap_false ).
+    cl_abap_unit_assert=>assert_equals( act = database( 8 ) exp = 8 ).
+    cl_abap_unit_assert=>assert_equals( act = database( 9 ) exp = 9 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_stack->is_bottom( ) exp = abap_false ).
+    cl_abap_unit_assert=>assert_equals( act = database( 8 ) exp = 8 ).
   ENDMETHOD.
 
 ENDCLASS.

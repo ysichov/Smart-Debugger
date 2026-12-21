@@ -584,6 +584,7 @@ CLASS zcl_smd_window DEFINITION INHERITING FROM zcl_smd_popup CREATE PUBLIC.
           m_varhist              TYPE x,
           m_skip_rfc             TYPE x VALUE '01',
           m_stop_rfc             TYPE x,
+          m_skip_submit          TYPE x VALUE '01', " SUBMIT runs as F6, F5 itself still enters
           mv_hide_variables      TYPE abap_bool,
           mv_hide_stack          TYPE abap_bool,
           m_include_std_objects  TYPE x,
@@ -1142,6 +1143,7 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
       "! Names the step last recorded when its line is a call with DESTINATION.
       remote_call RETURNING VALUE(rv_call) TYPE string,
       stop_before_rfc RETURNING VALUE(rv_stop) TYPE abap_bool,
+      at_submit RETURNING VALUE(rv_submit) TYPE abap_bool,
       "! The end of a called session lets its caller run on: stepping goes on
       "! there only if a break-point stops it. These are removed on return.
       arm_return IMPORTING caller TYPE zcl_smd_appl=>t_stack
@@ -11014,7 +11016,7 @@ CLASS zcl_smd_settings IMPLEMENTATION.
 
     mo_box = create( i_name  = 'Smart Debugger settings'
                      i_width = 760
-                     i_hight = 305 ).
+                     i_hight = 325 ).
     IF mo_box IS NOT BOUND.
       RETURN.
     ENDIF.
@@ -11062,6 +11064,10 @@ CLASS zcl_smd_settings IMPLEMENTATION.
         name = 'Step over RFC calls (F6)'
         flag = boolc( io_window->m_skip_rfc IS NOT INITIAL )
         info = 'Execute CALL FUNCTION ... DESTINATION with F6 even when stepping with F5' )
+      ( id   = 'SKIPSUB'
+        name = 'Step over SUBMIT (F6)'
+        flag = boolc( io_window->m_skip_submit IS NOT INITIAL )
+        info = 'Run a submitted report in one go, without recording it. Step into (F5) still enters it' )
       ( id   = 'INCLSTD'
         name = 'Include standard object instances'
         flag = boolc( io_window->m_include_std_objects IS NOT INITIAL )
@@ -11177,6 +11183,8 @@ CLASS zcl_smd_settings IMPLEMENTATION.
           mo_window->m_stop_rfc = lv_on.
         WHEN 'SKIPRFC'.
           mo_window->m_skip_rfc = lv_on.
+        WHEN 'SKIPSUB'.
+          mo_window->m_skip_submit = lv_on.
         WHEN 'INCLSTD'.
           mo_window->m_include_std_objects = lv_on.
         WHEN 'CODE'.
@@ -12978,6 +12986,7 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
     DATA lv_remote TYPE abap_bool.
     DATA lv_lowest TYPE i.
     DATA lv_index TYPE i.
+    DATA lv_database TYPE abap_bool.
 
     IF it_stack IS INITIAL.
       RETURN.
@@ -12986,6 +12995,21 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
     CLEAR mv_server.
     "from the bottom up: what only receives the call, then the first real block
     lv_index = lines( it_stack ).
+    "A report with a logical database has SYSTEM-EXIT at its bottom too, with the
+    "form %_ROOT of the database on it. Nothing is called remotely there: the
+    "levels are those of the debugger.
+    READ TABLE it_stack INDEX lv_index INTO ls_frame.
+    IF lv_index > 1 AND ls_frame-program <> c_server AND ls_frame-eventname = 'SYSTEM-EXIT'.
+      lv_root = |{ ls_frame-program }/{ ls_frame-eventtype }/{ ls_frame-eventname }|.
+      READ TABLE it_stack INDEX lv_index - 1 INTO ls_frame.
+      IF ls_frame-eventtype = 'FORM' AND ls_frame-eventname = '%_ROOT'.
+        lv_database = abap_true.
+        lv_lowest = lv_index.
+        CLEAR lv_index.
+      ELSE.
+        CLEAR lv_root.
+      ENDIF.
+    ENDIF.
     WHILE lv_index > 0.
       READ TABLE it_stack INDEX lv_index INTO ls_frame.
       IF ls_frame-program = c_server OR ls_frame-include = '<SYSINI>' OR ls_frame-eventname = 'SYSTEM-EXIT'.
@@ -13040,6 +13064,17 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
 
     mv_bottom = boolc( lv_root IS INITIAL AND lv_remote = abap_true
                     OR mt_waiting IS NOT INITIAL AND mv_server = 0 AND lv_lowest = 1 ).
+    IF lv_database = abap_true.
+      "A step out of a database form would run past the GET events of the report,
+      "so these forms are stepped through until one is reached.
+      mv_bottom = abap_true.
+      LOOP AT it_stack INTO ls_frame WHERE stacklevel > 1.
+        IF ls_frame-eventtype <> 'FORM' OR ls_frame-eventname CP '%_GET_*'.
+          mv_bottom = abap_false.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
     IF lv_root IS NOT INITIAL.
       READ TABLE it_stack INDEX 1 INTO ls_frame.
       mv_top = level( ls_frame-stacklevel ).
@@ -22540,6 +22575,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD at_submit.
+
+    "the statement the program stands at, not yet executed, starts another report
+    READ TABLE mo_window->mt_source WITH KEY include = ms_stack-include INTO DATA(ls_source).
+    CHECK sy-subrc = 0.
+    READ TABLE ls_source-t_keytokens WITH KEY line = ms_stack-line INTO DATA(ls_statement).
+    rv_submit = boolc( sy-subrc = 0 AND ls_statement-name = 'SUBMIT' ).
+
+  ENDMETHOD.
+
   METHOD stop_before_rfc.
     CHECK mo_window->m_stop_rfc IS NOT INITIAL.
     CHECK remote_call( ) IS NOT INITIAL.
@@ -23076,7 +23121,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                                  i_base    = m_depth_base
                                  i_depth   = mo_window->mv_stack_depth ).
     ENDIF.
-    IF lv_step = 'F5' AND catch_return( ) = abap_false.
+    IF mo_window->m_skip_submit IS NOT INITIAL AND mo_window->m_debug_button <> 'F5'
+       AND lv_step <> 'F7' AND at_submit( ) = abap_true.
+      f6( ).
+    ELSEIF lv_step = 'F5' AND catch_return( ) = abap_false.
       f6( ).
     ELSEIF mo_rfc_stack IS BOUND AND mo_rfc_stack->is_bottom( ) = abap_true.
       step_into( ).
@@ -27590,8 +27638,8 @@ ENDCLASS.
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-21T06:16:48.351Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-21T06:16:48.351Z`.
+* abapmerge 0.16.7 - 2026-12-21T10:16:17.879Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-21T10:16:17.879Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
