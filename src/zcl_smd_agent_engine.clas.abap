@@ -195,7 +195,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       RETURN.
     ENDIF.
     ADD saved_step TO backup_offset.
-    CLEAR: saved_step, saved_history.
+    CLEAR: saved_step, saved_history, mv_stop_reason.
     "One trace per movement command. Refresh preserves the last trace.
     CLEAR: mt_steps, mt_vars_hist, mt_vars_hist_view, mt_state, mt_activation,
            ms_stack, ms_stack_prev, m_step, m_hist_step, m_act_now, clipped.
@@ -229,6 +229,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       WHEN OTHERS.
         advance( action ).
     ENDCASE.
+    mv_stop_reason = reason.
     IF reason <> 'backup_failed' AND backup_trace( force_save = abap_true ) = abap_true.
       reason = 'backup_failed'.
     ENDIF.

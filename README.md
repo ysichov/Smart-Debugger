@@ -460,6 +460,22 @@ In Smart Debugger, select **Restore** next to **Backup**. Select one complete AC
 
 To merge parts outside SAP, open [restore-ace.html](restore-ace.html) locally, select all completed parts from step 1 for one prefix and save the merged ACE JSON. The page works offline. This restores the recording for replay, not the SAP session.
 
+### What the JSON holds
+
+**Copy JSON**, **Save ACE JSON** and the parts of **Backup** can be read without access to the system:
+
+| Field | Content |
+|---|---|
+| `STEPS`, `CHANGES` | The recorded positions, and the values as they were before each line ran |
+| `SOURCES` | Every method, form, function module, module and event with a recorded step, whole and with line numbers: full statements and the branches that did not run. It is the code active now in the system you debug from; code missing there, for example of a remote system, is named without lines |
+| `DEFINITIONS` | The `METHODS` statement of every recorded method with its parameters, for interface methods from the interface. For a redefined method also the statements of its superclasses, up to the one with the parameters |
+| `STOP` | Why the recording stopped, the calls not finished at the last recorded step (`OPEN`), and whether the first recorded call ended (`ROOT_COMPLETED`: `yes`, `no`, or `unknown` after the end of the program) |
+| `LOG` | The ways into and out of called RFC sessions, and the stops |
+| `GUIDE` | How an assistant should read all this |
+
+A part of **Backup** has the sources of its own steps; the last part has the reason and the log. The
+sources make the file larger. Mind that it contains the code itself when you pass it on.
+
 ### Recording plan
 
 Find a cause with several small recordings instead of one large one. Nothing but the clipboard is needed.

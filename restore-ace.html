@@ -32,10 +32,13 @@ async function merge(files) {
     if (s?.FORMAT!=='ace-session/1'||!Array.isArray(s.STEPS)||!Array.isArray(s.CHANGES)||
         s.STEPS.length!==last-first+1||s.STEPS.some((x,i)=>Number(x.STEP)!==first+i)||
         s.CHANGES.some(x=>!(Number(x.STEP)>=first&&Number(x.STEP)<=last))) throw Error('Проверьте данные в '+file.name);
-    if(!result) result={...s,STEPS:[],CHANGES:[]};
+    if(!result) result={...s,STEPS:[],CHANGES:[],...(s.SOURCES&&{SOURCES:[]}),...(s.DEFINITIONS&&{DEFINITIONS:[]})};
     if(result.SYSTEM!==s.SYSTEM||result.CLIENT!==s.CLIENT) throw Error('Различаются системы или манданты.');
     for(const step of s.STEPS) result.STEPS.push(step);
     for(const change of s.CHANGES) result.CHANGES.push(change);
+    for(const source of s.SOURCES||[]) if(!(result.SOURCES??=[]).some(x=>x.INCLUDE===source.INCLUDE&&x.LINE_FROM===source.LINE_FROM&&x.LINE_TO===source.LINE_TO)) result.SOURCES.push(source);
+    for(const def of s.DEFINITIONS||[]) if(!(result.DEFINITIONS??=[]).some(x=>x.OWNER===def.OWNER&&x.METHOD===def.METHOD&&x.INCLUDE===def.INCLUDE)) result.DEFINITIONS.push(def);
+    for(const key of ['STOP','LOG']) if(key in s) result[key]=s[key];
     next=last+1;
   }
   return {SESSION:result};

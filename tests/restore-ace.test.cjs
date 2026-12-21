@@ -12,6 +12,14 @@ test('reorders parts and preserves step and change values', async()=>{
   assert.equal(s.STEPS.length,2);
   assert.equal(s.CHANGES[1].VALUE,'Я2');
 });
+test('takes each source once and the stop of the last part', async()=>{
+  const withSource=(n,more,stop)=>({...part(n),text:async()=>{const d=JSON.parse(await part(n).text());
+    d.SESSION.SOURCES=[{INCLUDE:'ZA',LINE_FROM:1,LINE_TO:3,LINES:['1: FORM a.']},...more];d.SESSION.DEFINITIONS=[{OWNER:'ZCL',METHOD:'RUN',INCLUDE:'ZI'}];d.SESSION.STOP={REASON:stop};return JSON.stringify(d);}});
+  const {SESSION:s}=await merge([withSource(1,[],'goes on'),withSource(2,[{INCLUDE:'ZB',LINE_FROM:1,LINE_TO:2,LINES:[]}],'break-point')]);
+  assert.deepEqual(Array.from(s.SOURCES,x=>x.INCLUDE),['ZA','ZB']);
+  assert.equal(s.DEFINITIONS.length,1);
+  assert.equal(s.STOP.REASON,'break-point');
+});
 test('rejects missing, duplicate, unrelated and incomplete parts',async()=>{
   for(const files of [[part(2)],[part(1),part(1)],[part(1),part(2,'OTHER')],[{...part(1),text:async()=>'{'}]])
     await assert.rejects(merge(files));

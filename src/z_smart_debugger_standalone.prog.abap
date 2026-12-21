@@ -1360,6 +1360,82 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
     DATA backup_prefix TYPE string.
     DATA saved_step TYPE i.
     DATA saved_history TYPE i.
+    "why the last run stopped, for the JSON; initial while it goes on
+    DATA mv_stop_reason TYPE string.
+    "the run left the block it started in: calls from this level on are over
+    DATA mv_left_level TYPE i.
+    "the source of one block with recorded steps, or of a whole include
+    TYPES: BEGIN OF ts_trace_source,
+             include   TYPE string,
+             line_from TYPE i,
+             line_to   TYPE i,
+             note      TYPE string,
+             lines     TYPE string_table,
+           END OF ts_trace_source,
+           tt_trace_sources TYPE STANDARD TABLE OF ts_trace_source WITH EMPTY KEY,
+           "the METHODS statement of a recorded method
+           BEGIN OF ts_trace_definition,
+             owner     TYPE string,
+             method    TYPE string,
+             kind      TYPE string,
+             include   TYPE string,
+             line_from TYPE i,
+             note      TYPE string,
+             lines     TYPE string_table,
+           END OF ts_trace_definition,
+           tt_trace_definitions TYPE STANDARD TABLE OF ts_trace_definition WITH EMPTY KEY,
+           BEGIN OF ts_trace_scan,
+             include TYPE program,
+             source  TYPE string_table,
+             tokens  TYPE stokesx_tab,
+             stmnts  TYPE sstmnt_tab,
+             strucs  TYPE sstruc_tab,
+           END OF ts_trace_scan,
+           tt_trace_includes TYPE STANDARD TABLE OF program WITH EMPTY KEY,
+           BEGIN OF ts_trace_open,
+             activation TYPE i,
+             stacklevel TYPE i,
+             eventtype  TYPE string,
+             eventname  TYPE string,
+             include    TYPE string,
+             line       TYPE i,
+             step       TYPE i,
+           END OF ts_trace_open,
+           tt_trace_open TYPE STANDARD TABLE OF ts_trace_open WITH EMPTY KEY,
+           BEGIN OF ts_trace_stop,
+             reason         TYPE string,
+             step           TYPE i,
+             root_completed TYPE string,
+             open           TYPE tt_trace_open,
+           END OF ts_trace_stop.
+    METHODS trace_sources IMPORTING first_step        TYPE i
+                                    last_step         TYPE i
+                          RETURNING VALUE(rt_sources) TYPE tt_trace_sources.
+    "the includes one export has read
+    DATA mt_trace_scans TYPE SORTED TABLE OF ts_trace_scan WITH UNIQUE KEY include.
+    METHODS trace_scan IMPORTING i_include      TYPE program
+                       RETURNING VALUE(rr_scan) TYPE REF TO ts_trace_scan.
+    METHODS trace_definitions IMPORTING first_step            TYPE i
+                                        last_step             TYPE i
+                              RETURNING VALUE(rt_definitions) TYPE tt_trace_definitions.
+    "! One method up the inheritance: every redefinition, down to the
+    "! statement with the parameters.
+    METHODS trace_definition IMPORTING i_owner        TYPE string
+                                       i_method       TYPE string
+                                       it_local       TYPE tt_trace_includes
+                             CHANGING  ct_definitions TYPE tt_trace_definitions.
+    "! I_SECTION: the includes are sections of the class, not a source with
+    "! several classes in it.
+    METHODS trace_find_method IMPORTING i_owner       TYPE string
+                                        i_method      TYPE string
+                                        it_includes   TYPE tt_trace_includes
+                                        i_section     TYPE abap_bool
+                              EXPORTING e_seen        TYPE abap_bool
+                                        e_super       TYPE string
+                                        e_redefined   TYPE abap_bool
+                                        es_definition TYPE ts_trace_definition.
+    METHODS trace_stop IMPORTING step_offset    TYPE i
+                       RETURNING VALUE(rs_stop) TYPE ts_trace_stop.
     METHODS write_trace IMPORTING fcode TYPE syucomm lv_full TYPE string
                                   first_step TYPE i DEFAULT 1
                                   first_history TYPE i DEFAULT 1
@@ -15688,6 +15764,9 @@ CLASS zcl_smd_record_plan IMPLEMENTATION.
       ( `A recording can be limited: calls below a depth, or at places a plan names, ran in one go.` )
       ( `Such a call is a recorded line with no deeper steps after it; what it changed is at the next step.` )
       ( `What it did to the database or to objects that are not recorded is not visible.` )
+      ( `In the answer name a place by its routine and line: CLASS=>METHOD for a METHOD step, else the kind` )
+      ( `and name of the step. The routine is EVENTNAME in JSON, the step's heading in text. An include such as` )
+      ( `CM003 means nothing to the user: it is an address for a plan only.` )
       ( `If the recording proves the cause, answer with it. If not, find the call whose result is` )
       ( `wrong although what went in was right, and ask for one more recording of only that call.` )
       ( `Answer then with one code block; the user copies it and chooses Plan in Smart Debugger:` )
@@ -22066,6 +22145,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF m_is_find = abap_true.
       stop = abap_true.
       CLEAR m_is_find.
+      IF mv_stop_reason IS INITIAL.
+        mv_stop_reason = |a searched value or a selected variable changed { concat_lines_of( table = mt_stop_cause sep = `, ` ) }|.
+      ENDIF.
       RETURN.
     ENDIF.
 
@@ -22074,9 +22156,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
    AND line_exists( mo_window->mt_breaks[ inclnamesrc = mo_window->m_prg-include
                                           linesrc     = mo_window->m_prg-line ] ).
       APPEND |#{ m_step } stop: breakpoint { mo_window->m_prg-include }:{ mo_window->m_prg-line }| TO mt_rfc_log.
+      mv_stop_reason = |break-point at { mo_window->m_prg-include }:{ mo_window->m_prg-line }|.
       CLEAR: m_target_stack, m_f6_level.
       stop = abap_true.
       IF line_exists( mt_event_ends[ inclname = mo_window->m_prg-include line = mo_window->m_prg-line ] ).
+        mv_stop_reason = |last statement of an event block, { mo_window->m_prg-include }:{ mo_window->m_prg-line }|.
         MESSAGE 'Last statement of the event: the next step may end the program and the debugger session' TYPE 'I'.
       ENDIF.
       RETURN.
@@ -22585,6 +22669,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       CATCH cx_tpda_sys_comm_dbgsessionend.
         CLEAR is_step.
         mv_ended = abap_true.
+        mv_stop_reason = `the program ended, by its last statement or a short dump: the debugger does not say which`.
         APPEND |after #{ m_step } { mv_last_command }: the program ended| TO mt_rfc_log.
         RETURN.
       CATCH cx_tpda_sys_rtctrl_status.
@@ -22757,6 +22842,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     DATA(lv_level) = current_level( ).
     CHECK lv_level > 0 AND lv_level < m_depth_base.
     APPEND |after #{ m_step } stop: left starting level { m_depth_base } at { lv_level }| TO mt_rfc_log.
+    mv_stop_reason = `the block the run started in is over`.
+    mv_left_level = m_depth_base.
     release_caller_guard( ).
     CLEAR: m_target_stack, m_f6_level, m_depth_base.
     rv_left = abap_true.
@@ -22983,6 +23070,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       IF lv_limited = abap_true AND lv_level > 0 AND lv_level < m_depth_base.
         APPEND |after #{ m_step } stop: left starting level { m_depth_base } at { lv_level }| TO mt_rfc_log.
+        mv_stop_reason = `the block the run started in is over`.
+        mv_left_level = m_depth_base.
         "the block is over: stop in its caller, before Only Z code runs on
         release_caller_guard( ).
         CLEAR: m_target_stack, m_f6_level, m_depth_base.
@@ -23011,6 +23100,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             DATA(lv_here) = current_level( ).
             IF lv_here > 0 AND lv_here <= m_depth_base.
               APPEND |after #{ m_step } stop: standard code at level { lv_here }, recording started at { m_depth_base }| TO mt_rfc_log.
+              mv_stop_reason = `the block the run started in is over, standard code called it`.
+              mv_left_level = m_depth_base.
               release_caller_guard( ).
               CLEAR: m_target_stack, m_f6_level, m_depth_base.
               m_is_find = abap_true.
@@ -23108,7 +23199,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       MESSAGE 'The program has ended. The recording can be replayed and saved, not continued.' TYPE 'S'.
       RETURN.
     ENDIF.
-    CLEAR mt_stop_cause. "a new run - the previous stop reason is history
+    CLEAR: mt_stop_cause, mv_stop_reason. "a new run - the previous stop reason is history
     IF mo_window->mv_rec_paused = abap_true OR mo_window->m_debug_button = 'SKIPONCE'.
       CLEAR: is_step, mv_depth_keep, m_depth_base, m_f6_level, m_target_stack.
       CASE mo_window->m_debug_button.
@@ -23134,6 +23225,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "Refresh only the live position. Keep the last recorded step immutable.
       CLEAR: is_step, mv_snapshot_ready, mt_callers, mv_class_read.
       mv_unrecorded = abap_true.
+      mv_stop_reason = `recording paused: the program went on unrecorded after the last step`.
       run_script( ).
       show_step( ).
       MESSAGE 'Step not recorded. Variables show the last recorded values.' TYPE 'S'.
@@ -23154,7 +23246,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       CLEAR m_depth_base.
       plan( )->reset( ).
     ENDIF.
-    CLEAR mv_depth_keep.
+    CLEAR: mv_depth_keep, mv_left_level.
 
     "allow the stack ALV to refresh when the call stack changes during the run;
     "show_stack compares the current and displayed stack and skips same-stack steps.
@@ -23206,6 +23298,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       IF is_step IS INITIAL.
         CLEAR mv_suppress_stack.
+        mv_stop_reason = `the debugger step did not advance`.
         MESSAGE 'Debugger step did not advance; automatic stepping stopped' TYPE 'I' DISPLAY LIKE 'E'.
         RETURN.
       ENDIF.
@@ -23218,6 +23311,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       IF stop_before_rfc( ) = abap_true.
         stop = abap_true.
+        IF mv_stop_reason IS INITIAL.
+          mv_stop_reason = `before a function called with DESTINATION`.
+        ENDIF.
         CLEAR m_f6_level.
         IF mo_window->m_debug_button = 'F8'.
           mv_depth_keep = abap_true.
@@ -23236,7 +23332,13 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       DATA(lv_flush_backup) = COND abap_bool( WHEN mo_window->m_debug_button = 'F8'
         AND ( stop = abap_true OR ( mo_window->mv_stop_steps > 0 AND lv_ops >= mo_window->mv_stop_steps ) )
         THEN abap_true ELSE abap_false ).
+      "before the backup, whose last part names the reason
+      IF lv_flush_backup = abap_true AND mv_stop_reason IS INITIAL.
+        mv_stop_reason = COND #( WHEN stop = abap_true THEN `the command finished`
+                                 ELSE |step limit: { lv_ops } steps| ).
+      ENDIF.
       IF backup_trace( force_save = lv_flush_backup ) = abap_true.
+        mv_stop_reason = `the backup could not be written`.
         stop = mv_depth_keep = abap_true.
         EXIT.
       ENDIF.
@@ -23252,14 +23354,21 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ELSEIF mo_window->m_varhist IS INITIAL AND mo_window->m_visualization IS INITIAL.
         IF lv_ops >= 100000.
           stop = abap_true.
+          mv_stop_reason = |step limit: { lv_ops } steps|.
           CLEAR m_counter.
         ENDIF.
       ELSEIF stop IS INITIAL AND lv_ops MOD lv_checkpoint = 0.
         stop = checkpoint_1000( lv_ops ).
         mv_depth_keep = stop.
+        IF stop = abap_true.
+          mv_stop_reason = |stopped by the user after { lv_ops } steps|.
+        ENDIF.
       ENDIF.
 
     ENDWHILE.
+    IF mv_stop_reason IS INITIAL.
+      mv_stop_reason = `the command finished`.
+    ENDIF.
     CLEAR mv_suppress_stack. "final stop: allow the stack ALV to refresh
     show_step( ).
     me->break( ).
@@ -23327,6 +23436,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     DATA(save_zcode) = mo_window->m_zcode.
     mo_window->m_zcode = 'X'.
     mo_window->m_debug_button = 'F5'.
+    CLEAR: mv_stop_reason, mv_left_level.
     mv_live_running = abap_true. "keep the main window quiet during the trace
 
     WHILE stop IS INITIAL.
@@ -23336,6 +23446,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "f5 sets is_step only when debug_step actually advanced; if it stays
       "initial the debugger raised (end of program) - stop without recording
       IF is_step IS INITIAL.
+        IF mv_stop_reason IS INITIAL.
+          mv_stop_reason = `the debugger step did not advance`.
+        ENDIF.
         stop = abap_true.
         EXIT.
       ENDIF.
@@ -23347,6 +23460,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
       IF stop_before_rfc( ) = abap_true.
         stop = abap_true.
+        mv_stop_reason = `before a function called with DESTINATION`.
       ENDIF.
       "stop when we land on a user breakpoint
       READ TABLE mo_window->mt_breaks
@@ -23354,6 +23468,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                  linesrc     = mo_window->m_prg-line TRANSPORTING NO FIELDS.
       IF sy-subrc = 0.
         stop = abap_true.
+        mv_stop_reason = |break-point at { mo_window->m_prg-include }:{ mo_window->m_prg-line }|.
       ENDIF.
 
       "refresh only when the CURRENT Z/custom method changes (the graph's green
@@ -23374,6 +23489,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "hard guard against a runaway trace
       IF guard >= 100000.
         stop = abap_true.
+        IF mv_stop_reason IS INITIAL.
+          mv_stop_reason = |step limit: { guard } steps|.
+        ENDIF.
       ENDIF.
     ENDWHILE.
 
@@ -24546,6 +24664,10 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
              client TYPE string,
              guide TYPE string_table,
              plan TYPE string_table,
+             stop TYPE ts_trace_stop,
+             log TYPE string_table,
+             definitions TYPE tt_trace_definitions,
+             sources TYPE tt_trace_sources,
              steps TYPE STANDARD TABLE OF ty_stop WITH EMPTY KEY,
              changes TYPE STANDARD TABLE OF ty_change WITH EMPTY KEY WITH NON-UNIQUE SORTED KEY by_step COMPONENTS step,
            END OF ty_session.
@@ -24620,6 +24742,27 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       lv_bytes = cl_abap_codepage=>convert_to( source = lv_text ).
     ELSE.
+      APPEND LINES OF VALUE string_table(
+        ( `STEPS, CHANGES: the values of a step are those before its line ran. What the line changed is listed at a` )
+        ( `later step, as a rule the next one of the same call. Only changes are listed.` )
+        ( `SOURCES: every METHOD, FORM, FUNCTION, MODULE or event a step stood in, whole, as it is active now in this` )
+        ( `system. The numbers are the LINE of the steps. Read there the full statement and the branches not taken.` )
+        ( `DEFINITIONS: the METHODS statement of each recorded method, with its parameters. For a redefined method also` )
+        ( `those of the superclasses up to the one that has the parameters.` )
+        ( `STOP: why the recording stopped. OPEN: the calls not finished at the last recorded step, with the line each` )
+        ( `stands at. ROOT_COMPLETED: whether the first recorded call ended. LOG: the ways through called sessions.` )
+        ) TO ls_session-guide.
+      CLEAR mt_trace_scans.
+      ls_session-sources = trace_sources( first_step = first_step last_step = limit ).
+      ls_session-definitions = trace_definitions( first_step = first_step last_step = limit ).
+      CLEAR mt_trace_scans.
+      IF limit = lines( mt_steps ).
+        ls_session-stop = trace_stop( offset_steps ).
+        ls_session-log = mt_rfc_log.
+      ELSE.
+        ls_session-stop-reason = `none: the recording goes on in the next part`.
+        ls_session-stop-root_completed = 'unknown'.
+      ENDIF.
       DATA(lo_writer) = cl_sxml_string_writer=>create( type = if_sxml=>co_xt_json ).
       CALL TRANSFORMATION id SOURCE session = ls_session RESULT XML lo_writer.
       lv_bytes = lo_writer->get_output( ).
@@ -24645,6 +24788,305 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF fcode = 'ACE_BACKUP'.
       saved_history = history_end.
     ENDIF.
+  ENDMETHOD.
+
+  METHOD trace_sources.
+
+    TYPES: BEGIN OF ts_place,
+             include TYPE program,
+             line    TYPE i,
+           END OF ts_place.
+    DATA: lt_places  TYPE SORTED TABLE OF ts_place WITH UNIQUE KEY include line,
+          lr_scan    TYPE REF TO ts_trace_scan,
+          lv_include TYPE program,
+          ls_unit    TYPE ts_trace_source.
+
+    LOOP AT mt_steps INTO DATA(ls_step) FROM first_step TO last_step
+         WHERE include IS NOT INITIAL AND line > 0.
+      INSERT VALUE #( include = ls_step-include line = ls_step-line ) INTO TABLE lt_places.
+    ENDLOOP.
+
+    LOOP AT lt_places INTO DATA(ls_place).
+      IF ls_place-include <> lv_include.
+        lv_include = ls_place-include.
+        CLEAR ls_unit.
+        lr_scan = trace_scan( lv_include ).
+        IF lr_scan->source IS INITIAL.
+          APPEND VALUE #( include = lv_include note = `source not available in this system` ) TO rt_sources.
+        ENDIF.
+      ENDIF.
+      CHECK lr_scan->source IS NOT INITIAL.
+      "the places are sorted: a block taken already is the last one
+      CHECK ls_unit IS INITIAL OR ls_place-line > ls_unit-line_to.
+
+      CLEAR ls_unit.
+      "structure type R: FORM, FUNCTION, MODULE, METHOD; E: an event block
+      LOOP AT lr_scan->strucs INTO DATA(ls_struc) WHERE type = 'R' OR type = 'E'.
+        READ TABLE lr_scan->stmnts INDEX ls_struc-stmnt_from INTO DATA(ls_first).
+        CHECK sy-subrc = 0.
+        READ TABLE lr_scan->tokens INDEX ls_first-from INTO DATA(ls_token).
+        CHECK sy-subrc = 0 AND ls_token-row <= ls_place-line.
+        READ TABLE lr_scan->stmnts INDEX ls_struc-stmnt_to INTO DATA(ls_last).
+        CHECK sy-subrc = 0 AND ls_last-trow >= ls_place-line.
+        ls_unit-line_from = ls_token-row.
+        ls_unit-line_to = ls_last-trow.
+        EXIT.
+      ENDLOOP.
+      IF ls_unit IS INITIAL.
+        DELETE rt_sources WHERE include = lv_include.
+        ls_unit-line_from = 1.
+        ls_unit-line_to = lines( lr_scan->source ).
+        ls_unit-note = `whole include: the line stands in no block of its own`.
+      ENDIF.
+      ls_unit-include = lv_include.
+      LOOP AT lr_scan->source INTO DATA(lv_code) FROM ls_unit-line_from TO ls_unit-line_to.
+        APPEND |{ sy-tabix }: { lv_code }| TO ls_unit-lines.
+      ENDLOOP.
+      APPEND ls_unit TO rt_sources.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD trace_scan.
+
+    READ TABLE mt_trace_scans WITH TABLE KEY include = i_include ASSIGNING FIELD-SYMBOL(<scan>).
+    IF sy-subrc = 0.
+      GET REFERENCE OF <scan> INTO rr_scan.
+      RETURN.
+    ENDIF.
+    INSERT VALUE #( include = i_include ) INTO TABLE mt_trace_scans REFERENCE INTO rr_scan.
+    READ REPORT i_include INTO rr_scan->source.
+    IF sy-subrc <> 0.
+      CLEAR rr_scan->source.
+    ENDIF.
+    CHECK rr_scan->source IS NOT INITIAL.
+    SCAN ABAP-SOURCE rr_scan->source TOKENS INTO rr_scan->tokens STATEMENTS INTO rr_scan->stmnts
+         STRUCTURES INTO rr_scan->strucs WITH ANALYSIS.
+
+  ENDMETHOD.
+
+  METHOD trace_definitions.
+
+    TYPES: BEGIN OF ts_method,
+             program TYPE program,
+             include TYPE program,
+             name    TYPE string,
+             line    TYPE i,
+           END OF ts_method.
+    DATA: lt_methods TYPE SORTED TABLE OF ts_method WITH UNIQUE KEY program include name,
+          lt_local   TYPE tt_trace_includes,
+          lv_owner   TYPE string,
+          lv_name    TYPE string,
+          lv_pool    TYPE seoclsname,
+          lv_program TYPE program.
+
+    LOOP AT mt_steps INTO DATA(ls_step) FROM first_step TO last_step
+         WHERE eventtype = 'METHOD' AND include IS NOT INITIAL AND eventname IS NOT INITIAL.
+      INSERT VALUE #( program = ls_step-program include = ls_step-include
+                      name = to_upper( condense( ls_step-eventname ) ) line = ls_step-line ) INTO TABLE lt_methods.
+    ENDLOOP.
+
+    LOOP AT lt_methods INTO DATA(ls_method).
+      CLEAR: lt_local, lv_owner.
+      DATA(lv_in_pool) = ctx_is_pool_include( ls_method-include ).
+      IF lv_in_pool = abap_true.
+        lv_pool = ctx_strip_pad( ls_method-include(30) ).
+      ENDIF.
+      IF lv_in_pool = abap_true AND ls_method-include+30(2) = 'CM'.
+        lv_owner = lv_pool.
+      ELSE.
+        "a method of a local class: the CLASS ... IMPLEMENTATION around the line
+        DATA(lr_scan) = trace_scan( ls_method-include ).
+        LOOP AT lr_scan->strucs INTO DATA(ls_struc) WHERE type = 'L' AND stmnt_type = 'Y'.
+          READ TABLE lr_scan->stmnts INDEX ls_struc-stmnt_from INTO DATA(ls_first).
+          CHECK sy-subrc = 0.
+          READ TABLE lr_scan->stmnts INDEX ls_struc-stmnt_to INTO DATA(ls_last).
+          CHECK sy-subrc = 0 AND ls_last-trow >= ls_method-line.
+          READ TABLE lr_scan->tokens INDEX ls_first-from INTO DATA(ls_token).
+          CHECK sy-subrc = 0 AND ls_token-row <= ls_method-line.
+          READ TABLE lr_scan->tokens INDEX ls_first-from + 1 INTO ls_token.
+          lv_owner = ls_token-str.
+          EXIT.
+        ENDLOOP.
+        IF lv_owner IS INITIAL.
+          APPEND VALUE #( method = ls_method-name include = ls_method-include
+                          note = `the class of this method was not found` ) TO rt_definitions.
+          CONTINUE.
+        ENDIF.
+        APPEND ls_method-include TO lt_local.
+        IF lv_in_pool = abap_true.
+          APPEND cl_oo_classname_service=>get_ccdef_name( lv_pool ) TO lt_local.
+          APPEND cl_oo_classname_service=>get_ccimp_name( lv_pool ) TO lt_local.
+          APPEND cl_oo_classname_service=>get_ccau_name( lv_pool ) TO lt_local.
+        ELSE.
+          DATA lt_includes TYPE STANDARD TABLE OF program WITH EMPTY KEY.
+          CLEAR lt_includes.
+          lv_program = ls_method-program.
+          CALL FUNCTION 'RS_GET_ALL_INCLUDES'
+            EXPORTING program    = lv_program
+            TABLES    includetab = lt_includes
+            EXCEPTIONS OTHERS    = 1.
+          IF sy-subrc <> 0.
+            CLEAR lt_includes.
+          ENDIF.
+          APPEND lv_program TO lt_local.
+          APPEND LINES OF lt_includes TO lt_local.
+        ENDIF.
+      ENDIF.
+      "a method of an interface is declared there, whoever implements it
+      lv_name = ls_method-name.
+      IF lv_name CS '~'.
+        SPLIT ls_method-name AT '~' INTO lv_owner lv_name.
+      ENDIF.
+      trace_definition( EXPORTING i_owner = lv_owner i_method = lv_name it_local = lt_local
+                        CHANGING  ct_definitions = rt_definitions ).
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD trace_definition.
+
+    DATA: lv_owner    TYPE string,
+          lv_class    TYPE seoclsname,
+          lt_sections TYPE tt_trace_includes.
+
+    lv_owner = i_owner.
+    "bounded as a safeguard: no inheritance is that deep
+    DO 50 TIMES.
+      IF line_exists( ct_definitions[ owner = lv_owner method = i_method ] ).
+        RETURN.
+      ENDIF.
+      trace_find_method( EXPORTING i_owner = lv_owner i_method = i_method it_includes = it_local i_section = abap_false
+                         IMPORTING e_seen = DATA(lv_seen) e_super = DATA(lv_super)
+                                   e_redefined = DATA(lv_redefined) es_definition = DATA(ls_definition) ).
+      IF lv_seen = abap_false.
+        lv_class = lv_owner.
+        CLEAR lt_sections.
+        APPEND cl_oo_classname_service=>get_pubsec_name( lv_class ) TO lt_sections.
+        APPEND cl_oo_classname_service=>get_prosec_name( lv_class ) TO lt_sections.
+        APPEND cl_oo_classname_service=>get_prisec_name( lv_class ) TO lt_sections.
+        APPEND cl_oo_classname_service=>get_intfsec_name( lv_class ) TO lt_sections.
+        trace_find_method( EXPORTING i_owner = lv_owner i_method = i_method it_includes = lt_sections i_section = abap_true
+                           IMPORTING e_super = lv_super e_redefined = lv_redefined es_definition = ls_definition ).
+      ENDIF.
+      IF ls_definition IS NOT INITIAL.
+        APPEND ls_definition TO ct_definitions.
+        IF lv_redefined = abap_false.
+          RETURN.
+        ENDIF.
+      ENDIF.
+      IF lv_super IS INITIAL.
+        EXIT.
+      ENDIF.
+      lv_owner = lv_super.
+    ENDDO.
+    APPEND VALUE #( owner = lv_owner method = i_method
+                    note = `definition not found in this system` ) TO ct_definitions.
+
+  ENDMETHOD.
+
+  METHOD trace_find_method.
+
+    DATA: lv_inside  TYPE abap_bool,
+          lv_keyword TYPE string,
+          lv_name    TYPE string,
+          lv_third   TYPE string,
+          lv_fourth  TYPE string.
+
+    CLEAR: e_seen, e_super, e_redefined, es_definition.
+    LOOP AT it_includes INTO DATA(lv_include).
+      DATA(lr_scan) = trace_scan( lv_include ).
+      lv_inside = i_section.
+      LOOP AT lr_scan->stmnts INTO DATA(ls_stmnt).
+        CLEAR: lv_keyword, lv_name, lv_third, lv_fourth.
+        LOOP AT lr_scan->tokens INTO DATA(ls_token) FROM ls_stmnt-from TO ls_stmnt-to.
+          CASE sy-tabix - ls_stmnt-from.
+            WHEN 0.
+              lv_keyword = ls_token-str.
+            WHEN 1.
+              lv_name = ls_token-str.
+              DATA(lv_row) = ls_token-row.
+            WHEN 2.
+              lv_third = ls_token-str.
+            WHEN 3.
+              lv_fourth = ls_token-str.
+            WHEN OTHERS.
+              EXIT.
+          ENDCASE.
+        ENDLOOP.
+        CASE lv_keyword.
+          WHEN 'CLASS' OR 'INTERFACE'.
+            "announcements and implementations declare nothing
+            IF lv_name <> i_owner OR lv_third = 'IMPLEMENTATION' OR lv_third = 'DEFERRED' OR lv_third = 'LOAD'
+            OR lv_fourth = 'DEFERRED' OR lv_fourth = 'LOAD' OR lv_fourth = 'LOCAL'.
+              CONTINUE.
+            ENDIF.
+            e_seen = lv_inside = abap_true.
+            LOOP AT lr_scan->tokens INTO ls_token FROM ls_stmnt-from TO ls_stmnt-to WHERE str = 'INHERITING'.
+              READ TABLE lr_scan->tokens INDEX sy-tabix + 2 INTO ls_token.
+              e_super = ls_token-str.
+              EXIT.
+            ENDLOOP.
+          WHEN 'ENDCLASS' OR 'ENDINTERFACE'.
+            lv_inside = i_section.
+          WHEN 'METHODS' OR 'CLASS-METHODS'.
+            CHECK lv_inside = abap_true AND lv_name = i_method AND es_definition IS INITIAL.
+            es_definition-owner = i_owner.
+            es_definition-method = i_method.
+            es_definition-kind = lv_keyword.
+            es_definition-include = lv_include.
+            es_definition-line_from = lv_row.
+            LOOP AT lr_scan->tokens TRANSPORTING NO FIELDS FROM ls_stmnt-from + 2 TO ls_stmnt-to
+                 WHERE str = 'REDEFINITION'.
+              e_redefined = abap_true.
+              EXIT.
+            ENDLOOP.
+            LOOP AT lr_scan->source INTO DATA(lv_code) FROM lv_row TO ls_stmnt-trow.
+              APPEND |{ sy-tabix }: { lv_code }| TO es_definition-lines.
+            ENDLOOP.
+        ENDCASE.
+      ENDLOOP.
+      IF es_definition IS NOT INITIAL.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD trace_stop.
+
+    rs_stop-step = step_offset + lines( mt_steps ).
+    rs_stop-reason = mv_stop_reason.
+    IF rs_stop-reason IS INITIAL.
+      rs_stop-reason = `none: the recording was still going on, or no run was started`.
+    ENDIF.
+    READ TABLE mt_steps INDEX 1 INTO DATA(ls_root).
+    CHECK sy-subrc = 0.
+
+    "nobody is left to ask, and a dump looks the same as a normal end
+    IF mv_ended = abap_true OR mv_stop_reason = 'ended'.
+      rs_stop-root_completed = 'unknown'.
+      RETURN.
+    ENDIF.
+
+    LOOP AT mt_activation INTO DATA(ls_act) WHERE act > 0.
+      CHECK mv_left_level = 0 OR ls_act-level < mv_left_level.
+      APPEND VALUE #( activation = ls_act-act stacklevel = ls_act-level ) TO rs_stop-open.
+    ENDLOOP.
+    rs_stop-root_completed = COND #( WHEN line_exists( rs_stop-open[ activation = ls_root-activation ] )
+                                     THEN 'no' ELSE 'yes' ).
+    LOOP AT rs_stop-open ASSIGNING FIELD-SYMBOL(<open>).
+      LOOP AT mt_steps INTO DATA(ls_step) WHERE activation = <open>-activation.
+        <open>-step = step_offset + ls_step-step.
+        <open>-line = ls_step-line.
+        <open>-include = ls_step-include.
+        <open>-eventtype = ls_step-eventtype.
+        <open>-eventname = ls_step-eventname.
+      ENDLOOP.
+    ENDLOOP.
+    "a call that was passed without a recorded step says nothing here
+    DELETE rs_stop-open WHERE step = 0.
+
   ENDMETHOD.
 
   METHOD ace_value.
@@ -26322,8 +26764,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-21T10:16:11.974Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-21T10:16:11.974Z`.
+* abapmerge 0.16.7 - 2026-12-21T15:34:16.419Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-21T15:34:16.419Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
