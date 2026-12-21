@@ -219,7 +219,7 @@ every 10,000 with `Variables history` off. **Stop here** stops at the current li
 
 ## Settings
 
-`Settings` opens a window with one checkbox per switch and two numbers that limit a recording. A change takes effect at once.
+`Settings` opens a window with one checkbox per switch and three numbers that limit a recording. A change takes effect at once.
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -232,6 +232,7 @@ every 10,000 with `Variables history` off. **Stop here** stops at the current li
 | `Script breakpoints` | Stop inside the debugger script itself — for developing Smart Debugger, not for debugging your program | Off |
 | `Stop after steps` | `Continue` (F8) stops after this many recorded steps; press it again to go on. `0`: no limit, only the confirmation question during long runs | 1000 |
 | `Stack depth` | How many calls below the block where you start `Continue`, `Step over` or `Step out` are recorded. `0`: this block only, every call in it runs as F6; `1`: also the routines it calls, with their own calls run as F6. The recording stops when the block ends. Break-points inside a skipped call still stop the program. `Step into` always steps in. Empty: no limit. A function called with `DESTINATION` counts as one call below its caller. Needs `Stack history` | 0 |
+| `Table rows` | Internal tables with more rows than this are neither read nor recorded: no table copy, no change history for them. The variable keeps the state it had when it was last read, and a table first seen over the limit does not appear. `0`: no tables at all. Empty: every table. Tables inside structures and object attributes are read as before | Empty |
 
 ---
 
@@ -546,9 +547,17 @@ it steps over the call.
 ### Recording profile
 
 A profile tells the recorder what to keep for the rest of the session, so a run spends no time and no
-context on code outside the part being examined. Put the JSON in the panel's request field and press
-**Profile** (`Z_SMART_DEBUGGER_MCP`), or send `PROFILE <local file>` (`Z_SMART_DEBUGGER_DIAG`); an empty
-request or `PROFILE OFF` switches it off. Names are in lower case:
+context on code outside the part being examined. It is a JSON file; VERTEX Smart Debugger builds one from a
+recorded run or from its static analysis and saves it (**DIAG recording** → **Save…**). Every script loads
+the same file:
+
+- `Z_SMART_DEBUGGER`: press **Profile** and choose the file. Without a file, **Profile** offers to drop
+  the active profile.
+- `Z_SMART_DEBUGGER_MCP`: put the file name, or the JSON itself, in the panel's request field and press
+  **Profile**; an empty request switches it off.
+- `Z_SMART_DEBUGGER_DIAG`: send `PROFILE <local file>`; `PROFILE OFF` switches it off.
+
+Names are in lower case:
 
 ```json
 {
@@ -556,6 +565,7 @@ request or `PROFILE OFF` switches it off. Names are in lower case:
   "skip": ["ZCL_LOGGER"],
   "depth": 3,
   "skip_rfc": true,
+  "table_rows": 10,
   "variables": [{ "routine": "CALCULATE_BASE", "name": "LS_RESULT" }]
 }
 ```
@@ -564,14 +574,27 @@ request or `PROFILE OFF` switches it off. Names are in lower case:
   function module or a routine (`CLASS=>METHOD`, `PROGRAM=>FORM`), as `CP` patterns. None means all.
 - `skip` — objects never recorded. Like `record`, it also takes a routine as `CLASS=>METHOD` (a local
   class by its own name), `PROGRAM=>FORM` or `GROUP=>FORM`, and a local class by its name.
+- `skip_events` — event blocks passed without recording, together with everything they call, also when
+  the recording starts in one. Each entry is the place of the block's code: `include`, `line_from`,
+  `line_to`, and `name`, which is only shown. The last statement of the block is still recorded: the
+  recording stops there because the next step may end the program. The lines are those of the source the
+  profile was made from, so make it again after changing the program.
 - `depth` — how many levels below the starting one are recorded; 0 means all.
 - `skip_rfc` — calls with `DESTINATION` are stepped over (F6).
+- `table_rows` — internal tables with more rows are not read; the snapshot gives such a table its row
+  count and an issue, and the history keeps what was recorded of it. A table inside a table row is read
+  with its row. `0` reads no tables; leaving it out reads every table. In `Z_SMART_DEBUGGER` it sets
+  **Table rows** in Settings.
 - `variables` — the only values read, each where its `program` and `routine` (method, form,
   function module, event; patterns, empty is any) match. None means every local and global, as
   without a profile.
 
-Code the profile leaves out is not stepped through: the step that enters it steps out again (F7),
-unless a breakpoint of yours stops there. The starting level and the code above it are always
+`Z_SMART_DEBUGGER` reads every value and has its own handling of RFC calls: it refuses a profile with
+`variables`, `skip_rfc` or `skip_events`, and keeps the one it had.
+
+Code the profile leaves out is not stepped through: the step that enters it steps out again (F7). In the
+agent scripts a breakpoint of yours there still stops; `Z_SMART_DEBUGGER` steps out as **Only Z code**
+does. The starting level and the code above it are always
 recorded. Every snapshot says which profile is in force (`PROFILE`) and what it left out (`SKIPPED`:
 the routine, why, and how often).
 
@@ -627,8 +650,9 @@ The [SAP-GUI-MCP documentation](https://github.com/ysichov/SAP-GUI-MCP#readme) d
 - **The program really runs**, including its database changes.
 - The assistant sees the source code and the values of the variables. SAP-GUI-MCP also keeps the
   recordings as files under `%LOCALAPPDATA%\SAP-GUI-MCP`; delete them when you no longer need them.
-- One trace command records up to 1,000 stops and pauses earlier when the data gets large. The assistant
-  continues with the next command.
+- One trace command records up to 1,000 stops and pauses earlier when the values it adds get large (the
+  values at its start do not count). The assistant continues with the next command. A table row is
+  written as `{"FIELD":"value"}`, an elementary line as its value.
 - Standard SAP code called by yours is stepped out of, not traced.
 - Break-points are compared by line; conditions of conditional break-points are not evaluated.
 - Local variables are recorded everywhere, global ones only in event blocks such as

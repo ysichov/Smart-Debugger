@@ -34,7 +34,7 @@ REPORT rstpda_script_template.
 "  STATEFILE <local file>         after every command, write the snapshot there
 "  STATEFILE OFF                  stop writing it
 "  PROFILE <local file>           record by the profile in that JSON file for the
-"                                 rest of the session (see ZCL_SMD_AGENT_ENGINE
+"                                 rest of the session (see ZCL_SMD_DEBUGGER_BASE
 "                                 TY_PROFILE; names in lower case)
 "  PROFILE OFF                    record everything again
 "
@@ -228,26 +228,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD profile_command.
-    DATA profile_lines TYPE string_table.
     CLEAR reason.
-    IF to_upper( argument ) = `OFF`.
-      build_snapshot( state = stop_state( ) detail = apply_profile( `` ) ).
-      RETURN.
-    ENDIF.
     IF argument IS INITIAL.
       build_snapshot( state = stop_state( ) detail = 'PROFILE needs a local file name or OFF' ).
       RETURN.
     ENDIF.
-    cl_gui_frontend_services=>gui_upload(
-      EXPORTING filename = argument filetype = 'ASC' codepage = '4110'
-      CHANGING data_tab = profile_lines
-      EXCEPTIONS OTHERS = 1 ).
-    IF sy-subrc <> 0.
-      build_snapshot( state = stop_state( ) detail = |Profile { argument } not read; the profile is unchanged| ).
-      RETURN.
-    ENDIF.
-    DATA(json) = concat_lines_of( table = profile_lines sep = ` ` ).
-    build_snapshot( state = stop_state( ) detail = apply_profile( json ) ).
+    build_snapshot( state = stop_state( ) detail = load_profile( argument ) ).
   ENDMETHOD.
 
   METHOD write_state.

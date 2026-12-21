@@ -321,7 +321,71 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       ctx_value_text IMPORTING is_var         TYPE zcl_smd_appl=>var_table
                      RETURNING VALUE(r_value) TYPE string.
 
+    TYPES:
+           "A variable a profile reads: its name where the program and the
+           "routine (method, form, function module, event) match; patterns
+           "as in CP, empty is any.
+           BEGIN OF ty_profile_variable,
+             program TYPE string,
+             routine TYPE string,
+             name TYPE string,
+           END OF ty_profile_variable,
+           "An event block a profile leaves out, by the place of its code: a
+           "stack frame carries the event's name in another form than the
+           "source does. NAME is only shown.
+           BEGIN OF ty_profile_event,
+             name TYPE string,
+             include TYPE string,
+             line_from TYPE i,
+             line_to TYPE i,
+           END OF ty_profile_event,
+           "What a recording keeps, for the session: the PROFILE command of the
+           "agent scripts, the Profile button of the interactive one.
+           "RECORD: the objects whose code is recorded (class, local class,
+           "program, include, function group, function module, a routine as
+           "CLASS=>METHOD or PROGRAM=>FORM; CP patterns); none is
+           "all. SKIP: objects never recorded. DEPTH: levels below the
+           "starting one that are recorded; 0 is all. SKIP_RFC: calls with
+           "DESTINATION are stepped over. VARIABLES: the only values read;
+           "none is every local and global as before. TABLE_ROWS: tables with
+           "more rows are not read; 0 is none, empty is all. Code left out is
+           "not stepped through: the step that enters it steps out (F7).
+           "SKIP_EVENTS: event blocks passed without recording, with all they
+           "call, on the starting level too.
+           BEGIN OF ty_profile,
+             record TYPE string_table,
+             skip TYPE string_table,
+             skip_events TYPE STANDARD TABLE OF ty_profile_event WITH EMPTY KEY,
+             depth TYPE i,
+             skip_rfc TYPE abap_bool,
+             table_rows TYPE string,
+             variables TYPE STANDARD TABLE OF ty_profile_variable WITH EMPTY KEY,
+           END OF ty_profile,
+           "The parts of a stack frame a profile names.
+           BEGIN OF ty_profile_frame,
+             program TYPE string,
+             include TYPE tpda_include,
+             stacklevel TYPE i,
+             eventtype TYPE string,
+             eventname TYPE string,
+           END OF ty_profile_frame.
+    "The recording profile of the session.
+    DATA profile TYPE ty_profile.
+    "Sets the session's profile from JSON (ty_profile, names in lower case);
+    "an empty text switches it off. DETAIL says what it holds now.
+    METHODS apply_profile IMPORTING json TYPE string RETURNING VALUE(detail) TYPE string.
+    "The profile from SOURCE: the JSON itself, a local file holding it, or
+    "OFF or nothing to switch it off. A file that cannot be read leaves the
+    "profile as it was, and DETAIL says so.
+    METHODS load_profile IMPORTING source TYPE string RETURNING VALUE(detail) TYPE string.
+    METHODS profile_text RETURNING VALUE(text) TYPE string.
+    "Whether the profile keeps this frame: never the starting level or above.
+    METHODS in_profile IMPORTING frame TYPE ty_profile_frame base TYPE i local_class TYPE csequence OPTIONAL
+                       RETURNING VALUE(result) TYPE abap_bool.
+
   PROTECTED SECTION.
+    "The local class the debugger names for the current stop, for the profile.
+    DATA mv_stop_class TYPE string.
     METHODS start_timing.
     METHODS finish_timing.
     METHODS timing_arrived IMPORTING steps_only TYPE abap_bool.
@@ -917,6 +981,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
 
           o_table_descr ?= cl_tpda_script_data_descr=>factory( i_name ).
+          "Table rows in Settings: a table over the limit is not read, and
+          "what was recorded of it stays as it was
+          IF mo_window->mv_table_rows >= 0 AND o_table_descr->linecnt( ) > mo_window->mv_table_rows.
+            RETURN.
+          ENDIF.
 
 *          DATA(comp_tpda) = o_table_descr->components( ).
 *
@@ -1641,6 +1710,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     TRY.
         cl_tpda_script_abapdescr=>get_abap_src_info( IMPORTING p_prg_info = mo_window->m_prg ).
         DATA(stack) = cl_tpda_script_abapdescr=>get_abap_stack( ).
+        mv_stop_class = VALUE #( stack[ 1 ]-locclassname OPTIONAL ).
         READ TABLE mo_window->mt_stack INDEX 1 INTO ms_stack_prev.
 
         MOVE-CORRESPONDING stack TO mo_window->mt_stack.
@@ -2383,6 +2453,159 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD apply_profile.
+    CLEAR profile.
+    IF json IS NOT INITIAL.
+      /ui2/cl_json=>deserialize( EXPORTING json        = json
+                                           pretty_name = /ui2/cl_json=>pretty_mode-low_case
+                                 CHANGING  data        = profile ).
+    ENDIF.
+    LOOP AT profile-record ASSIGNING FIELD-SYMBOL(<record>).
+      <record> = to_upper( condense( <record> ) ).
+    ENDLOOP.
+    DELETE profile-record WHERE table_line IS INITIAL.
+    LOOP AT profile-skip ASSIGNING FIELD-SYMBOL(<skip>).
+      <skip> = to_upper( condense( <skip> ) ).
+    ENDLOOP.
+    DELETE profile-skip WHERE table_line IS INITIAL.
+    LOOP AT profile-skip_events ASSIGNING FIELD-SYMBOL(<event>).
+      <event>-name = to_upper( condense( <event>-name ) ).
+      <event>-include = to_upper( condense( <event>-include ) ).
+      IF <event>-include IS INITIAL OR <event>-line_from <= 0 OR <event>-line_to < <event>-line_from.
+        CLEAR profile.
+        detail = `Profile not taken: SKIP_EVENTS needs INCLUDE, LINE_FROM and LINE_TO; no profile is active`.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+    LOOP AT profile-variables ASSIGNING FIELD-SYMBOL(<variable>).
+      <variable>-program = to_upper( condense( <variable>-program ) ).
+      <variable>-routine = to_upper( condense( <variable>-routine ) ).
+      <variable>-name = to_upper( condense( <variable>-name ) ).
+    ENDLOOP.
+    DELETE profile-variables WHERE name IS INITIAL.
+    IF profile-depth < 0.
+      CLEAR profile-depth.
+    ENDIF.
+    profile-table_rows = condense( profile-table_rows ).
+    IF profile-table_rows IS NOT INITIAL AND profile-table_rows CN '0123456789'.
+      CLEAR profile.
+      detail = `Profile not taken: TABLE_ROWS must be a whole number; no profile is active`.
+      RETURN.
+    ENDIF.
+    detail = profile_text( ).
+  ENDMETHOD.
+
+  METHOD profile_text.
+    IF profile IS INITIAL.
+      text = `no profile: everything recorded`.
+      RETURN.
+    ENDIF.
+    DATA(recorded) = COND string( WHEN profile-record IS INITIAL THEN `all`
+                                  ELSE concat_lines_of( table = profile-record sep = `, ` ) ).
+    text = |profile: record { recorded }|.
+    IF profile-skip IS NOT INITIAL.
+      text = |{ text }; skip { concat_lines_of( table = profile-skip sep = `, ` ) }|.
+    ENDIF.
+    IF profile-skip_events IS NOT INITIAL.
+      text = |{ text }; events passed|.
+      LOOP AT profile-skip_events INTO DATA(event).
+        text = |{ text } { event-name } { event-include }:{ event-line_from }-{ event-line_to }|.
+      ENDLOOP.
+    ENDIF.
+    IF profile-depth > 0.
+      text = |{ text }; depth { profile-depth }|.
+    ENDIF.
+    IF profile-skip_rfc = abap_true.
+      text = |{ text }; RFC calls stepped over|.
+    ENDIF.
+    IF profile-table_rows IS NOT INITIAL.
+      text = COND #( WHEN CONV i( profile-table_rows ) = 0 THEN |{ text }; no tables read|
+                     ELSE |{ text }; tables of at most { profile-table_rows } rows read| ).
+    ENDIF.
+    IF profile-variables IS NOT INITIAL.
+      text = |{ text }; { lines( profile-variables ) } variables read, no others|.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD in_profile.
+    DATA objects TYPE string_table.
+    result = abap_true.
+    CHECK frame-stacklevel > base.
+    IF profile-depth > 0 AND frame-stacklevel > base + profile-depth.
+      result = abap_false.
+      RETURN.
+    ENDIF.
+    CHECK profile-record IS NOT INITIAL OR profile-skip IS NOT INITIAL.
+    DATA(program) = to_upper( frame-program ).
+    APPEND program TO objects.
+    APPEND to_upper( frame-include ) TO objects.
+    "a class pool ZCL_X=====...CP gives the class, SAPLZFG the function group
+    IF strlen( program ) = 32 AND substring( val = program off = 30 len = 2 ) = `CP`.
+      DATA(class_name) = substring_before( val = program sub = `=` ).
+      IF class_name IS INITIAL.
+        class_name = substring( val = program len = 30 ).
+      ENDIF.
+      APPEND class_name TO objects.
+    ELSEIF strlen( program ) > 4 AND substring( val = program len = 4 ) = `SAPL`.
+      DATA(group) = substring( val = program off = 4 ).
+      APPEND group TO objects.
+    ENDIF.
+    IF frame-eventtype = 'FUNCTION'.
+      APPEND to_upper( frame-eventname ) TO objects.
+    ENDIF.
+    "a routine by its owner: CLASS=>METHOD (a local class by its own name,
+    "a global one by its pool), PROGRAM=>FORM, GROUP=>FORM for a function
+    "group; a local class alone too
+    DATA(owner) = to_upper( local_class ).
+    IF owner IS NOT INITIAL.
+      APPEND owner TO objects.
+    ELSEIF class_name IS NOT INITIAL.
+      owner = class_name.
+    ELSEIF group IS NOT INITIAL.
+      owner = group.
+    ELSE.
+      owner = program.
+    ENDIF.
+    IF ( frame-eventtype = 'METHOD' OR frame-eventtype = 'FORM' ) AND frame-eventname IS NOT INITIAL.
+      APPEND |{ owner }=>{ to_upper( frame-eventname ) }| TO objects.
+    ENDIF.
+    LOOP AT profile-skip INTO DATA(skip_mask).
+      LOOP AT objects TRANSPORTING NO FIELDS WHERE table_line CP skip_mask.
+        result = abap_false.
+        RETURN.
+      ENDLOOP.
+    ENDLOOP.
+    CHECK profile-record IS NOT INITIAL.
+    LOOP AT profile-record INTO DATA(record_mask).
+      LOOP AT objects TRANSPORTING NO FIELDS WHERE table_line CP record_mask.
+        RETURN.
+      ENDLOOP.
+    ENDLOOP.
+    result = abap_false.
+  ENDMETHOD.
+
+  METHOD load_profile.
+    DATA lines TYPE string_table.
+    DATA(text) = condense( source ).
+    IF text IS INITIAL OR to_upper( text ) = `OFF`.
+      detail = apply_profile( `` ).
+      RETURN.
+    ENDIF.
+    IF text(1) = `{`.
+      detail = apply_profile( text ).
+      RETURN.
+    ENDIF.
+    cl_gui_frontend_services=>gui_upload(
+      EXPORTING filename = text filetype = 'ASC' codepage = '4110'
+      CHANGING data_tab = lines
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      detail = |Profile { text } not read; the profile is unchanged|.
+      RETURN.
+    ENDIF.
+    detail = apply_profile( concat_lines_of( table = lines sep = ` ` ) ).
+  ENDMETHOD.
+
   METHOD plan.
 
     IF mo_plan IS NOT BOUND.
@@ -2984,6 +3207,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         stop = mv_ended.
         RETURN.
       ENDIF.
+    ENDIF.
+
+    "code the profile leaves out is stepped out of unrecorded, as Only Z code
+    "leaves standard code; the block the recording started in always stays
+    IF mo_window->m_debug_button NE 'F5' AND m_depth_base > 0 AND m_f6_level <> stack-stacklevel
+       AND ( profile-record IS NOT INITIAL OR profile-skip IS NOT INITIAL OR profile-depth > 0 )
+       AND in_profile( frame = CORRESPONDING #( stack ) base = m_depth_base local_class = mv_stop_class ) = abap_false.
+      leave_block( ).
+      stop = mv_ended.
+      RETURN.
     ENDIF.
 
 *    IF ( mo_window->m_debug_button = 'F6BEG' OR mo_window->m_debug_button = 'F6END' ) AND m_target_stack IS INITIAL.

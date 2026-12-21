@@ -83,7 +83,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'RUN_TO' text = 'Run to' )
                        ( function = 'SET_BREAKPOINT' text = 'Set breakpoint' )
                        ( function = 'PROFILE' text = 'Profile'
-                         quickinfo = 'Record by the profile JSON in the request field' )
+                         quickinfo = 'Record by the profile in the request field: its JSON or a local file name; empty switches it off' )
                        ( function = 'FAST' text = 'Continue' )
                        ( function = 'MCP_PAGE' text = 'Page' )
                        ( function = 'MCP_SOURCE' text = 'Source' )
@@ -151,9 +151,10 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     ENDIF.
     CHECK fcode = 'SMD_MCP_V1' OR snapshot-status = 'stopped'.
     IF fcode = 'PROFILE'.
-      "the JSON in the request field becomes the session's profile; empty switches it off
+      "the request field holds the profile's JSON or the local file it is in,
+      "as VERTEX saves it; empty switches it off
       CLEAR reason.
-      publish( state = 'stopped' detail = apply_profile( request_text( ) ) ).
+      publish( state = 'stopped' detail = load_profile( request_text( ) ) ).
       RETURN.
     ENDIF.
     busy = abap_true.

@@ -132,11 +132,15 @@ CLASS zcl_smd_settings IMPLEMENTATION.
       ( id   = 'DEPTH'
         name = 'Stack depth'
         val  = COND #( WHEN io_window->mv_stack_depth >= 0 THEN |{ io_window->mv_stack_depth }| )
-        info = '0 = record this block only, 1 = and what it calls, ... Deeper calls run as F6. Empty = all' ) ).
+        info = '0 = record this block only, 1 = and what it calls, ... Deeper calls run as F6. Empty = all' )
+      ( id   = 'TABROWS'
+        name = 'Table rows'
+        val  = COND #( WHEN io_window->mv_table_rows >= 0 THEN |{ io_window->mv_table_rows }| )
+        info = 'Table variables with more rows are not read or recorded; their last recorded state stays. 0 = none, empty = all' ) ).
 
     "a switch has no number and the number has no switch
     LOOP AT mt_set ASSIGNING FIELD-SYMBOL(<set>).
-      INSERT VALUE #( fieldname = COND #( WHEN <set>-id = 'STEPS' OR <set>-id = 'DEPTH' THEN 'FLAG' ELSE 'VAL' )
+      INSERT VALUE #( fieldname = COND #( WHEN <set>-id = 'STEPS' OR <set>-id = 'DEPTH' OR <set>-id = 'TABROWS' THEN 'FLAG' ELSE 'VAL' )
                       style     = cl_gui_alv_grid=>mc_style_disabled ) INTO TABLE <set>-styl.
     ENDLOOP.
 
@@ -180,6 +184,11 @@ CLASS zcl_smd_settings IMPLEMENTATION.
           CLEAR <set>-val.
           IF mo_window->mv_stack_depth >= 0.
             <set>-val = |{ mo_window->mv_stack_depth }|.
+          ENDIF.
+        WHEN 'TABROWS'.
+          CLEAR <set>-val.
+          IF mo_window->mv_table_rows >= 0.
+            <set>-val = |{ mo_window->mv_table_rows }|.
           ENDIF.
       ENDCASE.
     ENDLOOP.
@@ -249,6 +258,20 @@ CLASS zcl_smd_settings IMPLEMENTATION.
             CLEAR <set>-val.
             IF mo_window->mv_stack_depth >= 0.
               <set>-val = |{ mo_window->mv_stack_depth }|.
+            ENDIF.
+            mo_alv->refresh_table_display( ).
+          ENDIF.
+        WHEN 'TABROWS'.
+          DATA(lv_rows) = condense( CONV string( <set>-val ) ).
+          IF lv_rows IS INITIAL.
+            mo_window->mv_table_rows = -1.
+          ELSEIF lv_rows CO '0123456789'.
+            mo_window->mv_table_rows = lv_rows.
+          ELSE.
+            MESSAGE 'Table rows: enter a whole number, 0 for no tables, or leave it empty for all' TYPE 'S' DISPLAY LIKE 'E'.
+            CLEAR <set>-val.
+            IF mo_window->mv_table_rows >= 0.
+              <set>-val = |{ mo_window->mv_table_rows }|.
             ENDIF.
             mo_alv->refresh_table_display( ).
           ENDIF.

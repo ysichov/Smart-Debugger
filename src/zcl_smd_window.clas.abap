@@ -138,6 +138,7 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
           m_zcode                TYPE x,
           mv_stop_steps          TYPE i, " Continue stops after so many steps, 0 - no limit
           mv_stack_depth         TYPE i, " calls recorded below the block a run starts in, -1 - all
+          mv_table_rows          TYPE i, " tables with more rows are not read, 0 - no table, -1 - all
           m_direction            TYPE x,
           m_prg                  TYPE tpda_scr_prg_info,
           m_debug_button         LIKE sy-ucomm,
@@ -227,6 +228,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       show_stats,
       "! Takes a recording plan from the clipboard, see ZCL_SMD_RECORD_PLAN.
       paste_plan,
+      "! Takes a recording profile from a JSON file, as VERTEX saves one.
+      open_profile,
       "! The exported context as lines - shared by the file and the
       "! clipboard variant. Empty when no debugger session is bound.
       context_text RETURNING VALUE(rt_text) TYPE string_table,
@@ -263,6 +266,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
     m_history = m_zcode = m_varhist = '01'.
     mv_stop_steps = 1000.
     mv_stack_depth = 10.
+    mv_table_rows = -1.
 
     mo_box = create( i_name = 'SDDE Simple Debugger Data Explorer v. 2.0' i_width = 1400 i_hight = 400 ).
     SET HANDLER on_box_close FOR mo_box.
@@ -614,6 +618,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'EXPCTX' icon = CONV #( icon_export ) quickinfo = 'Export the whole debug context - source, steps, variables, change history - to a file' text = 'Export' )
      ( function = 'CPYCTX' icon = CONV #( icon_system_copy ) quickinfo = 'Put the same debug context on the clipboard instead of writing a file' text = 'To buffer' )
      ( function = 'PLAN' icon = CONV #( icon_system_paste ) quickinfo = 'Read a recording plan from the clipboard: depth, calls to skip, calls to record deeper' text = 'Plan' )
+     ( function = 'PROFILE' icon = CONV #( icon_open ) quickinfo = 'Record by a profile JSON file: classes, programs and routines to record or to skip, depth' text = 'Profile' )
      ( butn_type = 3  )
      ( function = 'RECHIST' text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
        quickinfo = 'Pause or resume recording' )
@@ -1011,6 +1016,66 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD open_profile.
+
+    DATA files  TYPE filetable.
+    DATA count  TYPE i.
+    DATA answer TYPE c LENGTH 1.
+
+    CHECK mo_debugger IS BOUND.
+    cl_gui_frontend_services=>file_open_dialog(
+      EXPORTING window_title = 'Recording profile'
+                file_filter  = 'Profile JSON (*.json)|*.json|'
+      CHANGING  file_table = files rc = count EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      MESSAGE 'Could not open the file chooser' TYPE 'I'.
+      RETURN.
+    ENDIF.
+    IF count <= 0.
+      CHECK mo_debugger->profile IS NOT INITIAL.
+      CALL FUNCTION 'POPUP_TO_CONFIRM'
+        EXPORTING
+          titlebar              = 'Recording profile'
+          text_question         = 'No file chosen. Drop the active profile?'
+          text_button_1         = 'Drop'
+          text_button_2         = 'Keep'
+          default_button        = '2'
+          display_cancel_button = space
+        IMPORTING
+          answer                = answer
+        EXCEPTIONS
+          OTHERS                = 1.
+      IF sy-subrc = 0 AND answer = '1'.
+        DATA(dropped) = mo_debugger->apply_profile( `` ).
+        MESSAGE dropped TYPE 'S'.
+      ENDIF.
+      RETURN.
+    ENDIF.
+
+    "a profile this script cannot follow must not replace the active one
+    DATA(previous) = mo_debugger->profile.
+    DATA(detail) = mo_debugger->load_profile( CONV string( files[ 1 ]-filename ) ).
+    IF mo_debugger->profile-skip_events IS NOT INITIAL.
+      mo_debugger->profile = previous.
+      MESSAGE 'Profile not taken: SKIP_EVENTS is for the agent scripts; this one records every event. Remove it from the file' TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    IF mo_debugger->profile-variables IS NOT INITIAL OR mo_debugger->profile-skip_rfc = abap_true.
+      mo_debugger->profile = previous.
+      MESSAGE 'Profile not taken: VARIABLES and SKIP_RFC are for the agent scripts; this one reads every value. Remove them from the file' TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    "TABLE_ROWS of the profile is the Table rows setting of this script
+    IF mo_debugger->profile-table_rows IS NOT INITIAL.
+      mv_table_rows = mo_debugger->profile-table_rows.
+      IF mo_settings IS BOUND.
+        mo_settings->refresh_numbers( ).
+      ENDIF.
+    ENDIF.
+    MESSAGE detail TYPE 'S'.
+
+  ENDMETHOD.
+
   METHOD show_stats.
     CHECK mo_debugger IS BOUND.
     IF mo_stats IS NOT BOUND.
@@ -1339,6 +1404,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
       WHEN 'PLAN'.
         paste_plan( ).
+      WHEN 'PROFILE'.
+        open_profile( ).
         CLEAR m_debug_button.
         RETURN.
 

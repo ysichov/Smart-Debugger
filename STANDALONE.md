@@ -31,6 +31,8 @@ generate_standalone_mcp.bat
 generate_standalone_diag.bat
 ```
 
+`generate_all.bat` builds all three and then their `_atc` versions.
+
 ### Linux/macOS/WSL
 
 ```bash
