@@ -793,25 +793,17 @@ CLASS zcl_smd_window IMPLEMENTATION.
     "next turn, nothing to step. So only the rules of evidence are written
     APPEND `` TO lt_text.
     APPEND `## How to read this file` TO lt_text.
-    APPEND `This is the complete recording of one ABAP debugger run: the` &&
+    APPEND `This is the recording of an ABAP debugger run: the` &&
            ` source with real line numbers, then the trace - every step with` &&
            ` the values recorded at it - then the state at the stop it ended on.` TO lt_text.
-    APPEND `Analyse the trace first. It is runtime evidence; the source is not.` &&
-           ` Compare the code with the ordered value transitions under the steps` &&
-           ` and look for the first wrong value or broken invariant.` TO lt_text.
-    APPEND `A value you work out yourself by re-reading the ABAP is` &&
-           ` source-reading, not evidence. Name the step, the variable and the` &&
-           ` value from the trace that prove what you claim, or say plainly that` &&
-           ` the recording does not prove it.` TO lt_text.
-    APPEND `The trace records deltas: a value is listed when the variable` &&
-           ` enters scope and after that only at the steps where it changed.` &&
-           ` Carry the last observed value forward within its scope. Fast recording can miss changes.` &&
-           ` Skip means the statement was not classified and no values were read.` TO lt_text.
+    APPEND `The task is at the end of the file.` TO lt_text.
+    APPEND LINES OF mo_debugger->trace_rules( ) TO lt_text.
+    APPEND mo_debugger->trace_stop_text( ) TO lt_text.
+    APPEND `` TO lt_text.
     APPEND `An empty value is written as '' and is evidence like any other.` &&
            ` A structure or a reference is not listed on its own, only the` &&
            ` fields under it. Of SYST only the fields that decide a branch or` &&
            ` carry a message are kept; the rest of it is not recorded here.` TO lt_text.
-    APPEND `Answer with the diagnosis, that evidence, and the fix you suggest.` TO lt_text.
     APPEND `` TO lt_text.
     APPEND `## If the recording does not show the cause` TO lt_text.
     APPEND LINES OF zcl_smd_record_plan=>guide( ) TO lt_text.
@@ -863,10 +855,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
            ` the step's own.` TO lt_text.
     APPEND `A reference is written as <CLASS instance> or <unbound>, a table` &&
            ` as its row count followed by the changed rows, capped.` TO lt_text.
-    APPEND `Timing in ms covers reaching this stop from the previous one and processing it.` &&
-           ` Advance includes debugger stepping, editor and slider include GUI flushes,` &&
-           ` vars covers variable collection, other is the remaining overhead.` &&
-           ` User pauses and final redraw are excluded. Synthetic markers are untimed.` TO lt_text.
+    APPEND `[ms ...] is the time of the debugger, not of the program. mode=Skip: the statement was` &&
+           ` not classified and no values were read.` TO lt_text.
     DATA(lt_trace) = mo_debugger->ctx_trace_lines( ).
     APPEND LINES OF lt_trace TO lt_text.
 
@@ -886,6 +876,9 @@ CLASS zcl_smd_window IMPLEMENTATION.
         APPEND ls_selected-name TO lt_text.
       ENDLOOP.
     ENDIF.
+
+    APPEND `` TO lt_text.
+    APPEND LINES OF mo_debugger->trace_task( ) TO lt_text.
 
     rt_text = lt_text.
 

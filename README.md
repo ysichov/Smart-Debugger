@@ -439,12 +439,14 @@ to read a run outside the debugger, to attach it to a ticket, or to hand it to a
 
 It contains:
 
-- a short note on how to read the recording, written for an LLM;
+- a short note on how to read the recording, written for an LLM, with the settings that limited it and
+  the reason it stopped;
 - the current step and stack;
 - the source of every include the viewer has loaded, with real line numbers;
 - the **trace**: every step, with the values recorded at it under it. The call number tells two runs of
   the same routine apart;
-- the variables as they stand, and the ones you selected.
+- the variables as they stand, and the ones you selected;
+- the task, at the very end. Replace the text after `Problem:` with what is wrong and what you expected.
 
 The list of steps is complete. Of the `SY` fields only those that decide a branch or carry a message are
 included. A table is written as its number of rows and the rows that changed, up to 12 cells of up
