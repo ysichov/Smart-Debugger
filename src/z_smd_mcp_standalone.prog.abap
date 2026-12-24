@@ -1163,7 +1163,6 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
                  RETURNING VALUE(rv_safe) TYPE abap_bool,
       catch_return RETURNING VALUE(rv_safe) TYPE abap_bool,
       release_return IMPORTING i_last_only TYPE abap_bool DEFAULT abap_false,
-      has_moved RETURNING VALUE(rv_moved) TYPE xfeld,
       "! One debugger command. Sets IS_STEP when the debuggee advanced, and
       "! MV_ENDED instead when it ended with this command.
       debug_command IMPORTING i_command TYPE i,
@@ -22857,23 +22856,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDWHILE.
   ENDMETHOD.
 
-  METHOD has_moved.
-
-    "the program has ended: the debugger may not be asked any more (it would end the session)
-    CHECK mv_ended = abap_false.
-
-    TRY.
-        DATA(lt_frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
-        READ TABLE lt_frames INDEX 1 INTO DATA(ls_frame).
-        rv_moved = boolc( sy-subrc = 0 AND ( ls_frame-include <> ms_stack-include
-                                          OR ls_frame-line <> ms_stack-line
-                                          OR ls_frame-eventname <> ms_stack-eventname ) ).
-      CATCH cx_root.
-        CLEAR rv_moved.
-    ENDTRY.
-
-  ENDMETHOD.
-
   METHOD leave_block.
 
     CHECK mv_ended = abap_false.
@@ -22944,8 +22926,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         APPEND |after #{ m_step } { mv_last_command }: the program ended| TO mt_rfc_log.
         RETURN.
       CATCH cx_tpda_sys_rtctrl_status.
-        "this may only say why it stopped, such as a break-point
-        is_step = has_moved( ).
+        "raised only after a command that succeeded: it says why the program
+        "stopped, such as a break-point, which can be on the same line again
+        is_step = abap_true.
       CATCH cx_static_check cx_dynamic_check INTO DATA(lo_failure).
         CLEAR is_step.
         APPEND |after #{ m_step } { mv_last_command }: { lo_failure->get_text( ) }| TO mt_rfc_log.
@@ -28245,8 +28228,8 @@ ENDCLASS.
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-23T08:58:13.269Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-23T08:58:13.269Z`.
+* abapmerge 0.16.7 - 2026-12-24T10:38:38.745Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-24T10:38:38.745Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

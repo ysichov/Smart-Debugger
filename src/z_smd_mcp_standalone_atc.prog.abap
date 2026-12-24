@@ -1209,7 +1209,6 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
                  RETURNING VALUE(rv_safe) TYPE abap_bool,
       catch_return RETURNING VALUE(rv_safe) TYPE abap_bool,
       release_return IMPORTING i_last_only TYPE abap_bool DEFAULT abap_false,
-      has_moved RETURNING VALUE(rv_moved) TYPE xfeld,
       "! One debugger command. Sets IS_STEP when the debuggee advanced, and
       "! MV_ENDED instead when it ended with this command.
       debug_command IMPORTING i_command TYPE i,
@@ -4757,11 +4756,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
       SET HANDLER me->hnd_history_slider FOR mo_history_slider.
     ENDIF.
     ASSIGN mo_debugger->mt_steps[ lines( mo_debugger->mt_steps ) ]
-      TO FIELD-SYMBOL(<atc_row_4713>).
+      TO FIELD-SYMBOL(<atc_row_4712>).
     IF sy-subrc = 0.
-      DATA(ls_last_step) = <atc_row_4713>.
+      DATA(ls_last_step) = <atc_row_4712>.
     ENDIF.
-    UNASSIGN <atc_row_4713>.
+    UNASSIGN <atc_row_4712>.
     DATA(lv_total) = ls_last_step-step.
     DATA(lv_current) = mo_debugger->m_hist_step.
     IF lv_current < 1.
@@ -4772,20 +4771,20 @@ CLASS zcl_smd_window IMPLEMENTATION.
       ls_position = ls_last_step.
     ELSE.
       ASSIGN mo_debugger->mt_steps[ step = lv_current ]
-        TO FIELD-SYMBOL(<atc_row_4723>).
+        TO FIELD-SYMBOL(<atc_row_4722>).
       IF sy-subrc = 0.
-        ls_position = <atc_row_4723>.
+        ls_position = <atc_row_4722>.
       ENDIF.
-      UNASSIGN <atc_row_4723>.
+      UNASSIGN <atc_row_4722>.
     ENDIF.
     DATA lv_location TYPE string.
     IF sy-subrc = 0.
       IF ls_position-eventtype = 'METHOD'.
         DATA lv_class TYPE string.
         DATA lv_suffix TYPE string.
-        DATA(atc_pair_4730) = lcl_atc_text=>parts( source = ls_position-program sep = '=' pair = abap_true ).
-        lv_class = atc_pair_4730[ 1 ].
-        lv_suffix = atc_pair_4730[ 2 ].
+        DATA(atc_pair_4729) = lcl_atc_text=>parts( source = ls_position-program sep = '=' pair = abap_true ).
+        lv_class = atc_pair_4729[ 1 ].
+        lv_suffix = atc_pair_4729[ 2 ].
         lv_location = |{ lv_class }->{ ls_position-eventname }:{ ls_position-line }|.
       ELSEIF ls_position-eventtype = 'FUNCTION' AND ls_position-eventname IS NOT INITIAL.
         lv_location = |{ ls_position-eventname }:{ ls_position-line }|.
@@ -4831,11 +4830,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
     CHECK action CP 'STEP_*'.
     DATA(lv_step) = CONV i( action+5 ).
     ASSIGN mo_debugger->mt_steps[ lines( mo_debugger->mt_steps ) ]
-      TO FIELD-SYMBOL(<atc_row_4775>).
+      TO FIELD-SYMBOL(<atc_row_4774>).
     IF sy-subrc = 0.
-      DATA(ls_last_step) = <atc_row_4775>.
+      DATA(ls_last_step) = <atc_row_4774>.
     ENDIF.
-    UNASSIGN <atc_row_4775>.
+    UNASSIGN <atc_row_4774>.
     IF lv_step >= 1 AND lv_step <= ls_last_step-step.
       mo_debugger->goto_hist_step( lv_step ).
     ENDIF.
@@ -4972,22 +4971,22 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
     zcl_smd_source_parser=>parse_tokens( i_program = i_program io_debugger = mo_debugger ).
     ASSIGN mt_source[ include = i_program ]
-      TO FIELD-SYMBOL(<atc_row_4911>).
+      TO FIELD-SYMBOL(<atc_row_4910>).
     IF sy-subrc = 0.
-      DATA(source) = <atc_row_4911>.
+      DATA(source) = <atc_row_4910>.
     ENDIF.
-    UNASSIGN <atc_row_4911>.
+    UNASSIGN <atc_row_4910>.
     IF sy-subrc = 0.
       mv_source_inc = i_program.
       mv_source_main = m_prg-program.
       IF mv_source_inc <> m_prg-include.
         CLEAR mv_source_main.
         ASSIGN mo_debugger->mt_steps[ include = i_program ]
-          TO FIELD-SYMBOL(<atc_row_4917>).
+          TO FIELD-SYMBOL(<atc_row_4916>).
         IF sy-subrc = 0.
-          DATA(ls_origin) = <atc_row_4917>.
+          DATA(ls_origin) = <atc_row_4916>.
         ENDIF.
-        UNASSIGN <atc_row_4917>.
+        UNASSIGN <atc_row_4916>.
         IF sy-subrc = 0.
           mv_source_main = ls_origin-program.
         ENDIF.
@@ -5534,8 +5533,8 @@ CLASS zcl_smd_window IMPLEMENTATION.
     LOOP AT mo_debugger->mt_steps INTO DATA(step).
 
       ASSIGN mt_stack[ include = step-include ]
-        TO FIELD-SYMBOL(<atc_row_5463>).
-      UNASSIGN <atc_row_5463>.
+        TO FIELD-SYMBOL(<atc_row_5462>).
+      UNASSIGN <atc_row_5462>.
       IF sy-subrc <> 0.
         APPEND INITIAL LINE TO mt_stack ASSIGNING FIELD-SYMBOL(<stack>).
         MOVE-CORRESPONDING step TO <stack>.
@@ -5556,19 +5555,19 @@ CLASS zcl_smd_window IMPLEMENTATION.
   METHOD on_stack_double_click.
 
     ASSIGN mo_debugger->mo_window->mt_stack[ row ]
-      TO FIELD-SYMBOL(<atc_row_5483>).
+      TO FIELD-SYMBOL(<atc_row_5482>).
     IF sy-subrc = 0.
-      DATA(stack) = <atc_row_5483>.
+      DATA(stack) = <atc_row_5482>.
     ENDIF.
-    UNASSIGN <atc_row_5483>.
+    UNASSIGN <atc_row_5482>.
     "only for coverage stack selection should work.
 
     CHECK mo_debugger->mo_window->mt_coverage IS NOT INITIAL.
 
     "check if we have recorded steps for choosen stack level
     ASSIGN mo_debugger->mt_steps[ program = stack-program include = stack-include ]
-      TO FIELD-SYMBOL(<atc_row_5489>).
-    UNASSIGN <atc_row_5489>.
+      TO FIELD-SYMBOL(<atc_row_5488>).
+    UNASSIGN <atc_row_5488>.
     CHECK sy-subrc = 0.
 
     MOVE-CORRESPONDING stack TO mo_debugger->mo_window->m_prg.
@@ -5597,11 +5596,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
     TRY.
         mt_breaks = cl_tpda_script_bp_services=>get_all_bps( ).
         ASSIGN mt_owned_bp[ prog = mv_source_main inc = mv_source_inc row_no = line ]
-          TO FIELD-SYMBOL(<atc_row_5517>).
+          TO FIELD-SYMBOL(<atc_row_5516>).
         IF sy-subrc = 0.
-          DATA(ls_owned) = <atc_row_5517>.
+          DATA(ls_owned) = <atc_row_5516>.
         ENDIF.
-        UNASSIGN <atc_row_5517>.
+        UNASSIGN <atc_row_5516>.
         DATA(lv_index) = COND i( WHEN sy-subrc = 0 THEN sy-tabix ELSE 0 ).
         DATA(lv_live) = boolc( line_exists( mt_breaks[ inclnamesrc = mv_source_inc linesrc = line ] ) ).
         IF lv_index > 0 AND lv_live <> abap_true.
@@ -5651,11 +5650,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
     CONSTANTS: c_mask TYPE x VALUE '01'.
     m_debug_button = fcode.
     ASSIGN mt_stack[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_5567>).
+      TO FIELD-SYMBOL(<atc_row_5566>).
     IF sy-subrc = 0.
-      DATA(stack) = <atc_row_5567>.
+      DATA(stack) = <atc_row_5566>.
     ENDIF.
-    UNASSIGN <atc_row_5567>.
+    UNASSIGN <atc_row_5566>.
     "snapshot step counter / stack at command start so the debugger can tell
     "how far an F6/F8 run went and whether the frame changed (live calls graph)
     IF fcode = 'F6' OR fcode = 'F8'.
@@ -5911,11 +5910,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
             IF stop = abap_true.
               ASSIGN mo_debugger->mt_steps[ mo_debugger->m_hist_step ]
-                TO FIELD-SYMBOL(<atc_row_5822>).
+                TO FIELD-SYMBOL(<atc_row_5821>).
               IF sy-subrc = 0.
-                DATA(step) = <atc_row_5822>.
+                DATA(step) = <atc_row_5821>.
               ENDIF.
-              UNASSIGN <atc_row_5822>.
+              UNASSIGN <atc_row_5821>.
               set_program( step-include ).
               set_program_line( step-line ).
               mo_debugger->mo_tree_imp->display( ).
@@ -5964,11 +5963,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
   METHOD zif_smd_formula_src~root.
     ASSIGN mt_point[ parent = 0 ]
-      TO FIELD-SYMBOL(<atc_row_5870>).
+      TO FIELD-SYMBOL(<atc_row_5869>).
     IF sy-subrc = 0.
-      DATA(ls_root) = <atc_row_5870>.
+      DATA(ls_root) = <atc_row_5869>.
     ENDIF.
-    UNASSIGN <atc_row_5870>.
+    UNASSIGN <atc_row_5869>.
     IF sy-subrc = 0.
       rv_id = ls_root-id.
     ENDIF.
@@ -5976,11 +5975,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD zif_smd_formula_src~node.
 
     ASSIGN mt_point[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_5877>).
+      TO FIELD-SYMBOL(<atc_row_5876>).
     IF sy-subrc = 0.
-      DATA(ls_point) = <atc_row_5877>.
+      DATA(ls_point) = <atc_row_5876>.
     ENDIF.
-    UNASSIGN <atc_row_5877>.
+    UNASSIGN <atc_row_5876>.
     CHECK sy-subrc = 0.
 
     "a value is written by its candidate, and the statement's own text and
@@ -5990,11 +5989,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     DATA(ls_at) = ls_point.
     IF lv_at > 0 AND lv_at <> i_id.
       ASSIGN mt_point[ id = lv_at ]
-        TO FIELD-SYMBOL(<atc_row_5886>).
+        TO FIELD-SYMBOL(<atc_row_5885>).
       IF sy-subrc = 0.
-        ls_at = <atc_row_5886>.
+        ls_at = <atc_row_5885>.
       ENDIF.
-      UNASSIGN <atc_row_5886>.
+      UNASSIGN <atc_row_5885>.
     ENDIF.
 
     rs_node = VALUE #( id     = i_id
@@ -6029,11 +6028,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       rv_id = i_id.
     ELSE.
       ASSIGN mt_point[ id = rv_id ]
-        TO FIELD-SYMBOL(<atc_row_5920>).
+        TO FIELD-SYMBOL(<atc_row_5919>).
       IF sy-subrc = 0.
-        DATA(ls_next) = <atc_row_5920>.
+        DATA(ls_next) = <atc_row_5919>.
       ENDIF.
-      UNASSIGN <atc_row_5920>.
+      UNASSIGN <atc_row_5919>.
       IF ls_next-kind = c_kind_call OR ls_next-kind = c_kind_param
         OR ls_next-kind = c_kind_value.
         rv_id = zif_smd_formula_src~made( rv_id ).
@@ -6056,21 +6055,21 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     "two readings of the same name written by the same statement are the
     "same value
     ASSIGN mt_point[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_5942>).
+      TO FIELD-SYMBOL(<atc_row_5941>).
     IF sy-subrc = 0.
-      DATA(ls_point) = <atc_row_5942>.
+      DATA(ls_point) = <atc_row_5941>.
     ENDIF.
-    UNASSIGN <atc_row_5942>.
+    UNASSIGN <atc_row_5941>.
     CHECK sy-subrc = 0.
     DATA(ls_at) = ls_point.
     DATA(lv_at) = zif_smd_formula_src~made( i_id ).
     IF lv_at > 0 AND lv_at <> i_id.
       ASSIGN mt_point[ id = lv_at ]
-        TO FIELD-SYMBOL(<atc_row_5947>).
+        TO FIELD-SYMBOL(<atc_row_5946>).
       IF sy-subrc = 0.
-        ls_at = <atc_row_5947>.
+        ls_at = <atc_row_5946>.
       ENDIF.
-      UNASSIGN <atc_row_5947>.
+      UNASSIGN <atc_row_5946>.
     ENDIF.
     rv_key = |{ to_upper( ls_point-var ) }@{ ls_at-include }:{ ls_at-line }|.
 
@@ -6128,22 +6127,22 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     DATA(lv_i) = lines( mt_point ).
     WHILE lv_i >= 1.
       ASSIGN mt_point[ lv_i ]
-        TO FIELD-SYMBOL(<atc_row_6004>).
+        TO FIELD-SYMBOL(<atc_row_6003>).
       IF sy-subrc = 0.
-        DATA(ls_point) = <atc_row_6004>.
+        DATA(ls_point) = <atc_row_6003>.
       ENDIF.
-      UNASSIGN <atc_row_6004>.
+      UNASSIGN <atc_row_6003>.
       DATA(lv_sign) =
              |{ ls_point-kind }~@~{ ls_point-var }~@~{ ls_point-part }|
           && |~@~{ ls_point-value }~@~{ ls_point-text }~@~{ ls_point-note }|
           && |~@~{ ls_point-uname }~@~{ ls_point-line }~@~{ ls_point-step }|.
       LOOP AT mt_point INTO DATA(ls_child) WHERE parent = ls_point-id.
         ASSIGN rt_sign[ id = ls_child-id ]
-          TO FIELD-SYMBOL(<atc_row_6010>).
+          TO FIELD-SYMBOL(<atc_row_6009>).
         IF sy-subrc = 0.
-          DATA(ls_kid) = <atc_row_6010>.
+          DATA(ls_kid) = <atc_row_6009>.
         ENDIF.
-        UNASSIGN <atc_row_6010>.
+        UNASSIGN <atc_row_6009>.
         IF sy-subrc = 0.
           lv_sign = |{ lv_sign }~#~{ ls_kid-sign }|.
         ENDIF.
@@ -6156,31 +6155,31 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD emit_points.
 
     ASSIGN mt_point[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_6022>).
+      TO FIELD-SYMBOL(<atc_row_6021>).
     IF sy-subrc = 0.
-      DATA(ls_point) = <atc_row_6022>.
+      DATA(ls_point) = <atc_row_6021>.
     ENDIF.
-    UNASSIGN <atc_row_6022>.
+    UNASSIGN <atc_row_6021>.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
 
     ASSIGN mt_point[ parent = i_id ]
-      TO FIELD-SYMBOL(<atc_row_6027>).
-    UNASSIGN <atc_row_6027>.
+      TO FIELD-SYMBOL(<atc_row_6026>).
+    UNASSIGN <atc_row_6026>.
     DATA(lv_has_kids) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
 
     IF lv_has_kids = abap_true.
       ASSIGN it_sign[ id = i_id ]
-        TO FIELD-SYMBOL(<atc_row_6031>).
+        TO FIELD-SYMBOL(<atc_row_6030>).
       IF sy-subrc = 0.
-        DATA(ls_sign) = <atc_row_6031>.
+        DATA(ls_sign) = <atc_row_6030>.
       ENDIF.
-      UNASSIGN <atc_row_6031>.
+      UNASSIGN <atc_row_6030>.
       DATA(lv_sign) = ls_sign-sign.
       ASSIGN ct_sign[ table_line = lv_sign ]
-        TO FIELD-SYMBOL(<atc_row_6033>).
-      UNASSIGN <atc_row_6033>.
+        TO FIELD-SYMBOL(<atc_row_6032>).
+      UNASSIGN <atc_row_6032>.
       IF sy-subrc = 0.
         ls_point-note = COND string(
           WHEN ls_point-note IS INITIAL
@@ -6207,30 +6206,30 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
                   && |~@~{ ls_child-value }~@~{ ls_child-text }~@~{ ls_child-uname }|
                   && |~@~{ ls_child-include }~@~{ ls_child-line }~@~{ ls_child-step }|.
       ASSIGN lt_twin[ key = lv_key ]
-        TO FIELD-SYMBOL(<atc_row_6059>).
+        TO FIELD-SYMBOL(<atc_row_6058>).
       IF sy-subrc = 0.
-        DATA(ls_twin) = <atc_row_6059>.
+        DATA(ls_twin) = <atc_row_6058>.
       ENDIF.
-      UNASSIGN <atc_row_6059>.
+      UNASSIGN <atc_row_6058>.
       IF sy-subrc <> 0.
         INSERT VALUE ts_twin( key = lv_key id = ls_child-id ) INTO TABLE lt_twin.
       ELSE.
         ASSIGN mt_point[ parent = ls_child-id ]
-          TO FIELD-SYMBOL(<atc_row_6063>).
-        UNASSIGN <atc_row_6063>.
+          TO FIELD-SYMBOL(<atc_row_6062>).
+        UNASSIGN <atc_row_6062>.
         DATA(lv_leaf) = COND abap_bool( WHEN sy-subrc <> 0 THEN abap_true ELSE abap_false ).
         ASSIGN it_sign[ id = ls_child-id ]
+          TO FIELD-SYMBOL(<atc_row_6064>).
+        IF sy-subrc = 0.
+          DATA(ls_mine) = <atc_row_6064>.
+        ENDIF.
+        UNASSIGN <atc_row_6064>.
+        ASSIGN it_sign[ id = ls_twin-id ]
           TO FIELD-SYMBOL(<atc_row_6065>).
         IF sy-subrc = 0.
-          DATA(ls_mine) = <atc_row_6065>.
+          DATA(ls_first) = <atc_row_6065>.
         ENDIF.
         UNASSIGN <atc_row_6065>.
-        ASSIGN it_sign[ id = ls_twin-id ]
-          TO FIELD-SYMBOL(<atc_row_6066>).
-        IF sy-subrc = 0.
-          DATA(ls_first) = <atc_row_6066>.
-        ENDIF.
-        UNASSIGN <atc_row_6066>.
         IF lv_leaf = abap_true OR ls_mine-sign = ls_first-sign.
           ASSIGN ct_point[ id = ls_twin-id ]
             TO FIELD-SYMBOL(<ls_kept>).
@@ -6260,8 +6259,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
   METHOD in_slice.
     ASSIGN mt_place[ include = i_include line = i_line ]
-      TO FIELD-SYMBOL(<atc_row_6095>).
-    UNASSIGN <atc_row_6095>.
+      TO FIELD-SYMBOL(<atc_row_6094>).
+    UNASSIGN <atc_row_6094>.
     rv_hit = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
   ENDMETHOD.
   METHOD covers.
@@ -6276,8 +6275,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       DATA(lt_part) = lcl_atc_text=>parts( source = lv_name sep = '-' ).
       IF lines( lt_part ) >= 1 AND lt_part[ 1 ] IS NOT INITIAL.
         ASSIGN rt_name[ table_line = lt_part[ 1 ] ]
-          TO FIELD-SYMBOL(<atc_row_6110>).
-        UNASSIGN <atc_row_6110>.
+          TO FIELD-SYMBOL(<atc_row_6109>).
+        UNASSIGN <atc_row_6109>.
         IF sy-subrc <> 0.
           APPEND lt_part[ 1 ] TO rt_name.
         ENDIF.
@@ -6315,8 +6314,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     IF i_line > 0.
       ASSIGN mt_place[ include = is_unit-include line = i_line ]
-        TO FIELD-SYMBOL(<atc_row_6147>).
-      UNASSIGN <atc_row_6147>.
+        TO FIELD-SYMBOL(<atc_row_6146>).
+      UNASSIGN <atc_row_6146>.
       IF sy-subrc <> 0.
         APPEND VALUE ts_place( include = is_unit-include line = i_line ) TO mt_place.
       ENDIF.
@@ -6325,11 +6324,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   ENDMETHOD.
   METHOD tok.
     ASSIGN it_tok[ i_index ]
-      TO FIELD-SYMBOL(<atc_row_6156>).
+      TO FIELD-SYMBOL(<atc_row_6155>).
     IF sy-subrc = 0.
-      DATA(ls_tok) = <atc_row_6156>.
+      DATA(ls_tok) = <atc_row_6155>.
     ENDIF.
-    UNASSIGN <atc_row_6156>.
+    UNASSIGN <atc_row_6155>.
     IF sy-subrc = 0.
       rv_str = ls_tok-str.
     ENDIF.
@@ -6388,19 +6387,19 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     DATA(lv_i) = i_from.
     WHILE lv_i <= lv_to.
       ASSIGN it_tok[ lv_i ]
-        TO FIELD-SYMBOL(<atc_row_6214>).
+        TO FIELD-SYMBOL(<atc_row_6213>).
       IF sy-subrc = 0.
-        DATA(ls_tok) = <atc_row_6214>.
+        DATA(ls_tok) = <atc_row_6213>.
       ENDIF.
-      UNASSIGN <atc_row_6214>.
+      UNASSIGN <atc_row_6213>.
       IF sy-subrc = 0 AND is_name( ls_tok ) = abap_true.
         DATA(lv_name) = ls_tok-str.
         IF lv_name(1) = '@'.
           lv_name = substring( val = lv_name off = 1 ).
         ENDIF.
         ASSIGN rt_name[ table_line = lv_name ]
-          TO FIELD-SYMBOL(<atc_row_6220>).
-        UNASSIGN <atc_row_6220>.
+          TO FIELD-SYMBOL(<atc_row_6219>).
+        UNASSIGN <atc_row_6219>.
         IF sy-subrc <> 0.
           APPEND lv_name TO rt_name.
         ENDIF.
@@ -6419,11 +6418,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     DATA(lv_i) = i_from.
     WHILE lv_i <= lv_to.
       ASSIGN it_tok[ lv_i ]
-        TO FIELD-SYMBOL(<atc_row_6238>).
+        TO FIELD-SYMBOL(<atc_row_6237>).
       IF sy-subrc = 0.
-        DATA(ls_tok) = <atc_row_6238>.
+        DATA(ls_tok) = <atc_row_6237>.
       ENDIF.
-      UNASSIGN <atc_row_6238>.
+      UNASSIGN <atc_row_6237>.
       IF sy-subrc = 0.
         IF rv_text IS INITIAL.
           rv_text = ls_tok-str.
@@ -6438,11 +6437,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD stmts.
 
     ASSIGN mt_stmt[ include = i_include ]
-      TO FIELD-SYMBOL(<atc_row_6252>).
+      TO FIELD-SYMBOL(<atc_row_6251>).
     IF sy-subrc = 0.
-      DATA(ls_cache) = <atc_row_6252>.
+      DATA(ls_cache) = <atc_row_6251>.
     ENDIF.
-    UNASSIGN <atc_row_6252>.
+    UNASSIGN <atc_row_6251>.
     IF sy-subrc = 0.
       rt_stmt = ls_cache-stmts.
       RETURN.
@@ -6461,11 +6460,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         DATA(lv_i) = ls_scan-from.
         WHILE lv_i <= ls_scan-to.
           ASSIGN ls_src-scan->tokens[ lv_i ]
-            TO FIELD-SYMBOL(<atc_row_6270>).
+            TO FIELD-SYMBOL(<atc_row_6269>).
           IF sy-subrc = 0.
-            DATA(ls_tk) = <atc_row_6270>.
+            DATA(ls_tk) = <atc_row_6269>.
           ENDIF.
-          UNASSIGN <atc_row_6270>.
+          UNASSIGN <atc_row_6269>.
           IF sy-subrc = 0 AND ls_tk-type <> 'C'.
             APPEND VALUE ts_tok(
               str  = COND string( WHEN ls_tk-type = 'I'
@@ -6523,9 +6522,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     "an inline declaration writes the name inside the parentheses
     IF ev_name CS '('.
-      DATA(atc_pair_6328) = lcl_atc_text=>parts( source = ev_name sep = '(' pair = abap_true ).
-      DATA(lv_head) = atc_pair_6328[ 1 ].
-      DATA(lv_inner) = atc_pair_6328[ 2 ].
+      DATA(atc_pair_6327) = lcl_atc_text=>parts( source = ev_name sep = '(' pair = abap_true ).
+      DATA(lv_head) = atc_pair_6327[ 1 ].
+      DATA(lv_inner) = atc_pair_6327[ 2 ].
       lv_inner = replace( val = lv_inner
         sub = ')'
         with = `` occ = 0 ).
@@ -6548,11 +6547,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     DATA(lv_i) = lv_from.
     WHILE lv_i <= lv_to.
       ASSIGN lt_tok[ lv_i ]
-        TO FIELD-SYMBOL(<atc_row_6348>).
+        TO FIELD-SYMBOL(<atc_row_6347>).
       IF sy-subrc = 0.
-        DATA(ls_tok) = <atc_row_6348>.
+        DATA(ls_tok) = <atc_row_6347>.
       ENDIF.
-      UNASSIGN <atc_row_6348>.
+      UNASSIGN <atc_row_6347>.
       IF sy-subrc = 0.
         APPEND ls_tok TO et_expr.
       ENDIF.
@@ -6562,8 +6561,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     "X = X + 1 keeps the value it had
     DATA(lt_read) = refs_in( et_expr ).
     ASSIGN lt_read[ table_line = ev_name ]
-      TO FIELD-SYMBOL(<atc_row_6357>).
-    UNASSIGN <atc_row_6357>.
+      TO FIELD-SYMBOL(<atc_row_6356>).
+    UNASSIGN <atc_row_6356>.
     IF sy-subrc = 0.
       ev_compound = abap_true.
     ENDIF.
@@ -6674,8 +6673,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     "the statement itself is kept: the rows it read are not in the source,
     "and the only way to see them is to read them again
     ASSIGN mt_read[ id = i_parent ]
-      TO FIELD-SYMBOL(<atc_row_6467>).
-    UNASSIGN <atc_row_6467>.
+      TO FIELD-SYMBOL(<atc_row_6466>).
+    UNASSIGN <atc_row_6466>.
     IF sy-subrc <> 0.
       DATA(lv_column) = COND string(
         WHEN lv_into > 0 AND i_target IS NOT INITIAL AND i_var CP |{ i_target }-*|
@@ -6693,8 +6692,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         DATA(lv_tab) = tok( it_tok = lt_tok i_index = lv_i + 1 ).
         IF lv_tab IS NOT INITIAL.
           ASSIGN lt_table[ table_line = lv_tab ]
-            TO FIELD-SYMBOL(<atc_row_6484>).
-          UNASSIGN <atc_row_6484>.
+            TO FIELD-SYMBOL(<atc_row_6483>).
+          UNASSIGN <atc_row_6483>.
           IF sy-subrc <> 0.
             APPEND lv_tab TO lt_table.
           ENDIF.
@@ -6727,8 +6726,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     "the same read reached from several branches is the same source: it is
     "listed once
     ASSIGN mt_source[ var = ls_src-var text = ls_src-text owner = ls_src-owner ]
-      TO FIELD-SYMBOL(<atc_row_6515>).
-    UNASSIGN <atc_row_6515>.
+      TO FIELD-SYMBOL(<atc_row_6514>).
+    UNASSIGN <atc_row_6514>.
     IF sy-subrc <> 0.
       APPEND ls_src TO mt_source.
     ENDIF.
@@ -6794,13 +6793,13 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           sub = '=>'
           with = '->' occ = 0 ).
         IF lv_called CS '->'.
-          DATA(atc_pair_6578) = lcl_atc_text=>parts( source = lv_called sep = '->' pair = abap_true ).
-          DATA(lv_recv) = atc_pair_6578[ 1 ].
-          lv_called = atc_pair_6578[ 2 ].
+          DATA(atc_pair_6577) = lcl_atc_text=>parts( source = lv_called sep = '->' pair = abap_true ).
+          DATA(lv_recv) = atc_pair_6577[ 1 ].
+          lv_called = atc_pair_6577[ 2 ].
         ENDIF.
-        DATA(atc_pair_6580) = lcl_atc_text=>parts( source = lv_called sep = '(' pair = abap_true ).
-        lv_called = atc_pair_6580[ 1 ].
-        DATA(lv_rest) = atc_pair_6580[ 2 ].
+        DATA(atc_pair_6579) = lcl_atc_text=>parts( source = lv_called sep = '(' pair = abap_true ).
+        lv_called = atc_pair_6579[ 1 ].
+        DATA(lv_rest) = atc_pair_6579[ 2 ].
         CHECK to_upper( lv_called ) = to_upper( is_call-uname ).
         lv_open = abap_true.
         lv_depth = 1.
@@ -6837,9 +6836,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     LOOP AT it_expr INTO DATA(ls_tok).
       DATA(lv_head_depth) = lv_depth.
       IF ls_tok-str CS '->'.
-        DATA(atc_pair_6617) = lcl_atc_text=>parts( source = ls_tok-str sep = '->' pair = abap_true ).
-        DATA(lv_prefix) = atc_pair_6617[ 1 ].
-        DATA(lv_suffix) = atc_pair_6617[ 2 ].
+        DATA(atc_pair_6616) = lcl_atc_text=>parts( source = ls_tok-str sep = '->' pair = abap_true ).
+        DATA(lv_prefix) = atc_pair_6616[ 1 ].
+        DATA(lv_suffix) = atc_pair_6616[ 2 ].
         lv_head_depth = lv_depth - count( val = lv_prefix sub = ')' ).
       ENDIF.
       IF lv_head_depth = 0.
@@ -6853,12 +6852,12 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           lv_name = replace( val = lv_name
             sub = '=>'
             with = '->' occ = 0 ).
-          DATA(atc_pair_6629) = lcl_atc_text=>parts( source = lv_name sep = '->' pair = abap_true ).
-          DATA(lv_receiver) = atc_pair_6629[ 1 ].
-          lv_name = atc_pair_6629[ 2 ].
-          DATA(atc_pair_6630) = lcl_atc_text=>parts( source = lv_name sep = '(' pair = abap_true ).
-          rv_method = atc_pair_6630[ 1 ].
-          DATA(lv_rest) = atc_pair_6630[ 2 ].
+          DATA(atc_pair_6628) = lcl_atc_text=>parts( source = lv_name sep = '->' pair = abap_true ).
+          DATA(lv_receiver) = atc_pair_6628[ 1 ].
+          lv_name = atc_pair_6628[ 2 ].
+          DATA(atc_pair_6629) = lcl_atc_text=>parts( source = lv_name sep = '(' pair = abap_true ).
+          rv_method = atc_pair_6629[ 1 ].
+          DATA(lv_rest) = atc_pair_6629[ 2 ].
         ENDIF.
       ENDIF.
       IF ls_tok-type <> 'S'.
@@ -6889,11 +6888,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           CHECK lv_include IS NOT INITIAL.
           DATA(lt_units) = mo_model->units( lv_include ).
           ASSIGN lt_units[ utype = 'METHOD' ]
-            TO FIELD-SYMBOL(<atc_row_6660>).
+            TO FIELD-SYMBOL(<atc_row_6659>).
           IF sy-subrc = 0.
-            DATA(ls_target) = <atc_row_6660>.
+            DATA(ls_target) = <atc_row_6659>.
           ENDIF.
-          UNASSIGN <atc_row_6660>.
+          UNASSIGN <atc_row_6659>.
           CHECK sy-subrc = 0.
           DATA(ls_variant) = ls_possible.
           ls_target-owner = lv_impl.
@@ -7007,8 +7006,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     DATA(lv_guard) = |{ is_unit-include }/{ is_unit-uname }/{ i_var }/{ i_upto }|.
     ASSIGN it_path[ table_line = lv_guard ]
-      TO FIELD-SYMBOL(<atc_row_6773>).
-    UNASSIGN <atc_row_6773>.
+      TO FIELD-SYMBOL(<atc_row_6772>).
+    UNASSIGN <atc_row_6772>.
     IF sy-subrc = 0.
       RETURN.
     ENDIF.
@@ -7136,9 +7135,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
             sub = '@'
             with = `` occ = 0 ).
           IF lv_target CS '('.
-            DATA(atc_pair_6899) = lcl_atc_text=>parts( source = lv_target sep = '(' pair = abap_true ).
-            DATA(lv_head) = atc_pair_6899[ 1 ].
-            DATA(lv_inner) = atc_pair_6899[ 2 ].
+            DATA(atc_pair_6898) = lcl_atc_text=>parts( source = lv_target sep = '(' pair = abap_true ).
+            DATA(lv_head) = atc_pair_6898[ 1 ].
+            DATA(lv_inner) = atc_pair_6898[ 2 ].
             lv_inner = replace( val = lv_inner
               sub = ')'
               with = `` occ = 0 ).
@@ -7190,11 +7189,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       "A formal input (including the old CHANGING value) belongs to this
       "invocation. Resume at the actual before the call, preserving its tail.
       ASSIGN mt_frame[ lines( mt_frame ) ]
-        TO FIELD-SYMBOL(<atc_row_6948>).
+        TO FIELD-SYMBOL(<atc_row_6947>).
       IF sy-subrc = 0.
-        DATA(ls_frame) = <atc_row_6948>.
+        DATA(ls_frame) = <atc_row_6947>.
       ENDIF.
-      UNASSIGN <atc_row_6948>.
+      UNASSIGN <atc_row_6947>.
       IF sy-subrc = 0 AND ls_frame-callee-include = is_unit-include
         AND ls_frame-callee-uname = is_unit-uname.
         LOOP AT ls_frame-binds INTO DATA(ls_in)
@@ -7219,11 +7218,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       "instead of guessed at.
       DATA(ls_src) = mo_model->source( is_unit-include ).
       ASSIGN ls_src-t_params[ name = is_unit-uname param = i_var ]
-        TO FIELD-SYMBOL(<atc_row_6972>).
+        TO FIELD-SYMBOL(<atc_row_6971>).
       IF sy-subrc = 0.
-        DATA(ls_par) = <atc_row_6972>.
+        DATA(ls_par) = <atc_row_6971>.
       ENDIF.
-      UNASSIGN <atc_row_6972>.
+      UNASSIGN <atc_row_6971>.
       IF sy-subrc = 0.
         add_point( i_parent = lv_root
                    i_level  = i_level + 1
@@ -7243,9 +7242,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         DATA(lv_row) = tok( it_tok = ls_loop-toks i_index = lv_in + 1 ).
         IF lv_row = 'DATA' OR lv_row CP 'DATA(*)' OR lv_row CP 'FIELD-SYMBOL(*)'.
           IF lv_row CS '('.
-            DATA(atc_pair_6993) = lcl_atc_text=>parts( source = lv_row sep = '(' pair = abap_true ).
-            DATA(lv_h) = atc_pair_6993[ 1 ].
-            DATA(lv_name) = atc_pair_6993[ 2 ].
+            DATA(atc_pair_6992) = lcl_atc_text=>parts( source = lv_row sep = '(' pair = abap_true ).
+            DATA(lv_h) = atc_pair_6992[ 1 ].
+            DATA(lv_name) = atc_pair_6992[ 2 ].
             lv_name = replace( val = lv_name
               sub = ')'
               with = `` occ = 0 ).
@@ -7387,11 +7386,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
             DATA(lt_bind) = mo_stmt->at( i_include = is_unit-include
                                          i_line    = ls_cand-stmt-line )-binds.
             ASSIGN lt_bind[ formal = lv_read ]
-              TO FIELD-SYMBOL(<atc_row_7131>).
+              TO FIELD-SYMBOL(<atc_row_7130>).
             IF sy-subrc = 0.
-              DATA(ls_bind) = <atc_row_7131>.
+              DATA(ls_bind) = <atc_row_7130>.
             ENDIF.
-            UNASSIGN <atc_row_7131>.
+            UNASSIGN <atc_row_7130>.
             IF sy-subrc = 0 AND to_upper( ls_bind-actual ) <> to_upper( lv_read ).
               CONTINUE.
             ENDIF.
@@ -7564,8 +7563,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     DATA(lv_guard) = |{ i_var }/{ i_upto }|.
     ASSIGN it_path[ table_line = lv_guard ]
-      TO FIELD-SYMBOL(<atc_row_7303>).
-    UNASSIGN <atc_row_7303>.
+      TO FIELD-SYMBOL(<atc_row_7302>).
+    UNASSIGN <atc_row_7302>.
     IF sy-subrc = 0.
       RETURN.
     ENDIF.
@@ -7618,11 +7617,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ENDIF.
 
     ASSIGN mo_debugger->mt_steps[ step = lv_step ]
-      TO FIELD-SYMBOL(<atc_row_7355>).
+      TO FIELD-SYMBOL(<atc_row_7354>).
     IF sy-subrc = 0.
-      DATA(ls_step) = <atc_row_7355>.
+      DATA(ls_step) = <atc_row_7354>.
     ENDIF.
-    UNASSIGN <atc_row_7355>.
+    UNASSIGN <atc_row_7354>.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
@@ -7712,11 +7711,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       DATA(lt_bind) = mo_stmt->at( i_include = ls_step-include
                                    i_line    = ls_step-line )-binds.
       ASSIGN lt_bind[ formal = lv_read ]
-        TO FIELD-SYMBOL(<atc_row_7443>).
+        TO FIELD-SYMBOL(<atc_row_7442>).
       IF sy-subrc = 0.
-        DATA(ls_bind) = <atc_row_7443>.
+        DATA(ls_bind) = <atc_row_7442>.
       ENDIF.
-      UNASSIGN <atc_row_7443>.
+      UNASSIGN <atc_row_7442>.
       IF sy-subrc = 0 AND to_upper( ls_bind-actual ) <> to_upper( lv_read ).
         CONTINUE.
       ENDIF.
@@ -7742,11 +7741,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       ENDIF.
       DATA lt_hist_path TYPE string_table.
       ASSIGN mo_debugger->mt_steps[ lines( mo_debugger->mt_steps ) ]
-        TO FIELD-SYMBOL(<atc_row_7468>).
+        TO FIELD-SYMBOL(<atc_row_7467>).
       IF sy-subrc = 0.
-        DATA(ls_last) = <atc_row_7468>.
+        DATA(ls_last) = <atc_row_7467>.
       ENDIF.
-      UNASSIGN <atc_row_7468>.
+      UNASSIGN <atc_row_7467>.
       trace_history( i_var    = mv_var
                      i_upto   = ls_last-step
                      i_parent = 0
@@ -7805,8 +7804,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
           DATA(lv_each) = each_of( ls_cond-cond ).
           CHECK lv_each IS NOT INITIAL.
           ASSIGN lt_each[ table_line = lv_each ]
-            TO FIELD-SYMBOL(<atc_row_7527>).
-          UNASSIGN <atc_row_7527>.
+            TO FIELD-SYMBOL(<atc_row_7526>).
+          UNASSIGN <atc_row_7526>.
           CHECK sy-subrc <> 0.
           APPEND lv_each TO lt_each.
           CONTINUE.
@@ -7879,11 +7878,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     IF lt_branch IS INITIAL.
       ASSIGN mt_point[ id = i_id ]
-        TO FIELD-SYMBOL(<atc_row_7595>).
+        TO FIELD-SYMBOL(<atc_row_7594>).
       IF sy-subrc = 0.
-        DATA(ls_self) = <atc_row_7595>.
+        DATA(ls_self) = <atc_row_7594>.
       ENDIF.
-      UNASSIGN <atc_row_7595>.
+      UNASSIGN <atc_row_7594>.
       rv_text = named( ls_self ).
       RETURN.
     ENDIF.
@@ -7915,11 +7914,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     DATA(lv_rest) = condense( substring( val = lv_text off = 8 ) ).
     DATA(lt_word) = lcl_atc_text=>parts( source = lv_rest sep = ` ` ).
     ASSIGN lt_word[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_7622>).
+      TO FIELD-SYMBOL(<atc_row_7621>).
     IF sy-subrc = 0.
-      DATA(lv_tab) = <atc_row_7622>.
+      DATA(lv_tab) = <atc_row_7621>.
     ENDIF.
-    UNASSIGN <atc_row_7622>.
+    UNASSIGN <atc_row_7621>.
     CHECK sy-subrc = 0 AND lv_tab IS NOT INITIAL.
 
     rv_text = |for each row of { lv_tab }|.
@@ -7931,9 +7930,9 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     "read from PRICE_PER_UNIT
     DATA(lv_col) = to_upper( condense( i_var ) ).
     WHILE lv_col CS '-'.
-      DATA(atc_pair_7634) = lcl_atc_text=>parts( source = lv_col sep = '-' pair = abap_true ).
-      DATA(lv_head) = atc_pair_7634[ 1 ].
-      lv_col = atc_pair_7634[ 2 ].
+      DATA(atc_pair_7633) = lcl_atc_text=>parts( source = lv_col sep = '-' pair = abap_true ).
+      DATA(lv_head) = atc_pair_7633[ 1 ].
+      lv_col = atc_pair_7633[ 2 ].
     ENDWHILE.
     CHECK lv_col IS NOT INITIAL.
 
@@ -8044,8 +8043,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     DATA(lv_key) = |{ i_id }|.
     ASSIGN it_seen[ table_line = lv_key ]
-      TO FIELD-SYMBOL(<atc_row_7743>).
-    UNASSIGN <atc_row_7743>.
+      TO FIELD-SYMBOL(<atc_row_7742>).
+    UNASSIGN <atc_row_7742>.
     IF sy-subrc = 0.
       RETURN.
     ENDIF.
@@ -8053,11 +8052,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     APPEND lv_key TO lt_seen.
 
     ASSIGN mt_point[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_7750>).
+      TO FIELD-SYMBOL(<atc_row_7749>).
     IF sy-subrc = 0.
-      DATA(ls_point) = <atc_row_7750>.
+      DATA(ls_point) = <atc_row_7749>.
     ENDIF.
-    UNASSIGN <atc_row_7750>.
+    UNASSIGN <atc_row_7749>.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
@@ -8082,8 +8081,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
         "Calls and parameter bindings are transparent value transfers.
         "Several implementations remain explicit alternatives.
         ASSIGN mt_point[ parent = i_id ]
-          TO FIELD-SYMBOL(<atc_row_7774>).
-        UNASSIGN <atc_row_7774>.
+          TO FIELD-SYMBOL(<atc_row_7773>).
+        UNASSIGN <atc_row_7773>.
         IF sy-subrc = 0.
           rv_text = branches_of( i_id = i_id it_seen = lt_seen ).
         ELSE.
@@ -8173,11 +8172,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD formula.
 
     ASSIGN mt_point[ parent = 0 ]
-      TO FIELD-SYMBOL(<atc_row_7861>).
+      TO FIELD-SYMBOL(<atc_row_7860>).
     IF sy-subrc = 0.
-      DATA(ls_root) = <atc_row_7861>.
+      DATA(ls_root) = <atc_row_7860>.
     ENDIF.
-    UNASSIGN <atc_row_7861>.
+    UNASSIGN <atc_row_7860>.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
@@ -8207,8 +8206,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     LOOP AT mt_point INTO DATA(ls_point) WHERE line > 0 AND var IS NOT INITIAL.
       DATA(lv_label) = |{ ls_point-var }{ whose( ls_point ) }|.
       ASSIGN lt_link[ var = lv_label ]
-        TO FIELD-SYMBOL(<atc_row_7890>).
-      UNASSIGN <atc_row_7890>.
+        TO FIELD-SYMBOL(<atc_row_7889>).
+      UNASSIGN <atc_row_7889>.
       CHECK sy-subrc <> 0.
       APPEND VALUE lty_link( len = strlen( lv_label )
                              var = lv_label
@@ -8377,11 +8376,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     rv_html = i_html.
     CHECK i_id > 0.
     ASSIGN mt_point[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_8054>).
+      TO FIELD-SYMBOL(<atc_row_8053>).
     IF sy-subrc = 0.
-      DATA(ls_point) = <atc_row_8054>.
+      DATA(ls_point) = <atc_row_8053>.
     ENDIF.
-    UNASSIGN <atc_row_8054>.
+    UNASSIGN <atc_row_8053>.
     CHECK sy-subrc = 0 AND ls_point-line > 0.
     rv_html = |<a href="sapevent:SMDFPOINT_{ i_id }">{ i_html }</a>|.
 
@@ -8397,11 +8396,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
   METHOD select_query.
 
     ASSIGN mt_read[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_8069>).
+      TO FIELD-SYMBOL(<atc_row_8068>).
     IF sy-subrc = 0.
-      DATA(ls_read) = <atc_row_8069>.
+      DATA(ls_read) = <atc_row_8068>.
     ENDIF.
-    UNASSIGN <atc_row_8069>.
+    UNASSIGN <atc_row_8068>.
     IF sy-subrc <> 0.
       rs_query-err = `the read is not one of this derivation`.
       RETURN.
@@ -8454,11 +8453,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
 
     CLEAR: ev_value, ev_chain, ev_reason.
     ASSIGN mt_point[ parent = i_id kind = c_kind_value var = i_var ]
-      TO FIELD-SYMBOL(<atc_row_8121>).
+      TO FIELD-SYMBOL(<atc_row_8120>).
     IF sy-subrc = 0.
-      DATA(ls_point) = <atc_row_8121>.
+      DATA(ls_point) = <atc_row_8120>.
     ENDIF.
-    UNASSIGN <atc_row_8121>.
+    UNASSIGN <atc_row_8120>.
     ev_reason = |no traced input for { i_var }|.
     CHECK sy-subrc = 0.
 
@@ -8519,11 +8518,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     ENDLOOP.
 
     ASSIGN mt_read[ id = ls_point-id ]
-      TO FIELD-SYMBOL(<atc_row_8182>).
+      TO FIELD-SYMBOL(<atc_row_8181>).
     IF sy-subrc = 0.
-      DATA(ls_read) = <atc_row_8182>.
+      DATA(ls_read) = <atc_row_8181>.
     ENDIF.
-    UNASSIGN <atc_row_8182>.
+    UNASSIGN <atc_row_8181>.
     ev_reason = |SELECT at line { ls_point-line } has no supported single-row target for { ls_point-var }|.
     CHECK sy-subrc = 0 AND ls_read-column IS NOT INITIAL
       AND tok( it_tok = ls_read-toks i_index = 2 ) = 'SINGLE'.
@@ -8536,8 +8535,8 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     CHECK ls_query-ok = abap_true AND lines( ls_query-tables ) = 1.
     IF tok( it_tok = ls_read-toks i_index = 3 ) <> '*'.
       ASSIGN ls_query-sel[ table_line = lv_column ]
-        TO FIELD-SYMBOL(<atc_row_8194>).
-      UNASSIGN <atc_row_8194>.
+        TO FIELD-SYMBOL(<atc_row_8193>).
+      UNASSIGN <atc_row_8193>.
       ev_reason = |SELECT at line { ls_point-line } does not project { lv_column }|.
       CHECK sy-subrc = 0.
     ENDIF.
@@ -8605,11 +8604,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
       ENDIF.
 
       ASSIGN mt_point[ id = lv_id ]
-        TO FIELD-SYMBOL(<atc_row_8260>).
+        TO FIELD-SYMBOL(<atc_row_8259>).
       IF sy-subrc = 0.
-        DATA(ls_point) = <atc_row_8260>.
+        DATA(ls_point) = <atc_row_8259>.
       ENDIF.
-      UNASSIGN <atc_row_8260>.
+      UNASSIGN <atc_row_8259>.
       IF sy-subrc <> 0.
         EXIT.
       ENDIF.
@@ -8655,11 +8654,11 @@ CLASS zcl_smd_value_origin IMPLEMENTATION.
     CHECK mo_debugger IS BOUND AND mo_debugger->mt_steps IS NOT INITIAL.
 
     ASSIGN mt_point[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_8305>).
+      TO FIELD-SYMBOL(<atc_row_8304>).
     IF sy-subrc = 0.
-      DATA(ls_point) = <atc_row_8305>.
+      DATA(ls_point) = <atc_row_8304>.
     ENDIF.
-    UNASSIGN <atc_row_8305>.
+    UNASSIGN <atc_row_8304>.
     CHECK sy-subrc = 0 AND ls_point-line > 0 AND ls_point-include IS NOT INITIAL.
 
     "the line may have run many times - the one that counts is the last
@@ -9255,11 +9254,11 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
         CONTINUE.
       ENDIF.
       ASSIGN o_tree->mt_vars[ name = m_additional_name ]
-        TO FIELD-SYMBOL(<atc_row_8895>).
+        TO FIELD-SYMBOL(<atc_row_8894>).
       IF sy-subrc = 0.
-        DATA(var) = <atc_row_8895>.
+        DATA(var) = <atc_row_8894>.
       ENDIF.
-      UNASSIGN <atc_row_8895>.
+      UNASSIGN <atc_row_8894>.
       IF sy-subrc = 0 AND var-ref IS BOUND.
         lr_ref = var-ref.
         EXIT.
@@ -9268,11 +9267,11 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
 
     IF lr_ref IS INITIAL.
       ASSIGN o_debugger->mt_state[ name = m_additional_name ]
-        TO FIELD-SYMBOL(<atc_row_8903>).
+        TO FIELD-SYMBOL(<atc_row_8902>).
       IF sy-subrc = 0.
-        DATA(state) = <atc_row_8903>.
+        DATA(state) = <atc_row_8902>.
       ENDIF.
-      UNASSIGN <atc_row_8903>.
+      UNASSIGN <atc_row_8902>.
       IF sy-subrc = 0 AND state-ref IS BOUND.
         lr_ref = state-ref.
       ENDIF.
@@ -9453,11 +9452,11 @@ CLASS ZCL_SMD_TABLE_VIEWER IMPLEMENTATION.
     DATA: dd04 TYPE dd04v.
 
     ASSIGN mt_fields[ field = c_fld-fieldname ]
-      TO FIELD-SYMBOL(<atc_row_9083>).
+      TO FIELD-SYMBOL(<atc_row_9082>).
     IF sy-subrc = 0.
-      DATA(field) = <atc_row_9083>.
+      DATA(field) = <atc_row_9082>.
     ENDIF.
-    UNASSIGN <atc_row_9083>.
+    UNASSIGN <atc_row_9082>.
     CHECK field-elem IS NOT INITIAL.
     CLEAR dd04.
 
@@ -9487,11 +9486,11 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
   METHOD all.
 
     ASSIGN mt_cache[ include = i_include ]
-      TO FIELD-SYMBOL(<atc_row_9112>).
+      TO FIELD-SYMBOL(<atc_row_9111>).
     IF sy-subrc = 0.
-      DATA(ls_cache) = <atc_row_9112>.
+      DATA(ls_cache) = <atc_row_9111>.
     ENDIF.
-    UNASSIGN <atc_row_9112>.
+    UNASSIGN <atc_row_9111>.
     IF sy-subrc = 0.
       rt_stmt = ls_cache-stmts.
       RETURN.
@@ -9511,11 +9510,11 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
         lv_i = ls_scan-from.
         WHILE lv_i <= ls_scan-to.
           ASSIGN ls_src-scan->tokens[ lv_i ]
-            TO FIELD-SYMBOL(<atc_row_9131>).
+            TO FIELD-SYMBOL(<atc_row_9130>).
           IF sy-subrc = 0.
-            DATA(ls_tk) = <atc_row_9131>.
+            DATA(ls_tk) = <atc_row_9130>.
           ENDIF.
-          UNASSIGN <atc_row_9131>.
+          UNASSIGN <atc_row_9130>.
           IF sy-subrc = 0 AND ls_tk-type <> 'C'.
             APPEND VALUE ts_tok(
               str  = COND string( WHEN ls_tk-type = 'I'
@@ -9579,18 +9578,18 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
   ENDMETHOD.
   METHOD tail.
     IF i_name CS '-'.
-      DATA(atc_pair_9195) = lcl_atc_text=>parts( source = to_upper( i_name ) sep = '-' pair = abap_true ).
-      DATA(lv_head) = atc_pair_9195[ 1 ].
-      rv_tail = atc_pair_9195[ 2 ].
+      DATA(atc_pair_9194) = lcl_atc_text=>parts( source = to_upper( i_name ) sep = '-' pair = abap_true ).
+      DATA(lv_head) = atc_pair_9194[ 1 ].
+      rv_tail = atc_pair_9194[ 2 ].
       CLEAR lv_head.
     ENDIF.
   ENDMETHOD.
   METHOD head.
     rv_head = to_upper( i_name ).
     IF rv_head CS '-'.
-      DATA(atc_pair_9202) = lcl_atc_text=>parts( source = rv_head sep = '-' pair = abap_true ).
-      rv_head = atc_pair_9202[ 1 ].
-      DATA(lv_rest) = atc_pair_9202[ 2 ].
+      DATA(atc_pair_9201) = lcl_atc_text=>parts( source = rv_head sep = '-' pair = abap_true ).
+      rv_head = atc_pair_9201[ 1 ].
+      DATA(lv_rest) = atc_pair_9201[ 2 ].
       CLEAR lv_rest.
     ENDIF.
   ENDMETHOD.
@@ -9634,11 +9633,11 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
     DATA(lv_i) = i_from.
     WHILE lv_i <= lv_to.
       ASSIGN it_tok[ lv_i ]
-        TO FIELD-SYMBOL(<atc_row_9245>).
+        TO FIELD-SYMBOL(<atc_row_9244>).
       IF sy-subrc = 0.
-        DATA(ls_tok) = <atc_row_9245>.
+        DATA(ls_tok) = <atc_row_9244>.
       ENDIF.
-      UNASSIGN <atc_row_9245>.
+      UNASSIGN <atc_row_9244>.
       IF sy-subrc = 0.
         IF rv_text IS INITIAL.
           rv_text = ls_tok-str.
@@ -9659,8 +9658,8 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
         lv_name = substring( val = lv_name off = 1 ).
       ENDIF.
       ASSIGN rt_name[ table_line = lv_name ]
-        TO FIELD-SYMBOL(<atc_row_9265>).
-      UNASSIGN <atc_row_9265>.
+        TO FIELD-SYMBOL(<atc_row_9264>).
+      UNASSIGN <atc_row_9264>.
       IF sy-subrc <> 0.
         APPEND lv_name TO rt_name.
       ENDIF.
@@ -9672,9 +9671,9 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
     rv_name = i_str.
     CHECK rv_name CS '('.
 
-    DATA(atc_pair_9277) = lcl_atc_text=>parts( source = rv_name sep = '(' pair = abap_true ).
-    DATA(lv_head) = atc_pair_9277[ 1 ].
-    DATA(lv_inner) = atc_pair_9277[ 2 ].
+    DATA(atc_pair_9276) = lcl_atc_text=>parts( source = rv_name sep = '(' pair = abap_true ).
+    DATA(lv_head) = atc_pair_9276[ 1 ].
+    DATA(lv_inner) = atc_pair_9276[ 2 ].
     lv_inner = replace( val = lv_inner
       sub = ')'
       with = `` occ = 0 ).
@@ -9688,11 +9687,11 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
   ENDMETHOD.
   METHOD tok.
     ASSIGN it_tok[ i_index ]
-      TO FIELD-SYMBOL(<atc_row_9288>).
+      TO FIELD-SYMBOL(<atc_row_9287>).
     IF sy-subrc = 0.
-      DATA(ls_tok) = <atc_row_9288>.
+      DATA(ls_tok) = <atc_row_9287>.
     ENDIF.
-    UNASSIGN <atc_row_9288>.
+    UNASSIGN <atc_row_9287>.
     IF sy-subrc = 0.
       rv_str = ls_tok-str.
     ENDIF.
@@ -9793,11 +9792,11 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
           DATA(lv_j) = 2.
           WHILE lv_j <= lv_to - 1.
             ASSIGN lt_tok[ lv_j ]
-              TO FIELD-SYMBOL(<atc_row_9388>).
+              TO FIELD-SYMBOL(<atc_row_9387>).
             IF sy-subrc = 0.
-              DATA(ls_pt) = <atc_row_9388>.
+              DATA(ls_pt) = <atc_row_9387>.
             ENDIF.
-            UNASSIGN <atc_row_9388>.
+            UNASSIGN <atc_row_9387>.
             IF sy-subrc = 0.
               IF is_name( ls_pt ) = abap_true.
                 APPEND VALUE ts_piece( chain = ls_pt-str ) TO cs_stmt-pieces.
@@ -9834,11 +9833,11 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
           lv_j = target_at( it_tok = lt_tok i_from = lv_into + 1 ).
           WHILE lv_j > 0 AND lv_j <= lv_end.
             ASSIGN lt_tok[ lv_j ]
-              TO FIELD-SYMBOL(<atc_row_9424>).
+              TO FIELD-SYMBOL(<atc_row_9423>).
             IF sy-subrc = 0.
-              DATA(ls_sp) = <atc_row_9424>.
+              DATA(ls_sp) = <atc_row_9423>.
             ENDIF.
-            UNASSIGN <atc_row_9424>.
+            UNASSIGN <atc_row_9423>.
             IF sy-subrc = 0 AND is_name( ls_sp ) = abap_true.
               DATA(lv_sn) = declared( ls_sp-str ).
               IF lv_sn IS NOT INITIAL.
@@ -9873,11 +9872,11 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
             lv_j = 3.
             WHILE lv_j <= lv_end.
               ASSIGN lt_tok[ lv_j ]
-                TO FIELD-SYMBOL(<atc_row_9458>).
+                TO FIELD-SYMBOL(<atc_row_9457>).
               IF sy-subrc = 0.
-                DATA(ls_rp) = <atc_row_9458>.
+                DATA(ls_rp) = <atc_row_9457>.
               ENDIF.
-              UNASSIGN <atc_row_9458>.
+              UNASSIGN <atc_row_9457>.
               IF sy-subrc = 0.
                 IF is_name( ls_rp ) = abap_true.
                   APPEND VALUE ts_piece( chain = ls_rp-str ) TO cs_stmt-pieces.
@@ -9911,8 +9910,8 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
                             OR lv_kw = 'INSERT' OR lv_kw = 'MODIFY' THEN abap_true ELSE abap_false ).
     IF lv_sql = abap_true.
       ASSIGN lt_tok[ str = 'FROM' ]
-        TO FIELD-SYMBOL(<atc_row_9491>).
-      UNASSIGN <atc_row_9491>.
+        TO FIELD-SYMBOL(<atc_row_9490>).
+      UNASSIGN <atc_row_9490>.
       IF sy-subrc <> 0 AND lv_kw <> 'SELECT'.
         "INSERT itab / DELETE itab is no database statement
         CLEAR lv_sql.
@@ -9922,24 +9921,24 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
     lv_i = 1.
     WHILE lv_i <= lv_end.
       ASSIGN lt_tok[ lv_i ]
-        TO FIELD-SYMBOL(<atc_row_9501>).
+        TO FIELD-SYMBOL(<atc_row_9500>).
       IF sy-subrc = 0.
-        DATA(ls_tok) = <atc_row_9501>.
+        DATA(ls_tok) = <atc_row_9500>.
       ENDIF.
-      UNASSIGN <atc_row_9501>.
+      UNASSIGN <atc_row_9500>.
       IF sy-subrc = 0 AND is_name( ls_tok ) = abap_true
         AND ( lv_sql = abap_false OR ls_tok-str CS '@' ).
         ASSIGN lt_write[ table_line = lv_i ]
-          TO FIELD-SYMBOL(<atc_row_9504>).
-        UNASSIGN <atc_row_9504>.
+          TO FIELD-SYMBOL(<atc_row_9503>).
+        UNASSIGN <atc_row_9503>.
         IF sy-subrc <> 0.
           DATA(lv_rd) = ls_tok-str.
           IF lv_rd(1) = '@'.
             lv_rd = substring( val = lv_rd off = 1 ).
           ENDIF.
           ASSIGN cs_stmt-reads[ table_line = lv_rd ]
-            TO FIELD-SYMBOL(<atc_row_9510>).
-          UNASSIGN <atc_row_9510>.
+            TO FIELD-SYMBOL(<atc_row_9509>).
+          UNASSIGN <atc_row_9509>.
           IF sy-subrc <> 0.
             APPEND lv_rd TO cs_stmt-reads.
           ENDIF.
@@ -9951,8 +9950,8 @@ CLASS zcl_smd_stmt IMPLEMENTATION.
     "X = X + 1 keeps the value it had
     LOOP AT cs_stmt-targets INTO DATA(lv_own).
       ASSIGN cs_stmt-reads[ table_line = lv_own ]
-        TO FIELD-SYMBOL(<atc_row_9521>).
-      UNASSIGN <atc_row_9521>.
+        TO FIELD-SYMBOL(<atc_row_9520>).
+      UNASSIGN <atc_row_9520>.
       IF sy-subrc = 0.
         cs_stmt-compound = abap_true.
         EXIT.
@@ -10018,27 +10017,27 @@ CLASS zcl_smd_stats IMPLEMENTATION.
           TO FIELD-SYMBOL(<src>).
         IF sy-subrc = 0 AND <src>-source IS BOUND AND <s>-from_line > 0.
           ASSIGN <src>-source->lines[ <s>-from_line ]
-            TO FIELD-SYMBOL(<atc_row_9585>).
+            TO FIELD-SYMBOL(<atc_row_9584>).
           IF sy-subrc = 0.
-            DATA(lv_line) = <atc_row_9585>.
+            DATA(lv_line) = <atc_row_9584>.
           ENDIF.
-          UNASSIGN <atc_row_9585>.
+          UNASSIGN <atc_row_9584>.
           IF sy-subrc = 0.
             lv_code = lv_line.
             SHIFT lv_code LEFT DELETING LEADING space.
             ASSIGN <src>-t_keytokens[ line = <s>-from_line ]
-              TO FIELD-SYMBOL(<atc_row_9589>).
+              TO FIELD-SYMBOL(<atc_row_9588>).
             IF sy-subrc = 0.
-              DATA(ls_op) = <atc_row_9589>.
+              DATA(ls_op) = <atc_row_9588>.
             ENDIF.
-            UNASSIGN <atc_row_9589>.
+            UNASSIGN <atc_row_9588>.
             IF sy-subrc = 0 AND <src>-scan IS BOUND AND ls_op-to > 0.
               ASSIGN <src>-scan->tokens[ ls_op-to ]
-                TO FIELD-SYMBOL(<atc_row_9591>).
+                TO FIELD-SYMBOL(<atc_row_9590>).
               IF sy-subrc = 0.
-                DATA(ls_end) = <atc_row_9591>.
+                DATA(ls_end) = <atc_row_9590>.
               ENDIF.
-              UNASSIGN <atc_row_9591>.
+              UNASSIGN <atc_row_9590>.
               IF sy-subrc = 0 AND ls_end-row > <s>-from_line.
                 LOOP AT <src>-source->lines INTO lv_line FROM <s>-from_line + 1 TO ls_end-row.
                   SHIFT lv_line LEFT DELETING LEADING space.
@@ -10057,11 +10056,11 @@ CLASS zcl_smd_stats IMPLEMENTATION.
           <report>-code = lcl_atc_text=>source_lines( CONV program( <s>-from_inc ) ).
         ENDIF.
         ASSIGN <report>-code[ <s>-from_line ]
-          TO FIELD-SYMBOL(<atc_row_9608>).
+          TO FIELD-SYMBOL(<atc_row_9607>).
         IF sy-subrc = 0.
-          lv_code = <atc_row_9608>.
+          lv_code = <atc_row_9607>.
         ENDIF.
-        UNASSIGN <atc_row_9608>.
+        UNASSIGN <atc_row_9607>.
         SHIFT lv_code LEFT DELETING LEADING space.
       ENDIF.
       IF lv_code IS INITIAL.
@@ -10112,8 +10111,8 @@ CLASS zcl_smd_stats IMPLEMENTATION.
       `</script></body></html>`.
     "Refresh in place so the user's position and size survive a new run.
     ASSIGN zcl_smd_appl=>mt_popups[ parent = io_parent child = mo_stat_box ]
-      TO FIELD-SYMBOL(<atc_row_9658>).
-    UNASSIGN <atc_row_9658>.
+      TO FIELD-SYMBOL(<atc_row_9657>).
+    UNASSIGN <atc_row_9657>.
     IF sy-subrc <> 0 OR mo_stat_box IS NOT BOUND.
       mo_stat_box = create( i_name = 'Stat - step timings' i_width = 1120 i_hight = 640 ).
       CHECK mo_stat_box IS BOUND.
@@ -10140,11 +10139,11 @@ CLASS zcl_smd_sql_viewer IMPLEMENTATION.
     DATA lv_tname TYPE tabname.
 
     ASSIGN is_query-tables[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_9684>).
+      TO FIELD-SYMBOL(<atc_row_9683>).
     IF sy-subrc = 0.
-      DATA(lv_first) = <atc_row_9684>.
+      DATA(lv_first) = <atc_row_9683>.
     ENDIF.
-    UNASSIGN <atc_row_9684>.
+    UNASSIGN <atc_row_9683>.
     IF sy-subrc = 0.
       lv_tname = lv_first.
     ENDIF.
@@ -10201,11 +10200,11 @@ CLASS zcl_smd_sql_viewer IMPLEMENTATION.
     LOOP AT mo_sel->mt_sel_tab ASSIGNING FIELD-SYMBOL(<ls_sel>).
       CHECK <ls_sel>-range IS NOT INITIAL.
       ASSIGN ms_query-fields[ comp = to_upper( CONV string( <ls_sel>-field_label ) ) ]
-        TO FIELD-SYMBOL(<atc_row_9740>).
+        TO FIELD-SYMBOL(<atc_row_9739>).
       IF sy-subrc = 0.
-        DATA(ls_field) = <atc_row_9740>.
+        DATA(ls_field) = <atc_row_9739>.
       ENDIF.
-      UNASSIGN <atc_row_9740>.
+      UNASSIGN <atc_row_9739>.
       CHECK sy-subrc = 0.
       LOOP AT <ls_sel>-range INTO DATA(ls_range).
         APPEND VALUE #( comp = ls_field-comp
@@ -10262,11 +10261,11 @@ CLASS zcl_smd_sql IMPLEMENTATION.
   METHOD tok.
 
     ASSIGN it_tok[ i_index ]
-      TO FIELD-SYMBOL(<atc_row_9797>).
+      TO FIELD-SYMBOL(<atc_row_9796>).
     IF sy-subrc = 0.
-      DATA(lv_tok) = <atc_row_9797>.
+      DATA(lv_tok) = <atc_row_9796>.
     ENDIF.
-    UNASSIGN <atc_row_9797>.
+    UNASSIGN <atc_row_9796>.
     IF sy-subrc = 0.
       rv_tok = to_upper( condense( lv_tok ) ).
     ENDIF.
@@ -10346,11 +10345,11 @@ CLASS zcl_smd_sql IMPLEMENTATION.
 
     CLEAR: ev_known, ev_chain.
     ASSIGN it_val[ name = to_upper( i_name ) ]
-      TO FIELD-SYMBOL(<atc_row_9872>).
+      TO FIELD-SYMBOL(<atc_row_9871>).
     IF sy-subrc = 0.
-      DATA(ls_val) = <atc_row_9872>.
+      DATA(ls_val) = <atc_row_9871>.
     ENDIF.
-    UNASSIGN <atc_row_9872>.
+    UNASSIGN <atc_row_9871>.
     IF sy-subrc = 0.
       rv_value = ls_val-value.
       ev_known = ls_val-known.
@@ -10535,25 +10534,25 @@ CLASS zcl_smd_sql IMPLEMENTATION.
       DATA(lv_col) = lv_tok.
       IF lv_col CS '~'.
         ASSIGN rs_query-fields[ sql = lv_col ]
-          TO FIELD-SYMBOL(<atc_row_10052>).
+          TO FIELD-SYMBOL(<atc_row_10051>).
         IF sy-subrc = 0.
-          ls_field = <atc_row_10052>.
+          ls_field = <atc_row_10051>.
         ENDIF.
-        UNASSIGN <atc_row_10052>.
+        UNASSIGN <atc_row_10051>.
       ELSE.
         ASSIGN rs_query-fields[ comp = lv_col ]
-          TO FIELD-SYMBOL(<atc_row_10054>).
+          TO FIELD-SYMBOL(<atc_row_10053>).
         IF sy-subrc = 0.
-          ls_field = <atc_row_10054>.
+          ls_field = <atc_row_10053>.
         ENDIF.
-        UNASSIGN <atc_row_10054>.
+        UNASSIGN <atc_row_10053>.
         IF sy-subrc <> 0.
           ASSIGN rs_query-fields[ sql = |{ rs_query-alias }~{ lv_col }| ]
-            TO FIELD-SYMBOL(<atc_row_10056>).
+            TO FIELD-SYMBOL(<atc_row_10055>).
           IF sy-subrc = 0.
-            ls_field = <atc_row_10056>.
+            ls_field = <atc_row_10055>.
           ENDIF.
-          UNASSIGN <atc_row_10056>.
+          UNASSIGN <atc_row_10055>.
         ENDIF.
       ENDIF.
       IF sy-subrc <> 0.
@@ -10610,18 +10609,18 @@ CLASS zcl_smd_sql IMPLEMENTATION.
           ENDIF.
           lv_col = lt_rest[ lv_j ].
           ASSIGN rs_query-fields[ sql = lv_col ]
-            TO FIELD-SYMBOL(<atc_row_10113>).
+            TO FIELD-SYMBOL(<atc_row_10112>).
           IF sy-subrc = 0.
-            ls_field = <atc_row_10113>.
+            ls_field = <atc_row_10112>.
           ENDIF.
-          UNASSIGN <atc_row_10113>.
+          UNASSIGN <atc_row_10112>.
           IF sy-subrc <> 0 AND lv_col NS '~'.
             ASSIGN rs_query-fields[ sql = |{ rs_query-alias }~{ lv_col }| ]
-              TO FIELD-SYMBOL(<atc_row_10115>).
+              TO FIELD-SYMBOL(<atc_row_10114>).
             IF sy-subrc = 0.
-              ls_field = <atc_row_10115>.
+              ls_field = <atc_row_10114>.
             ENDIF.
-            UNASSIGN <atc_row_10115>.
+            UNASSIGN <atc_row_10114>.
           ENDIF.
           IF sy-subrc = 0.
             APPEND ls_field-comp TO rs_query-filter_cols.
@@ -10660,11 +10659,11 @@ CLASS zcl_smd_sql IMPLEMENTATION.
             "selector cannot carry - and dropping the one condition would
             "read the table wider than the program read it.
             ASSIGN it_tok[ lv_where + lv_j + 2 ]
-              TO FIELD-SYMBOL(<atc_row_10154>).
+              TO FIELD-SYMBOL(<atc_row_10153>).
             IF sy-subrc = 0.
-              DATA(lv_raw) = <atc_row_10154>.
+              DATA(lv_raw) = <atc_row_10153>.
             ENDIF.
-            UNASSIGN <atc_row_10154>.
+            UNASSIGN <atc_row_10153>.
             lv_lit = lit_of( EXPORTING i_tok  = lv_raw
                              IMPORTING ev_yes = lv_is_lit ).
             IF lv_is_lit = abap_false.
@@ -10689,18 +10688,18 @@ CLASS zcl_smd_sql IMPLEMENTATION.
           "join, and nothing in front of it in a plain read
           CLEAR ls_field.
           ASSIGN rs_query-fields[ sql = lv_col ]
-            TO FIELD-SYMBOL(<atc_row_10178>).
+            TO FIELD-SYMBOL(<atc_row_10177>).
           IF sy-subrc = 0.
-            ls_field = <atc_row_10178>.
+            ls_field = <atc_row_10177>.
           ENDIF.
-          UNASSIGN <atc_row_10178>.
+          UNASSIGN <atc_row_10177>.
           IF sy-subrc <> 0 AND lv_col NS '~'.
             ASSIGN rs_query-fields[ sql = |{ rs_query-alias }~{ lv_col }| ]
-              TO FIELD-SYMBOL(<atc_row_10180>).
+              TO FIELD-SYMBOL(<atc_row_10179>).
             IF sy-subrc = 0.
-              ls_field = <atc_row_10180>.
+              ls_field = <atc_row_10179>.
             ENDIF.
-            UNASSIGN <atc_row_10180>.
+            UNASSIGN <atc_row_10179>.
             IF sy-subrc = 0.
               ls_cond-sql = ls_field-sql.
             ENDIF.
@@ -10767,9 +10766,9 @@ CLASS zcl_smd_sql IMPLEMENTATION.
 
     CLEAR rr_tab.
     LOOP AT cs_query-fields INTO DATA(ls_field).
-      DATA(atc_pair_10248) = lcl_atc_text=>parts( source = ls_field-sql sep = '~' pair = abap_true ).
-      DATA(lv_alias) = atc_pair_10248[ 1 ].
-      DATA(lv_name) = atc_pair_10248[ 2 ].
+      DATA(atc_pair_10247) = lcl_atc_text=>parts( source = ls_field-sql sep = '~' pair = abap_true ).
+      DATA(lv_alias) = atc_pair_10247[ 1 ].
+      DATA(lv_name) = atc_pair_10247[ 2 ].
       IF lv_name IS INITIAL.
         lv_name = ls_field-sql.
       ENDIF.
@@ -10816,8 +10815,8 @@ CLASS zcl_smd_sql IMPLEMENTATION.
     DATA lt_col TYPE string_table.
     LOOP AT it_cond INTO DATA(ls_cond).
       ASSIGN lt_col[ table_line = ls_cond-sql ]
-        TO FIELD-SYMBOL(<atc_row_10294>).
-      UNASSIGN <atc_row_10294>.
+        TO FIELD-SYMBOL(<atc_row_10293>).
+      UNASSIGN <atc_row_10293>.
       IF sy-subrc <> 0.
         APPEND ls_cond-sql TO lt_col.
       ENDIF.
@@ -10947,11 +10946,11 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
     "CLEAR mv_step.
 
     ASSIGN io_debugger->mo_window->mt_source[ include = i_program ]
-      TO FIELD-SYMBOL(<atc_row_10439>).
+      TO FIELD-SYMBOL(<atc_row_10438>).
     IF sy-subrc = 0.
-      DATA(source) = <atc_row_10439>.
+      DATA(source) = <atc_row_10438>.
     ENDIF.
-    UNASSIGN <atc_row_10439>.
+    UNASSIGN <atc_row_10438>.
     IF sy-subrc <> 0.
 
       source-source = cl_ci_source_include=>create( p_name = i_program ).
@@ -10966,20 +10965,20 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
             collecting TYPE abap_bool.
       LOOP AT o_scan->statements INTO DATA(decl_stmt).
         ASSIGN o_scan->tokens[ decl_stmt-from ]
-          TO FIELD-SYMBOL(<atc_row_10453>).
+          TO FIELD-SYMBOL(<atc_row_10452>).
         IF sy-subrc = 0.
-          DATA(decl_token) = <atc_row_10453>.
+          DATA(decl_token) = <atc_row_10452>.
         ENDIF.
-        UNASSIGN <atc_row_10453>.
+        UNASSIGN <atc_row_10452>.
         DATA(decl_kw) = decl_token-str.
         IF decl_kw = 'METHOD' OR decl_kw = 'FORM'.
           decl_kind = decl_kw.
           ASSIGN o_scan->tokens[ decl_stmt-from + 1 ]
-            TO FIELD-SYMBOL(<atc_row_10457>).
+            TO FIELD-SYMBOL(<atc_row_10456>).
           IF sy-subrc = 0.
-            decl_token = <atc_row_10457>.
+            decl_token = <atc_row_10456>.
           ENDIF.
-          UNASSIGN <atc_row_10457>.
+          UNASSIGN <atc_row_10456>.
           decl_event = decl_token-str.
         ELSEIF decl_kw = 'ENDMETHOD' OR decl_kw = 'ENDFORM'.
           CLEAR: decl_event, decl_kind.
@@ -10990,11 +10989,11 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
         declared-eventtype = decl_kind.
         declared-eventname = decl_event.
         ASSIGN o_scan->tokens[ decl_stmt-from + 1 ]
-          TO FIELD-SYMBOL(<atc_row_10467>).
+          TO FIELD-SYMBOL(<atc_row_10466>).
         IF sy-subrc = 0.
-          decl_token = <atc_row_10467>.
+          decl_token = <atc_row_10466>.
         ENDIF.
-        UNASSIGN <atc_row_10467>.
+        UNASSIGN <atc_row_10466>.
         declared-name = decl_token-str.
         CHECK declared-name <> 'BEGIN' AND declared-name <> 'END'.
         LOOP AT o_scan->tokens INTO decl_token FROM decl_stmt-from + 2 TO decl_stmt-to.
@@ -11050,21 +11049,21 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
         token-name = kw.
         token-index = o_procedure->statement_index.
         ASSIGN o_scan->statements[ o_procedure->statement_index ]
-          TO FIELD-SYMBOL(<atc_row_10522>).
+          TO FIELD-SYMBOL(<atc_row_10521>).
         IF sy-subrc = 0.
-          DATA(statement) = <atc_row_10522>.
+          DATA(statement) = <atc_row_10521>.
         ENDIF.
-        UNASSIGN <atc_row_10522>.
+        UNASSIGN <atc_row_10521>.
         IF sy-subrc <> 0.
           EXIT.
         ENDIF.
 
         ASSIGN o_scan->tokens[ statement-from ]
-          TO FIELD-SYMBOL(<atc_row_10527>).
+          TO FIELD-SYMBOL(<atc_row_10526>).
         IF sy-subrc = 0.
-          DATA(scan_token) = <atc_row_10527>.
+          DATA(scan_token) = <atc_row_10526>.
         ENDIF.
-        UNASSIGN <atc_row_10527>.
+        UNASSIGN <atc_row_10526>.
         token-line = calculated_var-line = composed_var-line = scan_token-row.
 
         DATA new TYPE xfeld.
@@ -11088,8 +11087,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
           CLEAR: eventtype, eventname, int_table.
           IF param-param IS INITIAL. "No params - save empty row if no params
             ASSIGN source-t_params[ event = param-event name = param-name ]
-              TO FIELD-SYMBOL(<atc_row_10550>).
-            UNASSIGN <atc_row_10550>.
+              TO FIELD-SYMBOL(<atc_row_10549>).
+            UNASSIGN <atc_row_10549>.
             IF sy-subrc <> 0.
               CLEAR: param-type, param-direction.
               APPEND param TO source-t_params.
@@ -11296,8 +11295,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
                     IF call IS NOT INITIAL.
                       call-outer = temp.
                       ASSIGN token-tt_calls[ event = call-event name = call-name outer = call-outer ]
-                        TO FIELD-SYMBOL(<atc_row_10746>).
-                      UNASSIGN <atc_row_10746>.
+                        TO FIELD-SYMBOL(<atc_row_10745>).
+                      UNASSIGN <atc_row_10745>.
                       IF sy-subrc <> 0.
                         APPEND call TO token-tt_calls.
                       ENDIF.
@@ -11318,8 +11317,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
                   IF NOT temp  CO '0123456789. '.
                     call-outer = temp.
                     ASSIGN token-tt_calls[ event = call-event name = call-name outer = call-outer ]
-                      TO FIELD-SYMBOL(<atc_row_10766>).
-                    UNASSIGN <atc_row_10766>.
+                      TO FIELD-SYMBOL(<atc_row_10765>).
+                    UNASSIGN <atc_row_10765>.
                     IF sy-subrc <> 0.
                       APPEND call TO token-tt_calls.
                     ENDIF.
@@ -11363,8 +11362,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
                     IF import = abap_true.
                       call-outer = temp.
                       ASSIGN token-tt_calls[ event = call-event name = call-name outer = call-outer ]
-                        TO FIELD-SYMBOL(<atc_row_10807>).
-                      UNASSIGN <atc_row_10807>.
+                        TO FIELD-SYMBOL(<atc_row_10806>).
+                      UNASSIGN <atc_row_10806>.
                       IF sy-subrc <> 0.
                         APPEND call TO token-tt_calls.
                       ENDIF.
@@ -11373,8 +11372,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
                     ELSEIF export = abap_true.
                       call-outer = temp.
                       ASSIGN token-tt_calls[ event = call-event name = call-name outer = call-outer ]
-                        TO FIELD-SYMBOL(<atc_row_10815>).
-                      UNASSIGN <atc_row_10815>.
+                        TO FIELD-SYMBOL(<atc_row_10814>).
+                      UNASSIGN <atc_row_10814>.
                       IF sy-subrc <> 0.
                         APPEND call TO token-tt_calls.
                       ENDIF.
@@ -11471,8 +11470,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
                 IF NOT temp  CO '0123456789. '.
                   call-outer = temp.
                   ASSIGN token-tt_calls[ event = call-event name = call-name outer = call-outer ]
-                    TO FIELD-SYMBOL(<atc_row_10911>).
-                  UNASSIGN <atc_row_10911>.
+                    TO FIELD-SYMBOL(<atc_row_10910>).
+                  UNASSIGN <atc_row_10910>.
                   IF sy-subrc <> 0.
                     APPEND call TO token-tt_calls.
                   ENDIF.
@@ -11487,8 +11486,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
                   IF import = abap_true.
                     call-outer = temp.
                     ASSIGN token-tt_calls[ event = call-event name = call-name outer = call-outer ]
-                      TO FIELD-SYMBOL(<atc_row_10925>).
-                    UNASSIGN <atc_row_10925>.
+                      TO FIELD-SYMBOL(<atc_row_10924>).
+                    UNASSIGN <atc_row_10924>.
                     IF sy-subrc <> 0.
                       APPEND call TO token-tt_calls.
                     ENDIF.
@@ -11498,8 +11497,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
                   ELSEIF export = abap_true.
                     call-outer = temp.
                     ASSIGN token-tt_calls[ event = call-event name = call-name outer = call-outer ]
-                      TO FIELD-SYMBOL(<atc_row_10934>).
-                    UNASSIGN <atc_row_10934>.
+                      TO FIELD-SYMBOL(<atc_row_10933>).
+                    UNASSIGN <atc_row_10933>.
                     IF sy-subrc <> 0.
                       APPEND call TO token-tt_calls.
                     ENDIF.
@@ -11547,8 +11546,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
                   <globals_set>-program = i_program.
                 ENDIF.
                 ASSIGN <globals_set>-mt_fs[ name = change ]
-                  TO FIELD-SYMBOL(<atc_row_10980>).
-                UNASSIGN <atc_row_10980>.
+                  TO FIELD-SYMBOL(<atc_row_10979>).
+                UNASSIGN <atc_row_10979>.
                 IF sy-subrc <> 0.
                   APPEND INITIAL LINE TO  <globals_set>-mt_fs ASSIGNING FIELD-SYMBOL(<gl_fs>).
                   <gl_fs>-name = change.
@@ -11564,8 +11563,8 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
                   <locals_set>-eventtype = eventtype.
                 ENDIF.
                 ASSIGN <locals_set>-mt_fs[ name = change ]
-                  TO FIELD-SYMBOL(<atc_row_10996>).
-                UNASSIGN <atc_row_10996>.
+                  TO FIELD-SYMBOL(<atc_row_10995>).
+                UNASSIGN <atc_row_10995>.
                 IF sy-subrc <> 0.
                   APPEND INITIAL LINE TO <locals_set>-mt_fs ASSIGNING FIELD-SYMBOL(<loc_fs>).
                   <loc_fs>-name = change.
@@ -11588,11 +11587,11 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
       LOOP AT tokens ASSIGNING FIELD-SYMBOL(<s_token>) WHERE tt_calls IS NOT INITIAL.
 
         ASSIGN <s_token>-tt_calls[ 1 ]
-          TO FIELD-SYMBOL(<atc_row_11018>).
+          TO FIELD-SYMBOL(<atc_row_11017>).
         IF sy-subrc = 0.
-          call = <atc_row_11018>.
+          call = <atc_row_11017>.
         ENDIF.
-        UNASSIGN <atc_row_11018>.
+        UNASSIGN <atc_row_11017>.
         DATA(index) = 0.
         LOOP AT source-t_params INTO param WHERE event = call-event AND name = call-name .
           ADD 1 TO index.
@@ -11627,33 +11626,33 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
         DATA(lv_row) = sy-tabix.
         DATA(lv_text) = to_upper( CONV string( lv_raw ) ).
         CHECK lv_text IS NOT INITIAL AND lv_text(1) <> '*'.
-        DATA(atc_pair_11048) = lcl_atc_text=>parts( source = lv_text sep = '"' pair = abap_true ).
-        DATA(lv_code) = atc_pair_11048[ 1 ].
-        DATA(lv_comment) = atc_pair_11048[ 2 ].
+        DATA(atc_pair_11047) = lcl_atc_text=>parts( source = lv_text sep = '"' pair = abap_true ).
+        DATA(lv_code) = atc_pair_11047[ 1 ].
+        DATA(lv_comment) = atc_pair_11047[ 2 ].
         lv_code = condense( lv_code ).
         CHECK lv_code IS NOT INITIAL.
         IF lv_chain IS INITIAL.
           CHECK lv_code CP 'CLEAR:*' OR lv_code CP 'CLEAR :*'.
-          DATA(atc_pair_11053) = lcl_atc_text=>parts( source = lv_code sep = ':' pair = abap_true ).
-          DATA(lv_prefix) = atc_pair_11053[ 1 ].
-          lv_text = atc_pair_11053[ 2 ].
+          DATA(atc_pair_11052) = lcl_atc_text=>parts( source = lv_code sep = ':' pair = abap_true ).
+          DATA(lv_prefix) = atc_pair_11052[ 1 ].
+          lv_text = atc_pair_11052[ 2 ].
           lv_code = lv_text.
           lv_chain = abap_true.
         ENDIF.
         IF lv_code CS '.'.
           CLEAR lv_chain.
-          DATA(atc_pair_11059) = lcl_atc_text=>parts( source = lv_code sep = '.' pair = abap_true ).
-          lv_text = atc_pair_11059[ 1 ].
-          lv_comment = atc_pair_11059[ 2 ].
+          DATA(atc_pair_11058) = lcl_atc_text=>parts( source = lv_code sep = '.' pair = abap_true ).
+          lv_text = atc_pair_11058[ 1 ].
+          lv_comment = atc_pair_11058[ 2 ].
           lv_code = lv_text.
         ENDIF.
         DATA(lt_items) = lcl_atc_text=>parts( source = lv_code sep = ',' ).
         LOOP AT lt_items INTO DATA(lv_item).
           lv_item = condense( lv_item ).
           CHECK lv_item IS NOT INITIAL AND lv_item CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-<>'.
-          DATA(atc_pair_11066) = lcl_atc_text=>parts( source = lv_item sep = '-' pair = abap_true ).
-          DATA(lv_root) = atc_pair_11066[ 1 ].
-          DATA(lv_suffix) = atc_pair_11066[ 2 ].
+          DATA(atc_pair_11065) = lcl_atc_text=>parts( source = lv_item sep = '-' pair = abap_true ).
+          DATA(lv_root) = atc_pair_11065[ 1 ].
+          DATA(lv_suffix) = atc_pair_11065[ 2 ].
           APPEND VALUE #( line = lv_row name = lv_root ) TO source-t_clear.
         ENDLOOP.
       ENDLOOP.
@@ -11669,11 +11668,11 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
             DATA(lv_depth) = lines( lt_heads ).
             IF lv_depth > 0.
               ASSIGN lt_heads[ lv_depth ]
-                TO FIELD-SYMBOL(<atc_row_11081>).
+                TO FIELD-SYMBOL(<atc_row_11080>).
               IF sy-subrc = 0.
-                <op>-loop_head = <atc_row_11081>.
+                <op>-loop_head = <atc_row_11080>.
               ENDIF.
-              UNASSIGN <atc_row_11081>.
+              UNASSIGN <atc_row_11080>.
               IF <op>-name CP 'END*'.
                 DELETE lt_heads INDEX lv_depth.
               ENDIF.
@@ -11987,11 +11986,11 @@ CLASS ZCL_SMD_SEL_OPT IMPLEMENTATION.
 
     IF index IS NOT INITIAL.
       ASSIGN mt_sel_tab[ index ]
-        TO FIELD-SYMBOL(<atc_row_11394>).
+        TO FIELD-SYMBOL(<atc_row_11393>).
       IF sy-subrc = 0.
-        DATA(sel) = <atc_row_11394>.
+        DATA(sel) = <atc_row_11393>.
       ENDIF.
-      UNASSIGN <atc_row_11394>.
+      UNASSIGN <atc_row_11393>.
     ENDIF.
 
     e_object->get_functions( IMPORTING fcodes = DATA(fcodes) ). "Inactivate all standard functions
@@ -12017,11 +12016,11 @@ CLASS ZCL_SMD_SEL_OPT IMPLEMENTATION.
     CHECK es_row_no-row_id IS NOT INITIAL.
 
     ASSIGN mt_sel_tab[ es_row_no-row_id ]
-      TO FIELD-SYMBOL(<atc_row_11419>).
+      TO FIELD-SYMBOL(<atc_row_11418>).
     IF sy-subrc = 0.
-      DATA(sel) = <atc_row_11419>.
+      DATA(sel) = <atc_row_11418>.
     ENDIF.
-    UNASSIGN <atc_row_11419>.
+    UNASSIGN <atc_row_11418>.
     APPEND VALUE #( program = 'SAPLSD_ENTRY' dynpro = '1000' dynbegin = abap_true ) TO it_bdcdata.
     APPEND VALUE #( fnam = 'BDC_OKCODE' fval = 'WB_DISPLAY' ) TO it_bdcdata.
 
@@ -12129,19 +12128,19 @@ CLASS ZCL_SMD_SEL_OPT IMPLEMENTATION.
         TO FIELD-SYMBOL(<tab>).
       ASSIGN COMPONENT <cells>-fieldname OF STRUCTURE <tab> TO <field>.
       ASSIGN mo_debugger->mt_alv_catalog[ fieldname = <tab>-field_label ]
-        TO FIELD-SYMBOL(<atc_row_11524>).
+        TO FIELD-SYMBOL(<atc_row_11523>).
       IF sy-subrc = 0.
-        DATA(cat) = <atc_row_11524>.
+        DATA(cat) = <atc_row_11523>.
       ENDIF.
-      UNASSIGN <atc_row_11524>.
+      UNASSIGN <atc_row_11523>.
 
       IF <field> IS NOT INITIAL AND <cells>-value IS INITIAL.
         ASSIGN <tab>-range[ 2 ]
-          TO FIELD-SYMBOL(<atc_row_11527>).
+          TO FIELD-SYMBOL(<atc_row_11526>).
         IF sy-subrc = 0.
-          DATA(second) = <atc_row_11527>.
+          DATA(second) = <atc_row_11526>.
         ENDIF.
-        UNASSIGN <atc_row_11527>.
+        UNASSIGN <atc_row_11526>.
         IF sy-subrc = 0.
           IF ( <cells>-fieldname = 'LOW' AND <tab>-high IS INITIAL ) OR  ( <cells>-fieldname = 'HIGH' AND <tab>-low IS INITIAL  ).
             DELETE <tab>-range INDEX 1.
@@ -12240,18 +12239,18 @@ CLASS ZCL_SMD_SEL_OPT IMPLEMENTATION.
     mt_sel[] = mt_sel_tab[].
     IF <sel>-element = 'HROBJID'.
       ASSIGN mt_sel_tab[ field_label = 'OTYPE' ]
-        TO FIELD-SYMBOL(<atc_row_11624>).
+        TO FIELD-SYMBOL(<atc_row_11623>).
       IF sy-subrc = 0.
-        DATA(sel) = <atc_row_11624>.
+        DATA(sel) = <atc_row_11623>.
       ENDIF.
-      UNASSIGN <atc_row_11624>.
+      UNASSIGN <atc_row_11623>.
       otype = sel-low.
       ASSIGN mt_sel_tab[ field_label = 'PLVAR' ]
-        TO FIELD-SYMBOL(<atc_row_11626>).
+        TO FIELD-SYMBOL(<atc_row_11625>).
       IF sy-subrc = 0.
-        sel = <atc_row_11626>.
+        sel = <atc_row_11625>.
       ENDIF.
-      UNASSIGN <atc_row_11626>.
+      UNASSIGN <atc_row_11625>.
       IF sy-subrc = 0 AND sel-low IS NOT INITIAL.
         plvar = sel-low.
       ELSE.
@@ -12379,11 +12378,11 @@ CLASS ZCL_SMD_SEL_OPT IMPLEMENTATION.
             OTHERS            = 5.
         IF sy-subrc = 0.
           ASSIGN <tab>-range[ 1 ]
-            TO FIELD-SYMBOL(<atc_row_11752>).
+            TO FIELD-SYMBOL(<atc_row_11751>).
           IF sy-subrc = 0.
-            DATA(range) = <atc_row_11752>.
+            DATA(range) = <atc_row_11751>.
           ENDIF.
-          UNASSIGN <atc_row_11752>.
+          UNASSIGN <atc_row_11751>.
           MOVE-CORRESPONDING range TO <tab>.
           IF <tab>-opti NE 'BT'.
             CLEAR <tab>-high.
@@ -12504,11 +12503,11 @@ CLASS ZCL_SMD_SEL_OPT IMPLEMENTATION.
       DATA(ind) = sy-tabix.
       APPEND INITIAL LINE TO mt_sel_tab ASSIGNING FIELD-SYMBOL(<sel_tab>).
       ASSIGN sel_tab_copy[ field_label = catalog-fieldname ]
-        TO FIELD-SYMBOL(<atc_row_11868>).
+        TO FIELD-SYMBOL(<atc_row_11867>).
       IF sy-subrc = 0.
-        DATA(copy) = <atc_row_11868>.
+        DATA(copy) = <atc_row_11867>.
       ENDIF.
-      UNASSIGN <atc_row_11868>.
+      UNASSIGN <atc_row_11867>.
 
       IF sy-subrc = 0.
         MOVE-CORRESPONDING copy TO <sel_tab>.
@@ -12689,11 +12688,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     IF is_var-cl_leaf IS NOT INITIAL.
       add_obj_nodes( is_var = is_var ).
       ASSIGN mt_classes_leaf[ name = is_var-parent type = is_var-cl_leaf ]
-        TO FIELD-SYMBOL(<atc_row_12048>).
+        TO FIELD-SYMBOL(<atc_row_12047>).
       IF sy-subrc = 0.
-        DATA(leaf) = <atc_row_12048>.
+        DATA(leaf) = <atc_row_12047>.
       ENDIF.
-      UNASSIGN <atc_row_12048>.
+      UNASSIGN <atc_row_12047>.
       IF sy-subrc = 0.
         lv_parent = leaf-key.
       ENDIF.
@@ -12710,11 +12709,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
     IF lv_node IS NOT INITIAL.
       ASSIGN mt_vars[ name = is_var-name ]
-        TO FIELD-SYMBOL(<atc_row_12065>).
+        TO FIELD-SYMBOL(<atc_row_12064>).
       IF sy-subrc = 0.
-        DATA(var) = <atc_row_12065>.
+        DATA(var) = <atc_row_12064>.
       ENDIF.
-      UNASSIGN <atc_row_12065>.
+      UNASSIGN <atc_row_12064>.
       IF sy-subrc = 0.
 
         IF i_check_type IS INITIAL OR is_var-type = var-type.
@@ -12802,11 +12801,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
   METHOD find_var_node.
 
     ASSIGN mt_vars[ name = i_name ]
-      TO FIELD-SYMBOL(<atc_row_12151>).
+      TO FIELD-SYMBOL(<atc_row_12150>).
     IF sy-subrc = 0.
-      DATA(var) = <atc_row_12151>.
+      DATA(var) = <atc_row_12150>.
     ENDIF.
-    UNASSIGN <atc_row_12151>.
+    UNASSIGN <atc_row_12150>.
     IF sy-subrc = 0.
       r_key = var-key.
     ENDIF.
@@ -12848,8 +12847,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
   METHOD delete_node.
 
     ASSIGN mt_vars[ key = i_key ]
-      TO FIELD-SYMBOL(<atc_row_12192>).
-    UNASSIGN <atc_row_12192>.
+      TO FIELD-SYMBOL(<atc_row_12191>).
+    UNASSIGN <atc_row_12191>.
     CHECK sy-subrc = 0.
     purge_node( i_key ).
 
@@ -13025,11 +13024,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     IF is_var-cl_leaf IS NOT INITIAL.
       add_obj_nodes( is_var = is_var ).
       ASSIGN mt_classes_leaf[ name = is_var-parent type = is_var-cl_leaf ]
-        TO FIELD-SYMBOL(<atc_row_12367>).
+        TO FIELD-SYMBOL(<atc_row_12366>).
       IF sy-subrc = 0.
-        DATA(leaf) = <atc_row_12367>.
+        DATA(leaf) = <atc_row_12366>.
       ENDIF.
-      UNASSIGN <atc_row_12367>.
+      UNASSIGN <atc_row_12366>.
       IF sy-subrc = 0.
         key = leaf-key.
       ENDIF.
@@ -13048,11 +13047,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
       IF lv_node IS NOT INITIAL.
         ASSIGN mt_vars[ name = is_var-name ]
-          TO FIELD-SYMBOL(<atc_row_12385>).
+          TO FIELD-SYMBOL(<atc_row_12384>).
         IF sy-subrc = 0.
-          DATA(var) = <atc_row_12385>.
+          DATA(var) = <atc_row_12384>.
         ENDIF.
-        UNASSIGN <atc_row_12385>.
+        UNASSIGN <atc_row_12384>.
         IF sy-subrc = 0.
           IF is_var-type = var-type.
             "the components hang under this node, so the caller needs its
@@ -13168,11 +13167,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
           split TYPE TABLE OF string.
 
     ASSIGN mt_vars[ name = is_var-name ]
-      TO FIELD-SYMBOL(<atc_row_12498>).
+      TO FIELD-SYMBOL(<atc_row_12497>).
     IF sy-subrc = 0.
-      DATA(var) = <atc_row_12498>.
+      DATA(var) = <atc_row_12497>.
     ENDIF.
-    UNASSIGN <atc_row_12498>.
+    UNASSIGN <atc_row_12497>.
     DATA(lv_node) = COND lvc_nkey( WHEN sy-subrc = 0 THEN var-key ).
 
     IF lv_node IS NOT INITIAL AND var-ref = ir_up AND var-instance = is_var-instance.
@@ -13203,11 +13202,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     IF is_var-cl_leaf IS NOT INITIAL.
       add_obj_nodes( is_var = is_var ).
       ASSIGN mt_classes_leaf[ name = is_var-parent type = is_var-cl_leaf ]
-        TO FIELD-SYMBOL(<atc_row_12522>).
+        TO FIELD-SYMBOL(<atc_row_12521>).
       IF sy-subrc = 0.
-        DATA(leaf) = <atc_row_12522>.
+        DATA(leaf) = <atc_row_12521>.
       ENDIF.
-      UNASSIGN <atc_row_12522>.
+      UNASSIGN <atc_row_12521>.
       IF sy-subrc = 0.
         key = leaf-key.
       ENDIF.
@@ -13283,24 +13282,24 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
 
     IF is_var-instance NE '{A:initial}'.
       ASSIGN mo_debugger->mo_window->mt_source[ include = mo_debugger->ms_stack-include ]
-        TO FIELD-SYMBOL(<atc_row_12597>).
+        TO FIELD-SYMBOL(<atc_row_12596>).
       IF sy-subrc = 0.
-        DATA(source) = <atc_row_12597>.
+        DATA(source) = <atc_row_12596>.
       ENDIF.
-      UNASSIGN <atc_row_12597>.
+      UNASSIGN <atc_row_12596>.
       ASSIGN source-tt_tabs[ name      = is_var-short eventtype = mo_debugger->ms_stack-eventtype eventname = mo_debugger->ms_stack-eventname ]
-        TO FIELD-SYMBOL(<atc_row_12599>).
+        TO FIELD-SYMBOL(<atc_row_12598>).
       IF sy-subrc = 0.
-        DATA(tab) = <atc_row_12599>.
+        DATA(tab) = <atc_row_12598>.
       ENDIF.
-      UNASSIGN <atc_row_12599>.
+      UNASSIGN <atc_row_12598>.
       IF sy-subrc <> 0.
         ASSIGN source-tt_tabs[ name = is_var-short eventtype = space eventname = space ]
-          TO FIELD-SYMBOL(<atc_row_12603>).
+          TO FIELD-SYMBOL(<atc_row_12602>).
         IF sy-subrc = 0.
-          tab = <atc_row_12603>.
+          tab = <atc_row_12602>.
         ENDIF.
-        UNASSIGN <atc_row_12603>.
+        UNASSIGN <atc_row_12602>.
       ENDIF.
       IF sy-subrc <> 0.
         split = lcl_atc_text=>parts( source = o_table_descr->absolute_name sep = '\TYPE=' ).
@@ -13320,11 +13319,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     ASSIGN ir_up->* TO FIELD-SYMBOL(<new_value>).
 
     ASSIGN mt_vars[ name = is_var-name ]
-      TO FIELD-SYMBOL(<atc_row_12623>).
+      TO FIELD-SYMBOL(<atc_row_12622>).
     IF sy-subrc = 0.
-      DATA(var) = <atc_row_12623>.
+      DATA(var) = <atc_row_12622>.
     ENDIF.
-    UNASSIGN <atc_row_12623>.
+    UNASSIGN <atc_row_12622>.
     DATA(lv_node) = find_var_node( is_var-name ).
 
     IF lv_node IS NOT INITIAL.
@@ -13373,11 +13372,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     IF is_var-cl_leaf IS NOT INITIAL.
       add_obj_nodes( is_var = is_var ).
       ASSIGN mt_classes_leaf[ name = is_var-parent type = is_var-cl_leaf ]
-        TO FIELD-SYMBOL(<atc_row_12670>).
+        TO FIELD-SYMBOL(<atc_row_12669>).
       IF sy-subrc = 0.
-        DATA(leaf) = <atc_row_12670>.
+        DATA(leaf) = <atc_row_12669>.
       ENDIF.
-      UNASSIGN <atc_row_12670>.
+      UNASSIGN <atc_row_12669>.
       IF sy-subrc = 0.
         key = leaf-key.
       ENDIF.
@@ -13479,11 +13478,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     ENDIF.
 
     ASSIGN mt_vars[ path = is_var-parent ]
-      TO FIELD-SYMBOL(<atc_row_12771>).
+      TO FIELD-SYMBOL(<atc_row_12770>).
     IF sy-subrc = 0.
-      DATA(var) = <atc_row_12771>.
+      DATA(var) = <atc_row_12770>.
     ENDIF.
-    UNASSIGN <atc_row_12771>.
+    UNASSIGN <atc_row_12770>.
 
     e_root_key = insert_node( i_parent = var-key
                               i_rel    = cl_gui_column_tree=>relat_last_child
@@ -13515,8 +13514,8 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     ENDLOOP.
 
     ASSIGN mo_debugger->mt_state[ name = i_full_name ]
-      TO FIELD-SYMBOL(<atc_row_12802>).
-    UNASSIGN <atc_row_12802>.
+      TO FIELD-SYMBOL(<atc_row_12801>).
+    UNASSIGN <atc_row_12801>.
     IF sy-subrc = 0.
 
       purge_node( find_var_node( i_full_name ) ).
@@ -13560,18 +13559,18 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
     CONSTANTS c_mask TYPE x VALUE '01'.
 
     ASSIGN mt_vars[ key = node_key ]
-      TO FIELD-SYMBOL(<atc_row_12845>).
+      TO FIELD-SYMBOL(<atc_row_12844>).
     IF sy-subrc = 0.
-      DATA(var) = <atc_row_12845>.
+      DATA(var) = <atc_row_12844>.
     ENDIF.
-    UNASSIGN <atc_row_12845>.
+    UNASSIGN <atc_row_12844>.
     CHECK sy-subrc = 0 AND var-name IS NOT INITIAL.
 
     DATA(lv_name) = CONV string( var-name ).
 
     ASSIGN mo_debugger->mt_selected_var[ name = lv_name ]
-      TO FIELD-SYMBOL(<atc_row_12850>).
-    UNASSIGN <atc_row_12850>.
+      TO FIELD-SYMBOL(<atc_row_12849>).
+    UNASSIGN <atc_row_12849>.
     IF sy-subrc = 0.
       DELETE mo_debugger->mt_selected_var WHERE name = lv_name.
       paint_var( i_name = lv_name i_style = cl_gui_column_tree=>style_default ).
@@ -13597,11 +13596,11 @@ CLASS zcl_smd_rtti_tree IMPLEMENTATION.
   METHOD open_value.
 
     ASSIGN mt_vars[ key = i_node_key ]
-      TO FIELD-SYMBOL(<atc_row_12875>).
+      TO FIELD-SYMBOL(<atc_row_12874>).
     IF sy-subrc = 0.
-      DATA(var) = <atc_row_12875>.
+      DATA(var) = <atc_row_12874>.
     ENDIF.
-    UNASSIGN <atc_row_12875>.
+    UNASSIGN <atc_row_12874>.
     CHECK sy-subrc = 0 AND var-name IS NOT INITIAL AND var-ref IS BOUND.
 
     DATA(lv_name) = CONV string( var-name ).
@@ -13761,8 +13760,8 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
     DATA lv_from TYPE i.
 
     ASSIGN it_statements[ line = i_line ]
-      TO FIELD-SYMBOL(<atc_row_13034>).
-    UNASSIGN <atc_row_13034>.
+      TO FIELD-SYMBOL(<atc_row_13033>).
+    UNASSIGN <atc_row_13033>.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
@@ -13821,19 +13820,19 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
     "form %_ROOT of the database on it. Nothing is called remotely there: the
     "levels are those of the debugger.
     ASSIGN it_stack[ lv_index ]
-      TO FIELD-SYMBOL(<atc_row_13092>).
+      TO FIELD-SYMBOL(<atc_row_13091>).
     IF sy-subrc = 0.
-      ls_frame = <atc_row_13092>.
+      ls_frame = <atc_row_13091>.
     ENDIF.
-    UNASSIGN <atc_row_13092>.
+    UNASSIGN <atc_row_13091>.
     IF lv_index > 1 AND ls_frame-program <> c_server AND ls_frame-eventname = 'SYSTEM-EXIT'.
       lv_root = |{ ls_frame-program }/{ ls_frame-eventtype }/{ ls_frame-eventname }|.
       ASSIGN it_stack[ lv_index - 1 ]
-        TO FIELD-SYMBOL(<atc_row_13095>).
+        TO FIELD-SYMBOL(<atc_row_13094>).
       IF sy-subrc = 0.
-        ls_frame = <atc_row_13095>.
+        ls_frame = <atc_row_13094>.
       ENDIF.
-      UNASSIGN <atc_row_13095>.
+      UNASSIGN <atc_row_13094>.
       IF ls_frame-eventtype = 'FORM' AND ls_frame-eventname = '%_ROOT'.
         lv_database = abap_true.
         lv_lowest = lv_index.
@@ -13844,11 +13843,11 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
     ENDIF.
     WHILE lv_index > 0.
       ASSIGN it_stack[ lv_index ]
-        TO FIELD-SYMBOL(<atc_row_13105>).
+        TO FIELD-SYMBOL(<atc_row_13104>).
       IF sy-subrc = 0.
-        ls_frame = <atc_row_13105>.
+        ls_frame = <atc_row_13104>.
       ENDIF.
-      UNASSIGN <atc_row_13105>.
+      UNASSIGN <atc_row_13104>.
       IF ls_frame-program = c_server OR ls_frame-include = '<SYSINI>' OR ls_frame-eventname = 'SYSTEM-EXIT'.
         lv_remote = abap_true.
         mv_server = ls_frame-stacklevel.
@@ -13871,11 +13870,11 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
 
     IF lv_root IS INITIAL OR lv_root <> mv_root.
       ASSIGN mt_waiting[ root = lv_root ]
-        TO FIELD-SYMBOL(<atc_row_13127>).
+        TO FIELD-SYMBOL(<atc_row_13126>).
       IF sy-subrc = 0.
-        ls_waiting = <atc_row_13127>.
+        ls_waiting = <atc_row_13126>.
       ENDIF.
-      UNASSIGN <atc_row_13127>.
+      UNASSIGN <atc_row_13126>.
       IF sy-subrc = 0.
         "back in a session that was waiting
         lv_index = sy-tabix.
@@ -13919,11 +13918,11 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
     ENDIF.
     IF lv_root IS NOT INITIAL.
       ASSIGN it_stack[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_13170>).
+        TO FIELD-SYMBOL(<atc_row_13169>).
       IF sy-subrc = 0.
-        ls_frame = <atc_row_13170>.
+        ls_frame = <atc_row_13169>.
       ENDIF.
-      UNASSIGN <atc_row_13170>.
+      UNASSIGN <atc_row_13169>.
       mv_top = level( ls_frame-stacklevel ).
     ENDIF.
 
@@ -13947,11 +13946,11 @@ CLASS zcl_smd_rfc_stack IMPLEMENTATION.
       RETURN.
     ENDIF.
     ASSIGN mt_waiting[ lines( mt_waiting ) ]
-      TO FIELD-SYMBOL(<atc_row_13193>).
+      TO FIELD-SYMBOL(<atc_row_13192>).
     IF sy-subrc = 0.
-      ls_waiting = <atc_row_13193>.
+      ls_waiting = <atc_row_13192>.
     ENDIF.
-    UNASSIGN <atc_row_13193>.
+    UNASSIGN <atc_row_13192>.
     rv_level = i_level - mv_server.
     IF rv_level < 1.
       rv_level = 1.
@@ -14142,16 +14141,16 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       "a stop the recording read no values at only carries the value from
       "before: the change was made later than it
       ASSIGN mo_debugger->mt_vars_hist[ step = ls_step-step ]
-        TO FIELD-SYMBOL(<atc_row_13381>).
-      UNASSIGN <atc_row_13381>.
+        TO FIELD-SYMBOL(<atc_row_13380>).
+      UNASSIGN <atc_row_13380>.
       "the stop names only the routine; the class it belongs to is in the
       "program name of its pool, and two modifiers answering one interface
       "are told apart by nothing else
       DATA(lv_owner) = CONV string( ls_step-eventname ).
       IF ls_step-eventtype = 'METHOD' AND ls_step-program CS '='.
-        DATA(atc_pair_13388) = lcl_atc_text=>parts( source = ls_step-program sep = '=' pair = abap_true ).
-        DATA(lv_class) = atc_pair_13388[ 1 ].
-        DATA(lv_pool) = atc_pair_13388[ 2 ].
+        DATA(atc_pair_13387) = lcl_atc_text=>parts( source = ls_step-program sep = '=' pair = abap_true ).
+        DATA(lv_class) = atc_pair_13387[ 1 ].
+        DATA(lv_pool) = atc_pair_13387[ 2 ].
         CLEAR lv_pool.
         IF lv_class IS NOT INITIAL.
           lv_owner = |{ lv_class }=>{ ls_step-eventname }|.
@@ -14171,24 +14170,24 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
   ENDMETHOD.
   METHOD depth_of.
-    DATA(atc_steps_13408) = steps( ).
-    ASSIGN atc_steps_13408[ index = i_index ]
-      TO FIELD-SYMBOL(<atc_row_13408>).
+    DATA(atc_steps_13407) = steps( ).
+    ASSIGN atc_steps_13407[ index = i_index ]
+      TO FIELD-SYMBOL(<atc_row_13407>).
     IF sy-subrc = 0.
-      DATA(ls_step) = <atc_row_13408>.
+      DATA(ls_step) = <atc_row_13407>.
     ENDIF.
-    UNASSIGN <atc_row_13408>.
+    UNASSIGN <atc_row_13407>.
     IF sy-subrc = 0.
       rv_depth = ls_step-depth.
     ENDIF.
   ENDMETHOD.
   METHOD int.
     ASSIGN mt_int[ node-id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_13414>).
+      TO FIELD-SYMBOL(<atc_row_13413>).
     IF sy-subrc = 0.
-      rs_int = <atc_row_13414>.
+      rs_int = <atc_row_13413>.
     ENDIF.
-    UNASSIGN <atc_row_13414>.
+    UNASSIGN <atc_row_13413>.
   ENDMETHOD.
   METHOD has_values.
     rv_yes = mv_values.
@@ -14220,11 +14219,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       lv_index = lines( lt_step ).
     ENDIF.
     ASSIGN lt_step[ index = lv_index ]
-      TO FIELD-SYMBOL(<atc_row_13445>).
+      TO FIELD-SYMBOL(<atc_row_13444>).
     IF sy-subrc = 0.
-      DATA(ls_at) = <atc_row_13445>.
+      DATA(ls_at) = <atc_row_13444>.
     ENDIF.
-    UNASSIGN <atc_row_13445>.
+    UNASSIGN <atc_row_13444>.
     CHECK sy-subrc = 0.
 
     DATA(lv_name) = to_upper( condense( i_name ) ).
@@ -14370,13 +14369,13 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   ENDMETHOD.
   METHOD stmt_at.
 
-    DATA(atc_steps_13591) = steps( ).
-    ASSIGN atc_steps_13591[ index = i_index ]
-      TO FIELD-SYMBOL(<atc_row_13591>).
+    DATA(atc_steps_13590) = steps( ).
+    ASSIGN atc_steps_13590[ index = i_index ]
+      TO FIELD-SYMBOL(<atc_row_13590>).
     IF sy-subrc = 0.
-      DATA(ls_step) = <atc_row_13591>.
+      DATA(ls_step) = <atc_row_13590>.
     ENDIF.
-    UNASSIGN <atc_row_13591>.
+    UNASSIGN <atc_row_13590>.
     CHECK sy-subrc = 0.
     CHECK ls_step-include IS NOT INITIAL.
 
@@ -14386,8 +14385,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       "no source for the include: the pane says its statements are shown by
       "line
       ASSIGN mt_said[ table_line = ls_step-include ]
-        TO FIELD-SYMBOL(<atc_row_13600>).
-      UNASSIGN <atc_row_13600>.
+        TO FIELD-SYMBOL(<atc_row_13599>).
+      UNASSIGN <atc_row_13599>.
       IF sy-subrc <> 0.
         APPEND CONV string( ls_step-include ) TO mt_said.
       ENDIF.
@@ -14418,8 +14417,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(ls_stmt) = stmt_at( i_index - 1 ).
     CHECK ls_stmt IS NOT INITIAL.
     ASSIGN ls_stmt-binds[ formal = mo_stmt->head( i_name ) ]
-      TO FIELD-SYMBOL(<atc_row_13631>).
-    UNASSIGN <atc_row_13631>.
+      TO FIELD-SYMBOL(<atc_row_13630>).
+    UNASSIGN <atc_row_13630>.
     rv_yes = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
@@ -14470,11 +14469,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ENDIF.
 
     ASSIGN lt_step[ step = lv_step ]
-      TO FIELD-SYMBOL(<atc_row_13682>).
+      TO FIELD-SYMBOL(<atc_row_13681>).
     IF sy-subrc = 0.
-      DATA(ls_seen) = <atc_row_13682>.
+      DATA(ls_seen) = <atc_row_13681>.
     ENDIF.
-    UNASSIGN <atc_row_13682>.
+    UNASSIGN <atc_row_13681>.
     CHECK sy-subrc = 0.
     DATA(lv_seen) = ls_seen-index.
     note( i_to    = |{ ls_seen-include }:{ ls_seen-line }|
@@ -14493,20 +14492,20 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "before: the change was made after the last stop that was read, by the
     "last statement since then that writes the name
     ASSIGN lt_step[ index = lv_made ]
-      TO FIELD-SYMBOL(<atc_row_13700>).
+      TO FIELD-SYMBOL(<atc_row_13699>).
     IF sy-subrc = 0.
-      DATA(ls_made) = <atc_row_13700>.
+      DATA(ls_made) = <atc_row_13699>.
     ENDIF.
-    UNASSIGN <atc_row_13700>.
+    UNASSIGN <atc_row_13699>.
     IF sy-subrc = 0 AND ls_made-read = abap_false.
       DATA(lv_last) = lv_made.
       WHILE lv_last > 1.
         ASSIGN lt_step[ index = lv_last ]
-          TO FIELD-SYMBOL(<atc_row_13704>).
+          TO FIELD-SYMBOL(<atc_row_13703>).
         IF sy-subrc = 0.
-          DATA(ls_back) = <atc_row_13704>.
+          DATA(ls_back) = <atc_row_13703>.
         ENDIF.
-        UNASSIGN <atc_row_13704>.
+        UNASSIGN <atc_row_13703>.
         IF sy-subrc <> 0 OR ls_back-read = abap_true.
           EXIT.
         ENDIF.
@@ -14584,28 +14583,28 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     IF lv_entry >= 1 AND lv_entry < lv_made - 1
       AND depth_of( lv_entry ) = depth_of( lv_made ).
       ASSIGN lt_step[ index = lv_entry ]
+        TO FIELD-SYMBOL(<atc_row_13780>).
+      IF sy-subrc = 0.
+        DATA(ls_entry) = <atc_row_13780>.
+      ENDIF.
+      UNASSIGN <atc_row_13780>.
+      ASSIGN lt_step[ index = lv_made ]
         TO FIELD-SYMBOL(<atc_row_13781>).
       IF sy-subrc = 0.
-        DATA(ls_entry) = <atc_row_13781>.
+        DATA(ls_here) = <atc_row_13781>.
       ENDIF.
       UNASSIGN <atc_row_13781>.
-      ASSIGN lt_step[ index = lv_made ]
-        TO FIELD-SYMBOL(<atc_row_13782>).
-      IF sy-subrc = 0.
-        DATA(ls_here) = <atc_row_13782>.
-      ENDIF.
-      UNASSIGN <atc_row_13782>.
       IF ls_entry-include = ls_here-include AND ls_entry-line = ls_here-line.
         lv_made = lv_entry.
       ENDIF.
     ENDIF.
 
     ASSIGN lt_step[ index = lv_made ]
-      TO FIELD-SYMBOL(<atc_row_13788>).
+      TO FIELD-SYMBOL(<atc_row_13787>).
     IF sy-subrc = 0.
-      DATA(ls_pick) = <atc_row_13788>.
+      DATA(ls_pick) = <atc_row_13787>.
     ENDIF.
-    UNASSIGN <atc_row_13788>.
+    UNASSIGN <atc_row_13787>.
     DATA(ls_how) = stmt_at( lv_made ).
     note( i_to    = |{ ls_pick-include }:{ ls_pick-line }|
           i_step  = |{ ls_pick-step }|
@@ -14676,22 +14675,22 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_want) = value_at( i_name = i_name i_index = i_seen ).
 
     ASSIGN lt_step[ index = lv_inside ]
-      TO FIELD-SYMBOL(<atc_row_13858>).
+      TO FIELD-SYMBOL(<atc_row_13857>).
     IF sy-subrc = 0.
-      DATA(ls_inside) = <atc_row_13858>.
+      DATA(ls_inside) = <atc_row_13857>.
     ENDIF.
-    UNASSIGN <atc_row_13858>.
+    UNASSIGN <atc_row_13857>.
     CHECK sy-subrc = 0.
 
     DATA(lv_head) = mo_stmt->head( i_name ).
     DATA(lv_history_idx) = lines( mo_debugger->mt_vars_hist ).
     WHILE lv_history_idx > 0.
       ASSIGN mo_debugger->mt_vars_hist[ lv_history_idx ]
-        TO FIELD-SYMBOL(<atc_row_13864>).
+        TO FIELD-SYMBOL(<atc_row_13863>).
       IF sy-subrc = 0.
-        DATA(ls_hist) = <atc_row_13864>.
+        DATA(ls_hist) = <atc_row_13863>.
       ENDIF.
-      UNASSIGN <atc_row_13864>.
+      UNASSIGN <atc_row_13863>.
       SUBTRACT 1 FROM lv_history_idx.
       CHECK ls_hist-step <= ls_inside-step.
 
@@ -14751,11 +14750,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_memo) = |{ to_upper( i_name ) }~@~{ lv_upto }|
                  && |~@~{ i_forced_made }~@~{ i_forced_value }|.
     ASSIGN mt_memo[ key = lv_memo ]
-      TO FIELD-SYMBOL(<atc_row_13923>).
+      TO FIELD-SYMBOL(<atc_row_13922>).
     IF sy-subrc = 0.
-      DATA(ls_memo) = <atc_row_13923>.
+      DATA(ls_memo) = <atc_row_13922>.
     ENDIF.
-    UNASSIGN <atc_row_13923>.
+    UNASSIGN <atc_row_13922>.
     IF sy-subrc = 0.
       DATA(ls_was) = int( ls_memo-id ).
       ls_int-rhs                = ls_was-rhs.
@@ -14808,8 +14807,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_halt) = ``.
     IF lv_found = abap_true.
       ASSIGN it_walked[ table_line = lv_guard ]
-        TO FIELD-SYMBOL(<atc_row_13975>).
-      UNASSIGN <atc_row_13975>.
+        TO FIELD-SYMBOL(<atc_row_13974>).
+      UNASSIGN <atc_row_13974>.
       IF sy-subrc = 0.
         lv_halt = `above`.
       ENDIF.
@@ -14849,11 +14848,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ENDIF.
 
     ASSIGN lt_step[ index = lv_made ]
-      TO FIELD-SYMBOL(<atc_row_14014>).
+      TO FIELD-SYMBOL(<atc_row_14013>).
     IF sy-subrc = 0.
-      DATA(ls_made) = <atc_row_14014>.
+      DATA(ls_made) = <atc_row_14013>.
     ENDIF.
-    UNASSIGN <atc_row_14014>.
+    UNASSIGN <atc_row_14013>.
     DATA(ls_stmt) = stmt_at( lv_made ).
 
     ls_int-node-include  = ls_made-include.
@@ -14945,11 +14944,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       DATA(lv_pmode) = ``.
       DATA(lv_guess) = abap_false.
       ASSIGN ls_stmt-binds[ formal = lv_head ]
-        TO FIELD-SYMBOL(<atc_row_14105>).
+        TO FIELD-SYMBOL(<atc_row_14104>).
       IF sy-subrc = 0.
-        DATA(ls_bind) = <atc_row_14105>.
+        DATA(ls_bind) = <atc_row_14104>.
       ENDIF.
-      UNASSIGN <atc_row_14105>.
+      UNASSIGN <atc_row_14104>.
       IF sy-subrc = 0.
         lv_carry = ls_bind-actual.
         lv_pmode = ls_bind-mode.
@@ -15096,8 +15095,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_whole) = abap_false.
     IF lv_part IS NOT INITIAL.
       ASSIGN ls_stmt-targets[ table_line = lv_head ]
-        TO FIELD-SYMBOL(<atc_row_14251>).
-      UNASSIGN <atc_row_14251>.
+        TO FIELD-SYMBOL(<atc_row_14250>).
+      UNASSIGN <atc_row_14250>.
       lv_whole = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
     ENDIF.
 
@@ -15122,8 +15121,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       DATA(lv_passed) = abap_false.
       IF lv_bok = abap_true AND ls_stmt-call = abap_true.
         ASSIGN ls_stmt-binds[ actual = lv_read ]
-          TO FIELD-SYMBOL(<atc_row_14275>).
-        UNASSIGN <atc_row_14275>.
+          TO FIELD-SYMBOL(<atc_row_14274>).
+        UNASSIGN <atc_row_14274>.
         IF sy-subrc = 0.
           lv_passed = abap_true.
         ELSEIF ls_stmt-binds IS INITIAL AND lines( ls_stmt-reads ) = 1.
@@ -15193,11 +15192,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_i) = lines( mt_shown ).
     WHILE lv_i >= 1.
       ASSIGN mt_shown[ lv_i ]
-        TO FIELD-SYMBOL(<atc_row_14342>).
+        TO FIELD-SYMBOL(<atc_row_14341>).
       IF sy-subrc = 0.
-        DATA(ls_node) = <atc_row_14342>.
+        DATA(ls_node) = <atc_row_14341>.
       ENDIF.
-      UNASSIGN <atc_row_14342>.
+      UNASSIGN <atc_row_14341>.
 
       "what the line says of itself - the statement it is drawn from, and
       "the name it carries beside that statement's own
@@ -15215,20 +15214,20 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       DATA(lt_kid) = kids( ls_node-id ).
       LOOP AT lt_kid INTO DATA(lv_kid).
         ASSIGN rt_sign[ id = lv_kid ]
-          TO FIELD-SYMBOL(<atc_row_14359>).
+          TO FIELD-SYMBOL(<atc_row_14358>).
         IF sy-subrc = 0.
-          DATA(ls_kid) = <atc_row_14359>.
+          DATA(ls_kid) = <atc_row_14358>.
         ENDIF.
-        UNASSIGN <atc_row_14359>.
+        UNASSIGN <atc_row_14358>.
         IF sy-subrc = 0.
           lv_kids = |{ lv_kids }~#~{ ls_kid-sign }|.
         ENDIF.
         ASSIGN mt_shown[ id = lv_kid ]
-          TO FIELD-SYMBOL(<atc_row_14363>).
+          TO FIELD-SYMBOL(<atc_row_14362>).
         IF sy-subrc = 0.
-          DATA(ls_under) = <atc_row_14363>.
+          DATA(ls_under) = <atc_row_14362>.
         ENDIF.
-        UNASSIGN <atc_row_14363>.
+        UNASSIGN <atc_row_14362>.
         IF sy-subrc = 0.
           lv_akids = |{ lv_akids }~#~|
             && |{ COND i( WHEN ls_under-same_as > 0
@@ -15246,11 +15245,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   METHOD kids.
 
     ASSIGN mt_shown[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_14380>).
+      TO FIELD-SYMBOL(<atc_row_14379>).
     IF sy-subrc = 0.
-      DATA(ls_node) = <atc_row_14380>.
+      DATA(ls_node) = <atc_row_14379>.
     ENDIF.
-    UNASSIGN <atc_row_14380>.
+    UNASSIGN <atc_row_14379>.
 
     "the partner's children made the value; they come first
     IF sy-subrc = 0 AND ls_node-fold_id > 0.
@@ -15270,11 +15269,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
   METHOD drawn.
 
     ASSIGN mt_shown[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_14399>).
+      TO FIELD-SYMBOL(<atc_row_14398>).
     IF sy-subrc = 0.
-      rs_node = <atc_row_14399>.
+      rs_node = <atc_row_14398>.
     ENDIF.
-    UNASSIGN <atc_row_14399>.
+    UNASSIGN <atc_row_14398>.
     IF sy-subrc <> 0.
       "not in the shown tree: its statement still stands in MT_INT
       rs_node = int( i_id )-node.
@@ -15282,11 +15281,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     ENDIF.
     CHECK rs_node-fold_id > 0.
     ASSIGN mt_shown[ id = rs_node-fold_id ]
-      TO FIELD-SYMBOL(<atc_row_14406>).
+      TO FIELD-SYMBOL(<atc_row_14405>).
     IF sy-subrc = 0.
-      DATA(ls_partner) = <atc_row_14406>.
+      DATA(ls_partner) = <atc_row_14405>.
     ENDIF.
-    UNASSIGN <atc_row_14406>.
+    UNASSIGN <atc_row_14405>.
     CHECK sy-subrc = 0.
     rs_node = ls_partner.
 
@@ -15315,11 +15314,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     LOOP AT lt_kid INTO DATA(lv_kid).
 
       ASSIGN it_sign[ id = lv_kid ]
-        TO FIELD-SYMBOL(<atc_row_14433>).
+        TO FIELD-SYMBOL(<atc_row_14432>).
       IF sy-subrc = 0.
-        DATA(ls_kid) = <atc_row_14433>.
+        DATA(ls_kid) = <atc_row_14432>.
       ENDIF.
-      UNASSIGN <atc_row_14433>.
+      UNASSIGN <atc_row_14432>.
 
       "the very same line stands under this one already
       INSERT ls_kid-sign INTO TABLE lt_here.
@@ -15347,11 +15346,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         DATA(lv_key) = |{ ls_draw-include }~@~{ ls_draw-line }|
                     && |~@~{ ls_draw-stop }~@~{ ls_draw-text }~@~{ ls_kid-akids }|.
         ASSIGN lt_stmt[ key = lv_key ]
-          TO FIELD-SYMBOL(<atc_row_14460>).
+          TO FIELD-SYMBOL(<atc_row_14459>).
         IF sy-subrc = 0.
-          DATA(ls_stmt) = <atc_row_14460>.
+          DATA(ls_stmt) = <atc_row_14459>.
         ENDIF.
-        UNASSIGN <atc_row_14460>.
+        UNASSIGN <atc_row_14459>.
         IF sy-subrc = 0.
           hide( lv_kid ).
           INSERT VALUE ts_also( id = ls_stmt-id also = lv_kid ) INTO TABLE mt_also.
@@ -15499,11 +15498,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "An identical line under one parent, and the further names of a single
     "statement, are still only visible once the tree is shrunk.
     ASSIGN mt_shown[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_14606>).
+      TO FIELD-SYMBOL(<atc_row_14605>).
     IF sy-subrc = 0.
-      DATA(ls_top) = <atc_row_14606>.
+      DATA(ls_top) = <atc_row_14605>.
     ENDIF.
-    UNASSIGN <atc_row_14606>.
+    UNASSIGN <atc_row_14605>.
     IF sy-subrc = 0.
       mark_twins( i_id = ls_top-id it_sign = signs( ) ).
     ENDIF.
@@ -15533,22 +15532,22 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
 
     DATA(lv_at) = ls_int-node-location.
     IF lv_at CS '->'.
-      DATA(atc_pair_14633) = lcl_atc_text=>parts( source = lv_at sep = '->' pair = abap_true ).
-      lv_at = atc_pair_14633[ 1 ].
-      DATA(lv_rest) = atc_pair_14633[ 2 ].
+      DATA(atc_pair_14632) = lcl_atc_text=>parts( source = lv_at sep = '->' pair = abap_true ).
+      lv_at = atc_pair_14632[ 1 ].
+      DATA(lv_rest) = atc_pair_14632[ 2 ].
       CLEAR lv_rest.
     ENDIF.
     IF lv_at IS INITIAL.
       lv_at = ls_int-node-include.
     ENDIF.
 
-    DATA(atc_steps_14640) = steps( ).
-    ASSIGN atc_steps_14640[ index = ls_int-node-stop ]
-      TO FIELD-SYMBOL(<atc_row_14640>).
+    DATA(atc_steps_14639) = steps( ).
+    ASSIGN atc_steps_14639[ index = ls_int-node-stop ]
+      TO FIELD-SYMBOL(<atc_row_14639>).
     IF sy-subrc = 0.
-      DATA(ls_step) = <atc_row_14640>.
+      DATA(ls_step) = <atc_row_14639>.
     ENDIF.
-    UNASSIGN <atc_row_14640>.
+    UNASSIGN <atc_row_14639>.
     "the name is escaped here: the whole is HTML, so no caller escapes it
     "again - that turned the separator into a literal &#183;
     rv_text = |{ esc( lv_at ) }:{ ls_int-node-line } &#183; stop { ls_step-step }|.
@@ -15560,9 +15559,9 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     CHECK rv_text CS '.'.
     CHECK rv_text CO '0123456789.-'.
 
-    DATA(atc_pair_14652) = lcl_atc_text=>parts( source = rv_text sep = '.' pair = abap_true ).
-    DATA(lv_whole) = atc_pair_14652[ 1 ].
-    DATA(lv_frac) = atc_pair_14652[ 2 ].
+    DATA(atc_pair_14651) = lcl_atc_text=>parts( source = rv_text sep = '.' pair = abap_true ).
+    DATA(lv_whole) = atc_pair_14651[ 1 ].
+    DATA(lv_frac) = atc_pair_14651[ 2 ].
     CHECK lv_frac IS NOT INITIAL.
     CHECK strlen( lv_frac ) > 4.
 
@@ -15764,20 +15763,20 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(ls_int) = int( i_id ).
 
     ASSIGN mt_later[ name = to_upper( ls_int-node-var ) ]
-      TO FIELD-SYMBOL(<atc_row_14850>).
+      TO FIELD-SYMBOL(<atc_row_14849>).
     IF sy-subrc = 0.
-      DATA(ls_later) = <atc_row_14850>.
+      DATA(ls_later) = <atc_row_14849>.
     ENDIF.
-    UNASSIGN <atc_row_14850>.
+    UNASSIGN <atc_row_14849>.
     IF sy-subrc <> 0.
       DATA(lv_tail) = mo_stmt->tail( ls_int-node-var ).
       CHECK lv_tail IS NOT INITIAL.
       ASSIGN mt_later[ name = |~{ lv_tail }| ]
-        TO FIELD-SYMBOL(<atc_row_14855>).
+        TO FIELD-SYMBOL(<atc_row_14854>).
       IF sy-subrc = 0.
-        ls_later = <atc_row_14855>.
+        ls_later = <atc_row_14854>.
       ENDIF.
-      UNASSIGN <atc_row_14855>.
+      UNASSIGN <atc_row_14854>.
       CHECK sy-subrc = 0.
     ENDIF.
 
@@ -15800,13 +15799,13 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA(atc_steps_14878) = steps( ).
-    ASSIGN atc_steps_14878[ index = ls_later-node-stop ]
-      TO FIELD-SYMBOL(<atc_row_14878>).
+    DATA(atc_steps_14877) = steps( ).
+    ASSIGN atc_steps_14877[ index = ls_later-node-stop ]
+      TO FIELD-SYMBOL(<atc_row_14877>).
     IF sy-subrc = 0.
-      DATA(ls_step) = <atc_row_14878>.
+      DATA(ls_step) = <atc_row_14877>.
     ENDIF.
-    UNASSIGN <atc_row_14878>.
+    UNASSIGN <atc_row_14877>.
     rv_text = |Read before it was set: the run sets |
            && |{ to_lower( ls_later-node-var ) } later, at stop { ls_step-step }|.
 
@@ -15919,8 +15918,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         EXIT.
       ENDIF.
       ASSIGN lt_seen[ table_line = rv_id ]
-        TO FIELD-SYMBOL(<atc_row_14990>).
-      UNASSIGN <atc_row_14990>.
+        TO FIELD-SYMBOL(<atc_row_14989>).
+      UNASSIGN <atc_row_14989>.
       IF sy-subrc = 0.
         EXIT.
       ENDIF.
@@ -15989,9 +15988,9 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       DATA(ls_in) = int( lv_in ).
       DATA(lv_rout) = ls_in-node-location.
       IF lv_rout CS '->'.
-        DATA(atc_pair_15059) = lcl_atc_text=>parts( source = lv_rout sep = '->' pair = abap_true ).
-        lv_rout = atc_pair_15059[ 1 ].
-        DATA(lv_rest) = atc_pair_15059[ 2 ].
+        DATA(atc_pair_15058) = lcl_atc_text=>parts( source = lv_rout sep = '->' pair = abap_true ).
+        lv_rout = atc_pair_15058[ 1 ].
+        DATA(lv_rest) = atc_pair_15058[ 2 ].
         CLEAR lv_rest.
       ENDIF.
       lv_group = |{ lv_low }\|{ lv_rout }|.
@@ -16001,8 +16000,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                                 THEN `given` ELSE key_of( lv_at ) ).
 
     ASSIGN mt_ver[ group = lv_group key = lv_key ]
-      TO FIELD-SYMBOL(<atc_row_15068>).
-    UNASSIGN <atc_row_15068>.
+      TO FIELD-SYMBOL(<atc_row_15067>).
+    UNASSIGN <atc_row_15067>.
     IF sy-subrc <> 0.
       APPEND VALUE ts_ver( group = lv_group
                            key   = lv_key
@@ -16032,8 +16031,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       DATA(lv_text) = ``.
       IF lines( lt_ver ) > 1.
         ASSIGN lt_ver[ key = ls_mark-key ]
-          TO FIELD-SYMBOL(<atc_row_15098>).
-        UNASSIGN <atc_row_15098>.
+          TO FIELD-SYMBOL(<atc_row_15097>).
+        UNASSIGN <atc_row_15097>.
         DATA(lv_no) = sy-tabix.
         DATA(lv_digits) = |{ lv_no }|.
         DATA(lv_d) = 1.
@@ -16137,8 +16136,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
                                   THEN |early:{ key_of( ls_entry-node ) }|
                                   ELSE key_of( ls_entry-node ) ).
       ASSIGN lt_done[ table_line = lv_key ]
-        TO FIELD-SYMBOL(<atc_row_15199>).
-      UNASSIGN <atc_row_15199>.
+        TO FIELD-SYMBOL(<atc_row_15198>).
+      UNASSIGN <atc_row_15198>.
       IF sy-subrc = 0.
         CONTINUE.
       ENDIF.
@@ -16155,8 +16154,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
         DATA(lv_said) = ``.
         IF lv_later > 0.
           ASSIGN lt_done[ table_line = key_of( lv_later ) ]
-            TO FIELD-SYMBOL(<atc_row_15215>).
-          UNASSIGN <atc_row_15215>.
+            TO FIELD-SYMBOL(<atc_row_15214>).
+          UNASSIGN <atc_row_15214>.
           IF sy-subrc = 0.
             lv_said = ` (above)`.
           ENDIF.
@@ -16240,11 +16239,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     "the shown tree carries the level and the parent; the nodes under it are
     "the shown children of this one
     ASSIGN mt_shown[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_15299>).
+      TO FIELD-SYMBOL(<atc_row_15298>).
     IF sy-subrc = 0.
-      DATA(ls_shown) = <atc_row_15299>.
+      DATA(ls_shown) = <atc_row_15298>.
     ENDIF.
-    UNASSIGN <atc_row_15299>.
+    UNASSIGN <atc_row_15298>.
     IF sy-subrc = 0.
       ls_node = ls_shown.
     ENDIF.
@@ -16307,8 +16306,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lv_above) = abap_false.
     IF ls_draw-sql_read = abap_true.
       ASSIGN it_reads[ stop = ls_draw-stop ]
-        TO FIELD-SYMBOL(<atc_row_15361>).
-      UNASSIGN <atc_row_15361>.
+        TO FIELD-SYMBOL(<atc_row_15360>).
+      UNASSIGN <atc_row_15360>.
       IF sy-subrc = 0 AND line_exists( mt_card[ table_line = ls_draw-stop ] ).
         lv_above = abap_true.
       ENDIF.
@@ -16394,11 +16393,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
       "drawn took the branch above and never gets here.
       IF ls_draw-sql_read = abap_true.
         ASSIGN it_reads[ stop = ls_draw-stop ]
-          TO FIELD-SYMBOL(<atc_row_15443>).
+          TO FIELD-SYMBOL(<atc_row_15442>).
         IF sy-subrc = 0.
-          DATA(ls_read) = <atc_row_15443>.
+          DATA(ls_read) = <atc_row_15442>.
         ENDIF.
-        UNASSIGN <atc_row_15443>.
+        UNASSIGN <atc_row_15442>.
         IF sy-subrc = 0.
           INSERT ls_draw-stop INTO TABLE mt_card.
           lv_rows = ls_read-html.
@@ -16410,11 +16409,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA(lt_kid) = kids( i_id ).
     LOOP AT lt_kid INTO DATA(lv_kid).
       ASSIGN mt_shown[ id = lv_kid ]
-        TO FIELD-SYMBOL(<atc_row_15454>).
+        TO FIELD-SYMBOL(<atc_row_15453>).
       IF sy-subrc = 0.
-        DATA(ls_child) = <atc_row_15454>.
+        DATA(ls_child) = <atc_row_15453>.
       ENDIF.
-      UNASSIGN <atc_row_15454>.
+      UNASSIGN <atc_row_15453>.
       IF sy-subrc <> 0 OR ls_child-hidden = abap_true.
         CONTINUE.
       ENDIF.
@@ -16478,11 +16477,11 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
           EXIT.
         ENDIF.
         ASSIGN mt_shown[ id = lv_node ]
-          TO FIELD-SYMBOL(<atc_row_15517>).
+          TO FIELD-SYMBOL(<atc_row_15516>).
         IF sy-subrc = 0.
-          DATA(ls_ancestor) = <atc_row_15517>.
+          DATA(ls_ancestor) = <atc_row_15516>.
         ENDIF.
-        UNASSIGN <atc_row_15517>.
+        UNASSIGN <atc_row_15516>.
         IF sy-subrc <> 0.
           EXIT.
         ENDIF.
@@ -16526,8 +16525,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     LOOP AT mt_shown INTO DATA(ls_node)
       WHERE outside = abap_false AND halt IS INITIAL.
       ASSIGN lt_change[ stop = ls_node-stop var = ls_node-var ]
-        TO FIELD-SYMBOL(<atc_row_15560>).
-      UNASSIGN <atc_row_15560>.
+        TO FIELD-SYMBOL(<atc_row_15559>).
+      UNASSIGN <atc_row_15559>.
       IF sy-subrc <> 0.
         APPEND ls_node TO lt_change.
       ENDIF.
@@ -16538,8 +16537,8 @@ CLASS zcl_smd_rec_formula IMPLEMENTATION.
     DATA lt_input TYPE tt_node.
     LOOP AT mt_shown INTO ls_node WHERE outside = abap_true.
       ASSIGN lt_input[ var = ls_node-var ]
-        TO FIELD-SYMBOL(<atc_row_15571>).
-      UNASSIGN <atc_row_15571>.
+        TO FIELD-SYMBOL(<atc_row_15570>).
+      UNASSIGN <atc_row_15570>.
       IF sy-subrc <> 0.
         APPEND ls_node TO lt_input.
       ENDIF.
@@ -16758,11 +16757,11 @@ CLASS zcl_smd_record_plan IMPLEMENTATION.
       ENDIF.
       lt_words = lcl_atc_text=>parts( source = condense( lv_head ) sep = ` ` ).
       ASSIGN lt_words[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_15789>).
+        TO FIELD-SYMBOL(<atc_row_15788>).
       IF sy-subrc = 0.
-        lv_word = <atc_row_15789>.
+        lv_word = <atc_row_15788>.
       ENDIF.
-      UNASSIGN <atc_row_15789>.
+      UNASSIGN <atc_row_15788>.
       lv_word = to_upper( lv_word ).
 
       CASE lv_word.
@@ -16771,11 +16770,11 @@ CLASS zcl_smd_record_plan IMPLEMENTATION.
           DATA lv_value TYPE string.
           CLEAR lv_value.
           ASSIGN lt_words[ 2 ]
-            TO FIELD-SYMBOL(<atc_row_15797>).
+            TO FIELD-SYMBOL(<atc_row_15796>).
           IF sy-subrc = 0.
-            lv_value = <atc_row_15797>.
+            lv_value = <atc_row_15796>.
           ENDIF.
-          UNASSIGN <atc_row_15797>.
+          UNASSIGN <atc_row_15796>.
           IF lv_word = 'DEPTH' AND to_upper( lv_value ) = 'ALL'.
             lv_number = c_all.
             lv_ok = abap_true.
@@ -16799,27 +16798,27 @@ CLASS zcl_smd_record_plan IMPLEMENTATION.
           ls_entry-code = lv_code.
           ls_entry-depth = 1.
           ASSIGN lt_words[ 2 ]
-            TO FIELD-SYMBOL(<atc_row_15820>).
+            TO FIELD-SYMBOL(<atc_row_15819>).
           IF sy-subrc = 0.
-            ls_entry-include = <atc_row_15820>.
+            ls_entry-include = <atc_row_15819>.
           ENDIF.
-          UNASSIGN <atc_row_15820>.
+          UNASSIGN <atc_row_15819>.
           ls_entry-include = to_upper( ls_entry-include ).
           CLEAR lv_value.
           ASSIGN lt_words[ 3 ]
-            TO FIELD-SYMBOL(<atc_row_15823>).
+            TO FIELD-SYMBOL(<atc_row_15822>).
           IF sy-subrc = 0.
-            lv_value = <atc_row_15823>.
+            lv_value = <atc_row_15822>.
           ENDIF.
-          UNASSIGN <atc_row_15823>.
+          UNASSIGN <atc_row_15822>.
           number( EXPORTING i_text = lv_value IMPORTING e_value = ls_entry-line e_ok = lv_ok ).
           IF lv_ok = abap_true AND lv_word = 'DEEP' AND lines( lt_words ) = 4.
             ASSIGN lt_words[ 4 ]
-              TO FIELD-SYMBOL(<atc_row_15826>).
+              TO FIELD-SYMBOL(<atc_row_15825>).
             IF sy-subrc = 0.
-              lv_value = <atc_row_15826>.
+              lv_value = <atc_row_15825>.
             ENDIF.
-            UNASSIGN <atc_row_15826>.
+            UNASSIGN <atc_row_15825>.
             number( EXPORTING i_text = lv_value IMPORTING e_value = ls_entry-depth e_ok = lv_ok ).
           ELSEIF lines( lt_words ) <> 3.
             lv_ok = abap_false.
@@ -16829,8 +16828,8 @@ CLASS zcl_smd_record_plan IMPLEMENTATION.
             RETURN.
           ENDIF.
           ASSIGN lt_entries[ include = ls_entry-include line = ls_entry-line ]
-            TO FIELD-SYMBOL(<atc_row_15835>).
-          UNASSIGN <atc_row_15835>.
+            TO FIELD-SYMBOL(<atc_row_15834>).
+          UNASSIGN <atc_row_15834>.
           IF sy-subrc = 0.
             rv_error = |The address is there twice: { ls_entry-include } { ls_entry-line }|.
             RETURN.
@@ -16877,11 +16876,11 @@ CLASS zcl_smd_record_plan IMPLEMENTATION.
         RETURN.
       ENDIF.
       ASSIGN lt_source[ ls_entry-line ]
-        TO FIELD-SYMBOL(<atc_row_15882>).
+        TO FIELD-SYMBOL(<atc_row_15881>).
       IF sy-subrc = 0.
-        lv_line = <atc_row_15882>.
+        lv_line = <atc_row_15881>.
       ENDIF.
-      UNASSIGN <atc_row_15882>.
+      UNASSIGN <atc_row_15881>.
       IF sy-subrc <> 0.
         rv_error = |{ ls_entry-include } has no line { ls_entry-line }|.
         RETURN.
@@ -16922,11 +16921,11 @@ CLASS zcl_smd_record_plan IMPLEMENTATION.
     ENDIF.
     IF mt_open IS NOT INITIAL.
       ASSIGN mt_open[ lines( mt_open ) ]
-        TO FIELD-SYMBOL(<atc_row_15922>).
+        TO FIELD-SYMBOL(<atc_row_15921>).
       IF sy-subrc = 0.
-        ls_open = <atc_row_15922>.
+        ls_open = <atc_row_15921>.
       ENDIF.
-      UNASSIGN <atc_row_15922>.
+      UNASSIGN <atc_row_15921>.
       lv_limit = ls_open-limit.
     ENDIF.
 
@@ -16937,11 +16936,11 @@ CLASS zcl_smd_record_plan IMPLEMENTATION.
     ENDIF.
 
     ASSIGN mt_entries[ include = i_include line = i_line ]
-      TO FIELD-SYMBOL(<atc_row_15932>).
+      TO FIELD-SYMBOL(<atc_row_15931>).
     IF sy-subrc = 0.
-      DATA(ls_entry) = <atc_row_15932>.
+      DATA(ls_entry) = <atc_row_15931>.
     ENDIF.
-    UNASSIGN <atc_row_15932>.
+    UNASSIGN <atc_row_15931>.
     IF sy-subrc = 0.
       IF ls_entry-action = 'SKIP'.
         rv_step = 'F6'.
@@ -17276,11 +17275,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       DELETE lt_frame WHERE level > lv_lvl.
 
       ASSIGN lt_frame[ lines( lt_frame ) ]
-        TO FIELD-SYMBOL(<atc_row_16263>).
+        TO FIELD-SYMBOL(<atc_row_16262>).
       IF sy-subrc = 0.
-        ls_top = <atc_row_16263>.
+        ls_top = <atc_row_16262>.
       ENDIF.
-      UNASSIGN <atc_row_16263>.
+      UNASSIGN <atc_row_16262>.
       IF sy-subrc = 0 AND ls_top-level = lv_lvl AND ls_top-name = step2-eventname.
         CONTINUE. "same frame, just another statement - no new edge
       ENDIF.
@@ -17292,23 +17291,23 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
       "caller = whatever frame is now on top (the real parent, one level up)
       ASSIGN lt_frame[ lines( lt_frame ) ]
-        TO FIELD-SYMBOL(<atc_row_16274>).
+        TO FIELD-SYMBOL(<atc_row_16273>).
       IF sy-subrc = 0.
-        DATA(ls_caller) = <atc_row_16274>.
+        DATA(ls_caller) = <atc_row_16273>.
       ENDIF.
-      UNASSIGN <atc_row_16274>.
+      UNASSIGN <atc_row_16273>.
       IF sy-subrc = 0.
         ASSIGN entities[ name = ls_caller-name ]
-          TO FIELD-SYMBOL(<atc_row_16276>).
-        UNASSIGN <atc_row_16276>.
+          TO FIELD-SYMBOL(<atc_row_16275>).
+        UNASSIGN <atc_row_16275>.
         ind-from = sy-tabix.
         ASSIGN entities[ name = step2-eventname ]
-          TO FIELD-SYMBOL(<atc_row_16278>).
-        UNASSIGN <atc_row_16278>.
+          TO FIELD-SYMBOL(<atc_row_16277>).
+        UNASSIGN <atc_row_16277>.
         ind-to = sy-tabix.
         ASSIGN indexes[ from = ind-from to = ind-to ]
-          TO FIELD-SYMBOL(<atc_row_16280>).
-        UNASSIGN <atc_row_16280>.
+          TO FIELD-SYMBOL(<atc_row_16279>).
+        UNASSIGN <atc_row_16279>.
         "skip self-loops (same node id on both ends - e.g. recursion or a name
         "collision) and already-drawn edges
         IF sy-subrc <> 0 AND ind-from <> ind-to.
@@ -17346,11 +17345,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       lv_index = lines( mo_debugger->mt_steps ).
     ENDIF.
     ASSIGN mo_debugger->mt_steps[ lv_index ]
-      TO FIELD-SYMBOL(<atc_row_16317>).
+      TO FIELD-SYMBOL(<atc_row_16316>).
     IF sy-subrc = 0.
-      DATA(ls_step) = <atc_row_16317>.
+      DATA(ls_step) = <atc_row_16316>.
     ENDIF.
-    UNASSIGN <atc_row_16317>.
+    UNASSIGN <atc_row_16316>.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
@@ -17361,11 +17360,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     "Find the latest custom-code frame up to the playback cursor.
     WHILE lv_index > 0.
       ASSIGN mo_debugger->mt_steps[ lv_index ]
-        TO FIELD-SYMBOL(<atc_row_16327>).
+        TO FIELD-SYMBOL(<atc_row_16326>).
       IF sy-subrc = 0.
-        ls_step = <atc_row_16327>.
+        ls_step = <atc_row_16326>.
       ENDIF.
-      UNASSIGN <atc_row_16327>.
+      UNASSIGN <atc_row_16326>.
       IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_true.
         EXIT.
       ENDIF.
@@ -17376,9 +17375,9 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       IF ls_step-eventtype = 'METHOD'.
         DATA: lv_class TYPE string,
               lv_rest  TYPE string.
-        DATA(atc_pair_16338) = lcl_atc_text=>parts( source = ls_step-program sep = '=' pair = abap_true ).
-        lv_class = atc_pair_16338[ 1 ].
-        lv_rest = atc_pair_16338[ 2 ].
+        DATA(atc_pair_16337) = lcl_atc_text=>parts( source = ls_step-program sep = '=' pair = abap_true ).
+        lv_class = atc_pair_16337[ 1 ].
+        lv_rest = atc_pair_16337[ 2 ].
         lv_name = |"{ lv_class }->{ ls_step-eventname }"|.
       ELSEIF ls_step-eventtype = 'FUNCTION'.
         lv_name = |"FUNCTION:{ ls_step-eventname }"|.
@@ -17386,8 +17385,8 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         lv_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
       ENDIF.
       ASSIGN mt_live_names[ table_line = lv_name ]
-        TO FIELD-SYMBOL(<atc_row_16345>).
-      UNASSIGN <atc_row_16345>.
+        TO FIELD-SYMBOL(<atc_row_16344>).
+      UNASSIGN <atc_row_16344>.
       IF sy-subrc = 0.
         lv_source = |{ lv_source }classDef active fill:#4caf50,stroke:#2e7d32,color:#fff\nclass { sy-tabix } active\n|.
       ENDIF.
@@ -17415,9 +17414,9 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         IF ls_step-eventtype = 'METHOD'.
           DATA: lv_class TYPE string,
                 lv_rest  TYPE string.
-          DATA(atc_pair_16373) = lcl_atc_text=>parts( source = ls_step-program sep = '=' pair = abap_true ).
-          lv_class = atc_pair_16373[ 1 ].
-          lv_rest = atc_pair_16373[ 2 ].
+          DATA(atc_pair_16372) = lcl_atc_text=>parts( source = ls_step-program sep = '=' pair = abap_true ).
+          lv_class = atc_pair_16372[ 1 ].
+          lv_rest = atc_pair_16372[ 2 ].
           lv_name = |"{ lv_class }->{ ls_step-eventname }"|.
         ELSEIF ls_step-eventtype = 'FUNCTION'.
           lv_name = |"FUNCTION:{ ls_step-eventname }"|.
@@ -17425,8 +17424,8 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
           lv_name = |"{ ls_step-program }:{ ls_step-eventname }"|.
         ENDIF.
         ASSIGN mt_live_names[ table_line = lv_name ]
-          TO FIELD-SYMBOL(<atc_row_16380>).
-        UNASSIGN <atc_row_16380>.
+          TO FIELD-SYMBOL(<atc_row_16379>).
+        UNASSIGN <atc_row_16379>.
         IF sy-subrc = 0.
           lv_node_id = sy-tabix.
         ENDIF.
@@ -17586,9 +17585,9 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     IF mv_detail = abap_true AND action CP 'SMDDEPTH_*'.
       DATA lv_depth_text TYPE string.
       DATA lv_view_text TYPE string.
-      DATA(atc_pair_16538) = lcl_atc_text=>parts( source = substring( val = action off = 9 ) sep = '_' pair = abap_true ).
-      lv_depth_text = atc_pair_16538[ 1 ].
-      lv_view_text = atc_pair_16538[ 2 ].
+      DATA(atc_pair_16537) = lcl_atc_text=>parts( source = substring( val = action off = 9 ) sep = '_' pair = abap_true ).
+      lv_depth_text = atc_pair_16537[ 1 ].
+      lv_view_text = atc_pair_16537[ 2 ].
       mv_detail_depth = CONV i( lv_depth_text ).
       mv_detail_code = COND abap_bool( WHEN lv_view_text = 'CODE' THEN abap_true ELSE abap_false ).
       magic_search( ).
@@ -17608,11 +17607,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     CHECK mv_type = 'LIVE' AND action CP 'SMDNODE_*'.
     DATA(lv_id) = CONV i( action+8 ).
     ASSIGN mt_live_names[ lv_id ]
-      TO FIELD-SYMBOL(<atc_row_16557>).
+      TO FIELD-SYMBOL(<atc_row_16556>).
     IF sy-subrc = 0.
-      DATA(lv_name) = <atc_row_16557>.
+      DATA(lv_name) = <atc_row_16556>.
     ENDIF.
-    UNASSIGN <atc_row_16557>.
+    UNASSIGN <atc_row_16556>.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
@@ -17622,9 +17621,9 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       IF ls_step-eventtype = 'METHOD'.
         DATA: lv_class TYPE string,
               lv_rest  TYPE string.
-        DATA(atc_pair_16567) = lcl_atc_text=>parts( source = ls_step-program sep = '=' pair = abap_true ).
-        lv_class = atc_pair_16567[ 1 ].
-        lv_rest = atc_pair_16567[ 2 ].
+        DATA(atc_pair_16566) = lcl_atc_text=>parts( source = ls_step-program sep = '=' pair = abap_true ).
+        lv_class = atc_pair_16566[ 1 ].
+        lv_rest = atc_pair_16566[ 2 ].
         lv_step_name = |"{ lv_class }->{ ls_step-eventname }"|.
       ELSEIF ls_step-eventtype = 'FUNCTION'.
         lv_step_name = |"FUNCTION:{ ls_step-eventname }"|.
@@ -17633,8 +17632,8 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       ENDIF.
       IF lv_step_name = lv_name.
         ASSIGN mo_debugger->mo_window->mt_source[ include = ls_step-include ]
-          TO FIELD-SYMBOL(<atc_row_16575>).
-        UNASSIGN <atc_row_16575>.
+          TO FIELD-SYMBOL(<atc_row_16574>).
+        UNASSIGN <atc_row_16574>.
         IF sy-subrc <> 0.
           zcl_smd_source_parser=>parse_tokens(
             i_program = ls_step-include io_debugger = mo_debugger ).
@@ -17671,18 +17670,18 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       lv_include = mv_detail_include.
     ENDIF.
     ASSIGN mo_debugger->mo_window->mt_source[ include = lv_include ]
-      TO FIELD-SYMBOL(<atc_row_16610>).
+      TO FIELD-SYMBOL(<atc_row_16609>).
     IF sy-subrc = 0.
-      DATA(ls_src) = <atc_row_16610>.
+      DATA(ls_src) = <atc_row_16609>.
     ENDIF.
-    UNASSIGN <atc_row_16610>.
+    UNASSIGN <atc_row_16609>.
     IF sy-subrc <> 0 AND mv_detail IS INITIAL.
       ASSIGN mo_debugger->mo_window->mt_source[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_16613>).
+        TO FIELD-SYMBOL(<atc_row_16612>).
       IF sy-subrc = 0.
-        ls_src = <atc_row_16613>.
+        ls_src = <atc_row_16612>.
       ENDIF.
-      UNASSIGN <atc_row_16613>.
+      UNASSIGN <atc_row_16612>.
     ENDIF.
     CHECK ls_src-source IS BOUND.
 
@@ -17731,18 +17730,18 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       IF ls_src-scan IS BOUND.
         LOOP AT ls_src-scan->statements INTO DATA(ls_coverage_stmt).
           ASSIGN ls_src-scan->tokens[ ls_coverage_stmt-from ]
-            TO FIELD-SYMBOL(<atc_row_16659>).
+            TO FIELD-SYMBOL(<atc_row_16658>).
           IF sy-subrc = 0.
-            DATA(ls_token_first) = <atc_row_16659>.
+            DATA(ls_token_first) = <atc_row_16658>.
           ENDIF.
-          UNASSIGN <atc_row_16659>.
+          UNASSIGN <atc_row_16658>.
           IF sy-subrc <> 0. CONTINUE. ENDIF.
           ASSIGN ls_src-scan->tokens[ ls_coverage_stmt-to ]
-            TO FIELD-SYMBOL(<atc_row_16661>).
+            TO FIELD-SYMBOL(<atc_row_16660>).
           IF sy-subrc = 0.
-            DATA(ls_token_last) = <atc_row_16661>.
+            DATA(ls_token_last) = <atc_row_16660>.
           ENDIF.
-          UNASSIGN <atc_row_16661>.
+          UNASSIGN <atc_row_16660>.
           IF sy-subrc <> 0. CONTINUE. ENDIF.
           LOOP AT mo_debugger->mt_steps TRANSPORTING NO FIELDS
             WHERE include = lv_include AND line >= ls_token_first-row AND line <= ls_token_last-row.
@@ -17842,19 +17841,19 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     stack = i_stack + 1.
     statement = i_index.
     ASSIGN mo_debugger->mo_window->mt_source[ include = i_program ]
-      TO FIELD-SYMBOL(<atc_row_16758>).
+      TO FIELD-SYMBOL(<atc_row_16757>).
     IF sy-subrc = 0.
-      DATA(source) = <atc_row_16758>.
+      DATA(source) = <atc_row_16757>.
     ENDIF.
-    UNASSIGN <atc_row_16758>.
+    UNASSIGN <atc_row_16757>.
     DATA(atc_token_limit) = lines( source-t_keytokens ).
     DO atc_token_limit TIMES.
       ASSIGN source-t_keytokens[ index =  statement ]
-        TO FIELD-SYMBOL(<atc_row_16761>).
+        TO FIELD-SYMBOL(<atc_row_16760>).
       IF sy-subrc = 0.
-        DATA(key) = <atc_row_16761>.
+        DATA(key) = <atc_row_16760>.
       ENDIF.
-      UNASSIGN <atc_row_16761>.
+      UNASSIGN <atc_row_16760>.
       IF sy-subrc <> 0.
         EXIT.
       ENDIF.
@@ -17875,11 +17874,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
       IF key-to_evname IS NOT INITIAL.
         ASSIGN source-tt_calls_line[ eventname = key-to_evname eventtype = key-to_evtype ]
-          TO FIELD-SYMBOL(<atc_row_16781>).
+          TO FIELD-SYMBOL(<atc_row_16780>).
         IF sy-subrc = 0.
-          DATA(call_line) = <atc_row_16781>.
+          DATA(call_line) = <atc_row_16780>.
         ENDIF.
-        UNASSIGN <atc_row_16781>.
+        UNASSIGN <atc_row_16780>.
 
         parse_call( EXPORTING i_index = call_line-index
                                                  i_event = call_line-eventname
@@ -17903,17 +17902,17 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
           call_line TYPE zcl_smd_window=>ts_calls_line.
 
     ASSIGN mo_debugger->mo_window->mt_source[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_16804>).
+      TO FIELD-SYMBOL(<atc_row_16803>).
     IF sy-subrc = 0.
-      DATA(source) = <atc_row_16804>.
+      DATA(source) = <atc_row_16803>.
     ENDIF.
-    UNASSIGN <atc_row_16804>.
+    UNASSIGN <atc_row_16803>.
 
     DATA: structure LIKE source-scan->structures.
 
     ASSIGN source-scan->structures[ type = 'E' ]
-      TO FIELD-SYMBOL(<atc_row_16808>).
-    UNASSIGN <atc_row_16808>.
+      TO FIELD-SYMBOL(<atc_row_16807>).
+    UNASSIGN <atc_row_16807>.
     IF sy-subrc = 0.
       structure = source-scan->structures.
       DELETE structure WHERE type <> 'E'.
@@ -17935,11 +17934,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     LOOP AT structure INTO str.
 
       ASSIGN source-t_keytokens[ index =  statement ]
-        TO FIELD-SYMBOL(<atc_row_16829>).
+        TO FIELD-SYMBOL(<atc_row_16828>).
       IF sy-subrc = 0.
-        DATA(key) = <atc_row_16829>.
+        DATA(key) = <atc_row_16828>.
       ENDIF.
-      UNASSIGN <atc_row_16829>.
+      UNASSIGN <atc_row_16828>.
 
       IF str-type = 'E'.
         statement = str-stmnt_from + 1.
@@ -17950,11 +17949,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
       WHILE statement <= str-stmnt_to.
         ASSIGN source-t_keytokens[ index =  statement ]
-          TO FIELD-SYMBOL(<atc_row_16839>).
+          TO FIELD-SYMBOL(<atc_row_16838>).
         IF sy-subrc = 0.
-          key = <atc_row_16839>.
+          key = <atc_row_16838>.
         ENDIF.
-        UNASSIGN <atc_row_16839>.
+        UNASSIGN <atc_row_16838>.
 
         IF key-name = 'DATA' OR key-name = 'CONSTANTS' OR sy-subrc <> 0.
           ADD 1 TO statement.
@@ -17973,11 +17972,11 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
 
         IF key-to_evname IS NOT INITIAL.
           ASSIGN source-tt_calls_line[ eventname = key-to_evname eventtype = key-to_evtype ]
-            TO FIELD-SYMBOL(<atc_row_16857>).
+            TO FIELD-SYMBOL(<atc_row_16856>).
           IF sy-subrc = 0.
-            call_line = <atc_row_16857>.
+            call_line = <atc_row_16856>.
           ENDIF.
-          UNASSIGN <atc_row_16857>.
+          UNASSIGN <atc_row_16856>.
 
           parse_call( EXPORTING i_index = call_line-index
                                            i_event = call_line-eventname
@@ -18042,20 +18041,20 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
       DATA(lv_history_idx) = lines( mo_debugger->mt_vars_hist ).
       WHILE lv_history_idx > 0.
         ASSIGN mo_debugger->mt_vars_hist[ lv_history_idx ]
-          TO FIELD-SYMBOL(<atc_row_16921>).
+          TO FIELD-SYMBOL(<atc_row_16920>).
         IF sy-subrc = 0.
-          DATA(ls_vars) = <atc_row_16921>.
+          DATA(ls_vars) = <atc_row_16920>.
         ENDIF.
-        UNASSIGN <atc_row_16921>.
+        UNASSIGN <atc_row_16920>.
         SUBTRACT 1 FROM lv_history_idx.
         APPEND INITIAL LINE TO lt_hist ASSIGNING FIELD-SYMBOL(<hist>).
         MOVE-CORRESPONDING ls_vars TO <hist>.
         ASSIGN mo_debugger->mt_steps[ step = ls_vars-step ]
-          TO FIELD-SYMBOL(<atc_row_16925>).
+          TO FIELD-SYMBOL(<atc_row_16924>).
         IF sy-subrc = 0.
-          DATA(ls_step) = <atc_row_16925>.
+          DATA(ls_step) = <atc_row_16924>.
         ENDIF.
-        UNASSIGN <atc_row_16925>.
+        UNASSIGN <atc_row_16924>.
         IF sy-subrc = 0.
           <hist>-line = ls_step-line.
         ENDIF.
@@ -18320,9 +18319,9 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     LOOP AT mt_hits INTO DATA(ls_hit).
       DATA(lv_object) = CONV string( ls_hit-program ).
       IF lv_object CS '='.
-        DATA(atc_pair_17189) = lcl_atc_text=>parts( source = lv_object sep = '=' pair = abap_true ).
-        lv_object = atc_pair_17189[ 1 ].
-        DATA(lv_suffix) = atc_pair_17189[ 2 ].
+        DATA(atc_pair_17188) = lcl_atc_text=>parts( source = lv_object sep = '=' pair = abap_true ).
+        lv_object = atc_pair_17188[ 1 ].
+        DATA(lv_suffix) = atc_pair_17188[ 2 ].
       ENDIF.
       IF ls_hit-event IS NOT INITIAL.
         lv_object = |{ lv_object }->{ ls_hit-event }|.
@@ -18366,9 +18365,9 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
       APPEND ls_hit TO mt_hits.
       DATA(lv_object) = CONV string( ls_hit-program ).
       IF lv_object CS '='.
-        DATA(atc_pair_17233) = lcl_atc_text=>parts( source = lv_object sep = '=' pair = abap_true ).
-        lv_object = atc_pair_17233[ 1 ].
-        DATA(lv_suffix) = atc_pair_17233[ 2 ].
+        DATA(atc_pair_17232) = lcl_atc_text=>parts( source = lv_object sep = '=' pair = abap_true ).
+        lv_object = atc_pair_17232[ 1 ].
+        DATA(lv_suffix) = atc_pair_17232[ 2 ].
       ENDIF.
       IF ls_hit-event IS NOT INITIAL.
         lv_object = |{ lv_object }->{ ls_hit-event }|.
@@ -18424,21 +18423,21 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
     DATA(lv_history_idx) = lines( mo_debugger->mt_vars_hist ).
     WHILE lv_history_idx > 0.
       ASSIGN mo_debugger->mt_vars_hist[ lv_history_idx ]
-        TO FIELD-SYMBOL(<atc_row_17288>).
+        TO FIELD-SYMBOL(<atc_row_17287>).
       IF sy-subrc = 0.
-        DATA(ls_vars) = <atc_row_17288>.
+        DATA(ls_vars) = <atc_row_17287>.
       ENDIF.
-      UNASSIGN <atc_row_17288>.
+      UNASSIGN <atc_row_17287>.
       SUBTRACT 1 FROM lv_history_idx.
       APPEND INITIAL LINE TO lt_hist ASSIGNING FIELD-SYMBOL(<hist>).
       MOVE-CORRESPONDING ls_vars TO <hist>.
 
       ASSIGN mo_debugger->mt_steps[ step = ls_vars-step ]
-        TO FIELD-SYMBOL(<atc_row_17293>).
+        TO FIELD-SYMBOL(<atc_row_17292>).
       IF sy-subrc = 0.
-        DATA(ls_step) = <atc_row_17293>.
+        DATA(ls_step) = <atc_row_17292>.
       ENDIF.
-      UNASSIGN <atc_row_17293>.
+      UNASSIGN <atc_row_17292>.
       IF sy-subrc = 0.
         <hist>-line = ls_step-line.
       ENDIF.
@@ -18474,11 +18473,11 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     m_hit = i_index.
     ASSIGN mt_hits[ m_hit ]
-      TO FIELD-SYMBOL(<atc_row_17328>).
+      TO FIELD-SYMBOL(<atc_row_17327>).
     IF sy-subrc = 0.
-      DATA(ls_hit) = <atc_row_17328>.
+      DATA(ls_hit) = <atc_row_17327>.
     ENDIF.
-    UNASSIGN <atc_row_17328>.
+    UNASSIGN <atc_row_17327>.
 
     "Navigate to the exact recorded location displayed in the hit list.
     mo_debugger->goto_hist_step( ls_hit-step ).
@@ -18513,8 +18512,8 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     "double-click toggles, the same way it toggles the selection in the tree
     ASSIGN mt_crit[ variable = lv_name ]
-      TO FIELD-SYMBOL(<atc_row_17362>).
-    UNASSIGN <atc_row_17362>.
+      TO FIELD-SYMBOL(<atc_row_17361>).
+    UNASSIGN <atc_row_17361>.
     IF sy-subrc = 0.
       DELETE mt_crit WHERE variable = lv_name.
     ELSE.
@@ -18532,8 +18531,8 @@ CLASS zcl_smd_hist_search IMPLEMENTATION.
 
     "always leave one empty row to type into
     ASSIGN mt_crit[ variable = space ]
-      TO FIELD-SYMBOL(<atc_row_17379>).
-    UNASSIGN <atc_row_17379>.
+      TO FIELD-SYMBOL(<atc_row_17378>).
+    UNASSIGN <atc_row_17378>.
     IF sy-subrc <> 0.
       APPEND VALUE #( op = 'CHG' ) TO mt_crit.
     ENDIF.
@@ -18612,11 +18611,11 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
 
     IF lines( it_y ) = 1.
       ASSIGN it_y[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_17457>).
+        TO FIELD-SYMBOL(<atc_row_17456>).
       IF sy-subrc = 0.
-        DATA(ls_y) = <atc_row_17457>.
+        DATA(ls_y) = <atc_row_17456>.
       ENDIF.
-      UNASSIGN <atc_row_17457>.
+      UNASSIGN <atc_row_17456>.
       LOOP AT it_x INTO DATA(ls_a).
         DATA ls_new TYPE ts_term.
         CLEAR ls_new.
@@ -18644,11 +18643,11 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
   ENDMETHOD.
   METHOD lin_peek.
     ASSIGN mt_ptok[ mv_pi ]
-      TO FIELD-SYMBOL(<atc_row_17484>).
+      TO FIELD-SYMBOL(<atc_row_17483>).
     IF sy-subrc = 0.
-      DATA(ls_tok) = <atc_row_17484>.
+      DATA(ls_tok) = <atc_row_17483>.
     ENDIF.
-    UNASSIGN <atc_row_17484>.
+    UNASSIGN <atc_row_17483>.
     IF sy-subrc = 0.
       rv_str = ls_tok-text.
     ENDIF.
@@ -18656,11 +18655,11 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
   METHOD lin_factor.
 
     ASSIGN mt_ptok[ mv_pi ]
-      TO FIELD-SYMBOL(<atc_row_17491>).
+      TO FIELD-SYMBOL(<atc_row_17490>).
     IF sy-subrc = 0.
-      DATA(ls_tok) = <atc_row_17491>.
+      DATA(ls_tok) = <atc_row_17490>.
     ENDIF.
-    UNASSIGN <atc_row_17491>.
+    UNASSIGN <atc_row_17490>.
     IF sy-subrc <> 0.
       mv_lin_err = `it ends early`.
       RETURN.
@@ -18697,11 +18696,11 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
       DATA(lv_open) = abap_false.
       WHILE mv_pi <= lines( mt_ptok ).
         ASSIGN mt_ptok[ mv_pi ]
-          TO FIELD-SYMBOL(<atc_row_17527>).
+          TO FIELD-SYMBOL(<atc_row_17526>).
         IF sy-subrc = 0.
-          DATA(ls_next) = <atc_row_17527>.
+          DATA(ls_next) = <atc_row_17526>.
         ENDIF.
-        UNASSIGN <atc_row_17527>.
+        UNASSIGN <atc_row_17526>.
         ADD 1 TO mv_pi.
         IF ls_next-text = '(' OR substring( val = ls_next-text
                                             off = strlen( ls_next-text ) - 1 ) = '('.
@@ -18810,8 +18809,8 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
     IF lv_child > 0.
       DATA(lv_key) = mo_src->key_of( lv_child ).
       ASSIGN mt_lin_pth[ table_line = lv_key ]
-        TO FIELD-SYMBOL(<atc_row_17633>).
-      UNASSIGN <atc_row_17633>.
+        TO FIELD-SYMBOL(<atc_row_17632>).
+      UNASSIGN <atc_row_17632>.
       IF sy-subrc <> 0
         AND depends( i_id = lv_child i_key = mv_lin_key it_seen = VALUE #( ) ) = abap_true.
         "a nested read has its own tokens and its own place in them
@@ -18869,11 +18868,11 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
 
     IF mv_lin_err IS INITIAL AND mv_pi <= lines( mt_ptok ).
       ASSIGN mt_ptok[ mv_pi ]
-        TO FIELD-SYMBOL(<atc_row_17690>).
+        TO FIELD-SYMBOL(<atc_row_17689>).
       IF sy-subrc = 0.
-        DATA(ls_left) = <atc_row_17690>.
+        DATA(ls_left) = <atc_row_17689>.
       ENDIF.
-      UNASSIGN <atc_row_17690>.
+      UNASSIGN <atc_row_17689>.
       mv_lin_err = |it reads { COND string( WHEN ls_left-text IS NOT INITIAL
                                             THEN ls_left-text
                                             ELSE to_lower( ls_left-chain ) ) }|.
@@ -18895,8 +18894,8 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
     CHECK ls_at-pieces IS NOT INITIAL.
 
     ASSIGN it_seen[ table_line = lv_own ]
-      TO FIELD-SYMBOL(<atc_row_17711>).
-    UNASSIGN <atc_row_17711>.
+      TO FIELD-SYMBOL(<atc_row_17710>).
+    UNASSIGN <atc_row_17710>.
     CHECK sy-subrc <> 0.
 
     DATA(lt_seen) = it_seen.
@@ -18932,8 +18931,8 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
       ENDIF.
       DATA(lv_key) = mo_src->key_of( lv_at ).
       ASSIGN lt_seen[ table_line = lv_key ]
-        TO FIELD-SYMBOL(<atc_row_17746>).
-      UNASSIGN <atc_row_17746>.
+        TO FIELD-SYMBOL(<atc_row_17745>).
+      UNASSIGN <atc_row_17745>.
       IF sy-subrc = 0.
         EXIT.
       ENDIF.
@@ -18971,11 +18970,11 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
     CHECK lines( lt_up ) >= 2.
 
     ASSIGN lt_up[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_17783>).
+      TO FIELD-SYMBOL(<atc_row_17782>).
     IF sy-subrc = 0.
-      DATA(ls_first) = <atc_row_17783>.
+      DATA(ls_first) = <atc_row_17782>.
     ENDIF.
-    UNASSIGN <atc_row_17783>.
+    UNASSIGN <atc_row_17782>.
     DATA(ls_fb) = mo_src->node( ls_first-before ).
     IF mo_src->is_compound( ls_first-before ) = abap_true.
       mo_src->collect( i_name = ls_first-name i_id = ls_first-before ).
@@ -19012,11 +19011,11 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
       "the rate the step multiplies the value before it by
       DATA(lv_by) = ``.
       ASSIGN ls_form-k[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_17819>).
+        TO FIELD-SYMBOL(<atc_row_17818>).
       IF sy-subrc = 0.
-        DATA(ls_k) = <atc_row_17819>.
+        DATA(ls_k) = <atc_row_17818>.
       ENDIF.
-      UNASSIGN <atc_row_17819>.
+      UNASSIGN <atc_row_17818>.
       IF lines( ls_form-k ) = 1 AND ls_k-neg = abap_false
         AND ls_k-factors IS INITIAL.
         lv_by = ``.
@@ -19059,8 +19058,8 @@ CLASS zcl_smd_formula_fold IMPLEMENTATION.
 
     DATA(lv_key) = mo_src->key_of( i_id ).
     ASSIGN it_seen[ table_line = lv_key ]
-      TO FIELD-SYMBOL(<atc_row_17861>).
-    UNASSIGN <atc_row_17861>.
+      TO FIELD-SYMBOL(<atc_row_17860>).
+    UNASSIGN <atc_row_17860>.
     DATA(lv_again) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
 
     "a value written out once is named by its value the next time it is read
@@ -19305,8 +19304,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       DATA(lv_name) = to_upper( condense( ls_sel-name ) ).
       CHECK lv_name IS NOT INITIAL.
       ASSIGN lt_now[ table_line = lv_name ]
-        TO FIELD-SYMBOL(<atc_row_18094>).
-      UNASSIGN <atc_row_18094>.
+        TO FIELD-SYMBOL(<atc_row_18093>).
+      UNASSIGN <atc_row_18093>.
       IF sy-subrc <> 0.
         APPEND lv_name TO lt_now.
       ENDIF.
@@ -19317,8 +19316,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     "also takes the panel off the empty entry
     LOOP AT lt_now INTO lv_name.
       ASSIGN mt_picked[ table_line = lv_name ]
-        TO FIELD-SYMBOL(<atc_row_18104>).
-      UNASSIGN <atc_row_18104>.
+        TO FIELD-SYMBOL(<atc_row_18103>).
+      UNASSIGN <atc_row_18103>.
       IF sy-subrc <> 0.
         mv_var = lv_name.
         CLEAR mv_off.
@@ -19332,8 +19331,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     "whatever is still picked
     IF mv_var IS NOT INITIAL.
       ASSIGN mt_vars[ table_line = mv_var ]
-        TO FIELD-SYMBOL(<atc_row_18117>).
-      UNASSIGN <atc_row_18117>.
+        TO FIELD-SYMBOL(<atc_row_18116>).
+      UNASSIGN <atc_row_18116>.
       IF sy-subrc <> 0.
         CLEAR mv_var.
       ENDIF.
@@ -19361,8 +19360,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       CHECK <ls_node>-include IS NOT INITIAL AND <ls_node>-line > 0.
       IF lv_hist = abap_true.
         ASSIGN lt_rec[ include = <ls_node>-include line = <ls_node>-line ]
-          TO FIELD-SYMBOL(<atc_row_18144>).
-        UNASSIGN <atc_row_18144>.
+          TO FIELD-SYMBOL(<atc_row_18143>).
+        UNASSIGN <atc_row_18143>.
         <ls_node>-bse = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
       ELSE.
         <ls_node>-bse = mo_origin->in_slice( i_include = <ls_node>-include
@@ -19510,13 +19509,13 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     LOOP AT mt_nodes INTO DATA(ls_node).
 
       ASSIGN lt_hidden[ table_line = ls_node-parent ]
-        TO FIELD-SYMBOL(<atc_row_18290>).
-      UNASSIGN <atc_row_18290>.
+        TO FIELD-SYMBOL(<atc_row_18289>).
+      UNASSIGN <atc_row_18289>.
       DATA(lv_hide) = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
       IF lv_hide = abap_false.
         ASSIGN mt_fold[ table_line = ls_node-parent ]
-          TO FIELD-SYMBOL(<atc_row_18294>).
-        UNASSIGN <atc_row_18294>.
+          TO FIELD-SYMBOL(<atc_row_18293>).
+        UNASSIGN <atc_row_18293>.
         lv_hide = COND abap_bool( WHEN sy-subrc = 0 THEN abap_true ELSE abap_false ).
       ENDIF.
       IF lv_hide = abap_true.
@@ -19568,13 +19567,13 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       ENDIF.
 
       ASSIGN lt_parent[ table_line = ls_node-id ]
-        TO FIELD-SYMBOL(<atc_row_18346>).
-      UNASSIGN <atc_row_18346>.
+        TO FIELD-SYMBOL(<atc_row_18345>).
+      UNASSIGN <atc_row_18345>.
       DATA(lv_fold) = |<span class="fold">&nbsp;</span>|.
       IF sy-subrc = 0.
         ASSIGN mt_fold[ table_line = ls_node-id ]
-          TO FIELD-SYMBOL(<atc_row_18349>).
-        UNASSIGN <atc_row_18349>.
+          TO FIELD-SYMBOL(<atc_row_18348>).
+        UNASSIGN <atc_row_18348>.
         lv_fold = |<a class="fold" href="sapevent:SMDFFOLD_{ ls_node-id }">|
                && |{ COND string( WHEN sy-subrc = 0 THEN '+' ELSE '-' ) }</a>|.
       ENDIF.
@@ -19639,11 +19638,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       DATA(lv_level) = 0.
       WHILE lv_parent <> 0.
         ASSIGN lt_point[ id = lv_parent ]
-          TO FIELD-SYMBOL(<atc_row_18413>).
+          TO FIELD-SYMBOL(<atc_row_18412>).
         IF sy-subrc = 0.
-          DATA(ls_parent) = <atc_row_18413>.
+          DATA(ls_parent) = <atc_row_18412>.
         ENDIF.
-        UNASSIGN <atc_row_18413>.
+        UNASSIGN <atc_row_18412>.
         IF sy-subrc <> 0.
           EXIT.
         ENDIF.
@@ -19666,8 +19665,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         CONTINUE.
       ENDIF.
       ASSIGN lt_joined[ table_line = ls_point-id ]
-        TO FIELD-SYMBOL(<atc_row_18435>).
-      UNASSIGN <atc_row_18435>.
+        TO FIELD-SYMBOL(<atc_row_18434>).
+      UNASSIGN <atc_row_18434>.
       IF sy-subrc = 0.
         CONTINUE.
       ENDIF.
@@ -19839,8 +19838,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                  ASSIGNING <ls_read>.
         ENDIF.
         ASSIGN <ls_read>-vars[ table_line = ls_source-var ]
-          TO FIELD-SYMBOL(<atc_row_18612>).
-        UNASSIGN <atc_row_18612>.
+          TO FIELD-SYMBOL(<atc_row_18611>).
+        UNASSIGN <atc_row_18611>.
         IF sy-subrc <> 0.
           APPEND ls_source-var TO <ls_read>-vars.
         ENDIF.
@@ -20045,11 +20044,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
                    <lv_any> TYPE any.
 
     ASSIGN mt_rows[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_18817>).
+      TO FIELD-SYMBOL(<atc_row_18816>).
     IF sy-subrc = 0.
-      rs_rows = <atc_row_18817>.
+      rs_rows = <atc_row_18816>.
     ENDIF.
-    UNASSIGN <atc_row_18817>.
+    UNASSIGN <atc_row_18816>.
     IF sy-subrc = 0.
       RETURN.
     ENDIF.
@@ -20210,11 +20209,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
   METHOD goto_node.
 
     ASSIGN mt_nodes[ id = i_id ]
-      TO FIELD-SYMBOL(<atc_row_18977>).
+      TO FIELD-SYMBOL(<atc_row_18976>).
     IF sy-subrc = 0.
-      DATA(ls_node) = <atc_row_18977>.
+      DATA(ls_node) = <atc_row_18976>.
     ENDIF.
-    UNASSIGN <atc_row_18977>.
+    UNASSIGN <atc_row_18976>.
     CHECK sy-subrc = 0.
     IF ls_node-step > 0.
       mo_debugger->goto_hist_step( ls_node-step ).
@@ -20274,11 +20273,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
         mv_off = abap_true.
       ELSE.
         ASSIGN mt_vars[ lv_pick ]
-          TO FIELD-SYMBOL(<atc_row_19036>).
+          TO FIELD-SYMBOL(<atc_row_19035>).
         IF sy-subrc = 0.
-          DATA(lv_chosen) = <atc_row_19036>.
+          DATA(lv_chosen) = <atc_row_19035>.
         ENDIF.
-        UNASSIGN <atc_row_19036>.
+        UNASSIGN <atc_row_19035>.
         IF sy-subrc = 0.
           mv_var = lv_chosen.
           CLEAR mv_off.
@@ -20295,23 +20294,23 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
     ENDIF.
 
     IF lv_action CP 'SMDFIMPL_*'.
-      DATA(atc_pair_19053) = lcl_atc_text=>parts( source = substring( val = lv_action off = 9 ) sep = '_' pair = abap_true ).
-      DATA(lv_node) = atc_pair_19053[ 1 ].
-      DATA(lv_pos) = atc_pair_19053[ 2 ].
+      DATA(atc_pair_19052) = lcl_atc_text=>parts( source = substring( val = lv_action off = 9 ) sep = '_' pair = abap_true ).
+      DATA(lv_node) = atc_pair_19052[ 1 ].
+      DATA(lv_pos) = atc_pair_19052[ 2 ].
       ASSIGN mt_nodes[ id = CONV i( lv_node ) ]
-        TO FIELD-SYMBOL(<atc_row_19054>).
+        TO FIELD-SYMBOL(<atc_row_19053>).
       IF sy-subrc = 0.
-        DATA(ls_pick) = <atc_row_19054>.
+        DATA(ls_pick) = <atc_row_19053>.
       ENDIF.
-      UNASSIGN <atc_row_19054>.
+      UNASSIGN <atc_row_19053>.
       IF sy-subrc = 0.
         DATA(lt_cand) = mo_model->implementors( ls_pick-intf ).
         ASSIGN lt_cand[ CONV i( lv_pos ) ]
-          TO FIELD-SYMBOL(<atc_row_19057>).
+          TO FIELD-SYMBOL(<atc_row_19056>).
         IF sy-subrc = 0.
-          DATA(lv_cls) = <atc_row_19057>.
+          DATA(lv_cls) = <atc_row_19056>.
         ENDIF.
-        UNASSIGN <atc_row_19057>.
+        UNASSIGN <atc_row_19056>.
         IF sy-subrc = 0.
           mo_model->set_impl( i_intf = ls_pick-intf i_class = lv_cls ).
           "another callee changes what the tree holds, and with it the ids
@@ -20346,8 +20345,8 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       "was built, so the node ids keep their meaning
       DATA(lv_fold) = CONV i( lv_action+9 ).
       ASSIGN mt_fold[ table_line = lv_fold ]
-        TO FIELD-SYMBOL(<atc_row_19091>).
-      UNASSIGN <atc_row_19091>.
+        TO FIELD-SYMBOL(<atc_row_19090>).
+      UNASSIGN <atc_row_19090>.
       IF sy-subrc = 0.
         DELETE mt_fold INDEX sy-tabix.
       ELSE.
@@ -20368,11 +20367,11 @@ CLASS zcl_smd_flow_view IMPLEMENTATION.
       DATA(lv_id) = CONV i( lv_action+10 ).
       DATA(lt_point) = mo_origin->points( ).
       ASSIGN lt_point[ id = lv_id ]
-        TO FIELD-SYMBOL(<atc_row_19115>).
+        TO FIELD-SYMBOL(<atc_row_19114>).
       IF sy-subrc = 0.
-        DATA(ls_point) = <atc_row_19115>.
+        DATA(ls_point) = <atc_row_19114>.
       ENDIF.
-      UNASSIGN <atc_row_19115>.
+      UNASSIGN <atc_row_19114>.
       IF sy-subrc = 0.
         IF ls_point-step > 0.
           mo_debugger->goto_hist_step( ls_point-step ).
@@ -20463,11 +20462,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD source.
 
     ASSIGN mo_debugger->mo_window->mt_source[ include = i_include ]
-      TO FIELD-SYMBOL(<atc_row_19205>).
+      TO FIELD-SYMBOL(<atc_row_19204>).
     IF sy-subrc = 0.
-      rs_src = <atc_row_19205>.
+      rs_src = <atc_row_19204>.
     ENDIF.
-    UNASSIGN <atc_row_19205>.
+    UNASSIGN <atc_row_19204>.
     IF sy-subrc = 0.
       RETURN.
     ENDIF.
@@ -20482,11 +20481,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     ENDTRY.
 
     ASSIGN mo_debugger->mo_window->mt_source[ include = i_include ]
-      TO FIELD-SYMBOL(<atc_row_19220>).
+      TO FIELD-SYMBOL(<atc_row_19219>).
     IF sy-subrc = 0.
-      rs_src = <atc_row_19220>.
+      rs_src = <atc_row_19219>.
     ENDIF.
-    UNASSIGN <atc_row_19220>.
+    UNASSIGN <atc_row_19219>.
     IF sy-subrc <> 0.
       CLEAR rs_src.
     ENDIF.
@@ -20605,11 +20604,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       ENDIF.
     ENDLOOP.
     ASSIGN lt_unit[ utype = 'PROGRAM' ]
-      TO FIELD-SYMBOL(<atc_row_19334>).
+      TO FIELD-SYMBOL(<atc_row_19333>).
     IF sy-subrc = 0.
-      rs_unit = <atc_row_19334>.
+      rs_unit = <atc_row_19333>.
     ENDIF.
-    UNASSIGN <atc_row_19334>.
+    UNASSIGN <atc_row_19333>.
     IF sy-subrc <> 0.
       CLEAR rs_unit.
     ENDIF.
@@ -20779,11 +20778,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     ENDTRY.
 
     ASSIGN lo_obj->methods[ name = lv_method ]
-      TO FIELD-SYMBOL(<atc_row_19499>).
+      TO FIELD-SYMBOL(<atc_row_19498>).
     IF sy-subrc = 0.
-      DATA(ls_mtd) = <atc_row_19499>.
+      DATA(ls_mtd) = <atc_row_19498>.
     ENDIF.
-    UNASSIGN <atc_row_19499>.
+    UNASSIGN <atc_row_19498>.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
@@ -20978,11 +20977,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         TRY.
             DATA(lo_object) = CAST cl_abap_objectdescr( lo_type ).
             ASSIGN lo_object->methods[ name = is_unit-uname ]
-              TO FIELD-SYMBOL(<atc_row_19677>).
+              TO FIELD-SYMBOL(<atc_row_19676>).
             IF sy-subrc = 0.
-              DATA(ls_method) = <atc_row_19677>.
+              DATA(ls_method) = <atc_row_19676>.
             ENDIF.
-            UNASSIGN <atc_row_19677>.
+            UNASSIGN <atc_row_19676>.
             IF sy-subrc = 0.
               LOOP AT ls_method-parameters INTO DATA(ls_parameter).
                 APPEND VALUE #( name = ls_parameter-name
@@ -21048,11 +21047,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
             ls_call-owner = is_unit-include.
             DATA(lt_unit) = units( is_unit-include ).
             ASSIGN lt_unit[ utype = 'FORM' uname = ls_call-uname ]
-              TO FIELD-SYMBOL(<atc_row_19741>).
+              TO FIELD-SYMBOL(<atc_row_19740>).
             IF sy-subrc = 0.
-              DATA(ls_target) = <atc_row_19741>.
+              DATA(ls_target) = <atc_row_19740>.
             ENDIF.
-            UNASSIGN <atc_row_19741>.
+            UNASSIGN <atc_row_19740>.
             IF sy-subrc = 0.
               ls_call-target = ls_target.
             ENDIF.
@@ -21060,9 +21059,9 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
           WHEN 'METHOD'.
             DATA(lv_class) = ls_call-owner.
             IF lv_class IS INITIAL AND ls_call-uname CS '~'.
-              DATA(atc_pair_19750) = lcl_atc_text=>parts( source = ls_call-uname sep = '~' pair = abap_true ).
-              lv_class = atc_pair_19750[ 1 ].
-              DATA(lv_interface_method) = atc_pair_19750[ 2 ].
+              DATA(atc_pair_19749) = lcl_atc_text=>parts( source = ls_call-uname sep = '~' pair = abap_true ).
+              lv_class = atc_pair_19749[ 1 ].
+              DATA(lv_interface_method) = atc_pair_19749[ 2 ].
               ls_call-owner = lv_class.
               ls_call-uname = lv_interface_method.
             ENDIF.
@@ -21093,18 +21092,18 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                 lt_unit = units( lv_minc ).
                 "one method per include - the first routine in it is the one
                 ASSIGN lt_unit[ utype = 'METHOD' ]
-                  TO FIELD-SYMBOL(<atc_row_19780>).
+                  TO FIELD-SYMBOL(<atc_row_19779>).
                 IF sy-subrc = 0.
-                  ls_target = <atc_row_19780>.
+                  ls_target = <atc_row_19779>.
                 ENDIF.
-                UNASSIGN <atc_row_19780>.
+                UNASSIGN <atc_row_19779>.
                 IF sy-subrc <> 0.
                   ASSIGN lt_unit[ utype = 'PROGRAM' ]
-                    TO FIELD-SYMBOL(<atc_row_19782>).
+                    TO FIELD-SYMBOL(<atc_row_19781>).
                   IF sy-subrc = 0.
-                    ls_target = <atc_row_19782>.
+                    ls_target = <atc_row_19781>.
                   ENDIF.
-                  UNASSIGN <atc_row_19782>.
+                  UNASSIGN <atc_row_19781>.
                 ENDIF.
                 IF sy-subrc = 0.
                   "the include carries no CLASS statement, so the owner has
@@ -21131,20 +21130,20 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
               IF lv_finc IS NOT INITIAL.
                 lt_unit = units( lv_finc ).
                 ASSIGN lt_unit[ utype = 'FUNCTION' uname = ls_call-uname ]
-                  TO FIELD-SYMBOL(<atc_row_19808>).
+                  TO FIELD-SYMBOL(<atc_row_19807>).
                 IF sy-subrc = 0.
-                  ls_target = <atc_row_19808>.
+                  ls_target = <atc_row_19807>.
                 ENDIF.
-                UNASSIGN <atc_row_19808>.
+                UNASSIGN <atc_row_19807>.
                 IF sy-subrc = 0.
                   ls_call-target = ls_target.
                 ELSE.
                   ASSIGN lt_unit[ utype = 'PROGRAM' ]
-                    TO FIELD-SYMBOL(<atc_row_19813>).
+                    TO FIELD-SYMBOL(<atc_row_19812>).
                   IF sy-subrc = 0.
-                    ls_target = <atc_row_19813>.
+                    ls_target = <atc_row_19812>.
                   ENDIF.
-                  UNASSIGN <atc_row_19813>.
+                  UNASSIGN <atc_row_19812>.
                   IF sy-subrc = 0.
                     ls_call-target = ls_target.
                   ENDIF.
@@ -21156,8 +21155,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
         "the same routine reached twice from one statement is one node
         ASSIGN rt_call[ line = ls_call-line utype = ls_call-utype uname = ls_call-uname owner = ls_call-owner ]
-          TO FIELD-SYMBOL(<atc_row_19824>).
-        UNASSIGN <atc_row_19824>.
+          TO FIELD-SYMBOL(<atc_row_19823>).
+        UNASSIGN <atc_row_19823>.
         IF sy-subrc = 0.
           CONTINUE.
         ENDIF.
@@ -21174,8 +21173,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     ENDIF.
     LOOP AT rt_call INTO ls_call.
       ASSIGN <ls_cache>-calls[ line = ls_call-line uname = ls_call-uname ]
-        TO FIELD-SYMBOL(<atc_row_19841>).
-      UNASSIGN <atc_row_19841>.
+        TO FIELD-SYMBOL(<atc_row_19840>).
+      UNASSIGN <atc_row_19840>.
       IF sy-subrc <> 0.
         APPEND ls_call TO <ls_cache>-calls.
       ENDIF.
@@ -21188,8 +21187,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     DATA lv_intf TYPE seoclsname.
 
     ASSIGN mt_impl[ intf = i_intf ]
-      TO FIELD-SYMBOL(<atc_row_19854>).
-    UNASSIGN <atc_row_19854>.
+      TO FIELD-SYMBOL(<atc_row_19853>).
+    UNASSIGN <atc_row_19853>.
     IF sy-subrc = 0.
       "already asked - an interface with no Z implementation is held as
       "one row with an empty class, so the select runs once per name
@@ -21236,11 +21235,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
   METHOD impl_of.
 
     ASSIGN mt_impl[ intf = i_intf chosen = abap_true ]
-      TO FIELD-SYMBOL(<atc_row_19900>).
+      TO FIELD-SYMBOL(<atc_row_19899>).
     IF sy-subrc = 0.
-      DATA(ls_impl) = <atc_row_19900>.
+      DATA(ls_impl) = <atc_row_19899>.
     ENDIF.
-    UNASSIGN <atc_row_19900>.
+    UNASSIGN <atc_row_19899>.
     IF sy-subrc = 0.
       rv_class = ls_impl-class.
       RETURN.
@@ -21298,18 +21297,18 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       AND ls_stack-eventtype = 'METHOD'.
       ls_body = unit_at( i_include = mv_root i_line = ls_stack-line ).
       IF ls_body-utype = 'METHOD'.
-        DATA(atc_pair_19959) = lcl_atc_text=>parts( source = ls_stack-program sep = '=' pair = abap_true ).
-        ls_body-owner = atc_pair_19959[ 1 ].
-        DATA(lv_pool_suffix) = atc_pair_19959[ 2 ].
+        DATA(atc_pair_19958) = lcl_atc_text=>parts( source = ls_stack-program sep = '=' pair = abap_true ).
+        ls_body-owner = atc_pair_19958[ 1 ].
+        DATA(lv_pool_suffix) = atc_pair_19958[ 2 ].
       ENDIF.
     ENDIF.
     IF ls_body-include IS INITIAL.
       ASSIGN lt_unit[ utype = 'PROGRAM' ]
-        TO FIELD-SYMBOL(<atc_row_19963>).
+        TO FIELD-SYMBOL(<atc_row_19962>).
       IF sy-subrc = 0.
-        ls_body = <atc_row_19963>.
+        ls_body = <atc_row_19962>.
       ENDIF.
-      UNASSIGN <atc_row_19963>.
+      UNASSIGN <atc_row_19962>.
     ENDIF.
     IF ls_body-include IS INITIAL.
       RETURN.
@@ -21404,11 +21403,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       DATA(lv_open_line) = 0.
       IF ls_line-kind = 'C'.
         ASSIGN lt_open[ depth = ls_line-depth + 1 ]
-          TO FIELD-SYMBOL(<atc_row_20057>).
+          TO FIELD-SYMBOL(<atc_row_20056>).
         IF sy-subrc = 0.
-          DATA(ls_closing) = <atc_row_20057>.
+          DATA(ls_closing) = <atc_row_20056>.
         ENDIF.
-        UNASSIGN <atc_row_20057>.
+        UNASSIGN <atc_row_20056>.
         IF sy-subrc = 0.
           lv_open_line = ls_closing-line.
         ENDIF.
@@ -21422,11 +21421,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       DATA(lv_parent) = i_parent.
       DATA(lv_level) = i_level.
       ASSIGN lt_open[ lines( lt_open ) ]
-        TO FIELD-SYMBOL(<atc_row_20070>).
+        TO FIELD-SYMBOL(<atc_row_20069>).
       IF sy-subrc = 0.
-        DATA(ls_open) = <atc_row_20070>.
+        DATA(ls_open) = <atc_row_20069>.
       ENDIF.
-      UNASSIGN <atc_row_20070>.
+      UNASSIGN <atc_row_20069>.
       IF sy-subrc = 0.
         lv_parent = ls_open-node.
         lv_level = i_level + lines( lt_open ).
@@ -21464,11 +21463,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
       DATA(lv_is_call) = abap_false.
       ASSIGN lt_call[ line = ls_line-line ]
-        TO FIELD-SYMBOL(<atc_row_20107>).
+        TO FIELD-SYMBOL(<atc_row_20106>).
       IF sy-subrc = 0.
-        DATA(ls_at_line) = <atc_row_20107>.
+        DATA(ls_at_line) = <atc_row_20106>.
       ENDIF.
-      UNASSIGN <atc_row_20107>.
+      UNASSIGN <atc_row_20106>.
       IF sy-subrc = 0.
         lv_is_call = abap_true.
       ENDIF.
@@ -21511,8 +21510,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
         "source parser already lists what every line writes, in
         "T_CALCULATED, and that list is what the recording itself uses
         ASSIGN ls_src-t_calculated[ line = ls_line-line ]
-          TO FIELD-SYMBOL(<atc_row_20149>).
-        UNASSIGN <atc_row_20149>.
+          TO FIELD-SYMBOL(<atc_row_20148>).
+        UNASSIGN <atc_row_20148>.
         CHECK sy-subrc = 0.
       ENDIF.
 
@@ -21579,20 +21578,20 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
     IF mv_mode = c_mode_classes.
       "one node per class, and only when the class changes
       ASSIGN mt_nodes[ id = i_parent ]
-        TO FIELD-SYMBOL(<atc_row_20216>).
+        TO FIELD-SYMBOL(<atc_row_20215>).
       IF sy-subrc = 0.
-        DATA(ls_parent) = <atc_row_20216>.
+        DATA(ls_parent) = <atc_row_20215>.
       ENDIF.
-      UNASSIGN <atc_row_20216>.
+      UNASSIGN <atc_row_20215>.
       IF sy-subrc = 0 AND ls_parent-owner <> is_call-owner
         AND is_call-owner IS NOT INITIAL.
         "reuse the class node if this parent already has one
         ASSIGN mt_nodes[ parent = i_parent kind = 'C' owner = is_call-owner ]
-          TO FIELD-SYMBOL(<atc_row_20220>).
+          TO FIELD-SYMBOL(<atc_row_20219>).
         IF sy-subrc = 0.
-          DATA(ls_known) = <atc_row_20220>.
+          DATA(ls_known) = <atc_row_20219>.
         ENDIF.
-        UNASSIGN <atc_row_20220>.
+        UNASSIGN <atc_row_20219>.
         IF sy-subrc = 0.
           lv_parent = ls_known-id.
         ELSE.
@@ -21638,8 +21637,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
     DATA(lv_key) = unit_key( is_call-target ).
     ASSIGN it_path[ table_line = lv_key ]
-      TO FIELD-SYMBOL(<atc_row_20266>).
-    UNASSIGN <atc_row_20266>.
+      TO FIELD-SYMBOL(<atc_row_20265>).
+    UNASSIGN <atc_row_20265>.
     IF sy-subrc = 0.
       "recursion - stop here rather than loop
       RETURN.
@@ -21680,8 +21679,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       IF ls_call-target-include IS NOT INITIAL.
         DATA(lv_key) = unit_key( ls_call-target ).
         ASSIGN it_path[ table_line = lv_key ]
-          TO FIELD-SYMBOL(<atc_row_20306>).
-        UNASSIGN <atc_row_20306>.
+          TO FIELD-SYMBOL(<atc_row_20305>).
+        UNASSIGN <atc_row_20305>.
         IF sy-subrc <> 0.
           "the path is what keeps recursion from running forever: a
           "routine already standing in the chain is not entered again
@@ -21780,11 +21779,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       DELETE lt_frame WHERE level > lv_level.
 
       ASSIGN lt_frame[ lines( lt_frame ) ]
-        TO FIELD-SYMBOL(<atc_row_20404>).
+        TO FIELD-SYMBOL(<atc_row_20403>).
       IF sy-subrc = 0.
-        DATA(ls_top) = <atc_row_20404>.
+        DATA(ls_top) = <atc_row_20403>.
       ENDIF.
-      UNASSIGN <atc_row_20404>.
+      UNASSIGN <atc_row_20403>.
       DATA(lv_same) = abap_false.
       IF sy-subrc = 0 AND ls_top-level = lv_level AND ls_top-key = lv_key.
         lv_same = abap_true.
@@ -21795,11 +21794,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
       IF lv_same = abap_false.
         ASSIGN lt_frame[ lines( lt_frame ) ]
-          TO FIELD-SYMBOL(<atc_row_20414>).
+          TO FIELD-SYMBOL(<atc_row_20413>).
         IF sy-subrc = 0.
-          DATA(ls_caller) = <atc_row_20414>.
+          DATA(ls_caller) = <atc_row_20413>.
         ENDIF.
-        UNASSIGN <atc_row_20414>.
+        UNASSIGN <atc_row_20413>.
         DATA(lv_parent) = COND i( WHEN sy-subrc = 0 THEN ls_caller-node ELSE lv_root ).
         DATA(lv_depth) = lines( lt_frame ) + 1.
         IF lv_depth > mv_reached.
@@ -21811,11 +21810,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                                ELSE CONV string( mv_root ) ).
           IF lv_parent_owner <> lv_owner.
             ASSIGN mt_nodes[ parent = lv_parent kind = 'C' owner = lv_owner ]
-              TO FIELD-SYMBOL(<atc_row_20425>).
+              TO FIELD-SYMBOL(<atc_row_20424>).
             IF sy-subrc = 0.
-              DATA(ls_known) = <atc_row_20425>.
+              DATA(ls_known) = <atc_row_20424>.
             ENDIF.
-            UNASSIGN <atc_row_20425>.
+            UNASSIGN <atc_row_20424>.
             IF sy-subrc = 0.
               lv_parent = ls_known-id.
             ELSE.
@@ -21875,21 +21874,21 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
                                                        it_kw     = ls_src-t_keytokens
                                                        io_scan   = ls_src-scan ).
       ASSIGN lt_outline[ line = ls_step-line ]
-        TO FIELD-SYMBOL(<atc_row_20484>).
+        TO FIELD-SYMBOL(<atc_row_20483>).
       IF sy-subrc = 0.
-        DATA(ls_out) = <atc_row_20484>.
+        DATA(ls_out) = <atc_row_20483>.
       ENDIF.
-      UNASSIGN <atc_row_20484>.
+      UNASSIGN <atc_row_20483>.
       IF sy-subrc <> 0.
         CONTINUE.
       ENDIF.
 
       ASSIGN mt_nodes[ id = <ls_cur>-node ]
-        TO FIELD-SYMBOL(<atc_row_20489>).
+        TO FIELD-SYMBOL(<atc_row_20488>).
       IF sy-subrc = 0.
-        DATA(ls_owner_node) = <atc_row_20489>.
+        DATA(ls_owner_node) = <atc_row_20488>.
       ENDIF.
-      UNASSIGN <atc_row_20489>.
+      UNASSIGN <atc_row_20488>.
       CHECK sy-subrc = 0.
 
       "the first line of the unit sets what counts as "not nested" here
@@ -21914,11 +21913,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
           EXIT.
         ENDIF.
         ASSIGN lt_outline[ line = lv_close ]
-          TO FIELD-SYMBOL(<atc_row_20513>).
+          TO FIELD-SYMBOL(<atc_row_20512>).
         IF sy-subrc = 0.
-          DATA(ls_close) = <atc_row_20513>.
+          DATA(ls_close) = <atc_row_20512>.
         ENDIF.
-        UNASSIGN <atc_row_20513>.
+        UNASSIGN <atc_row_20512>.
         CHECK sy-subrc = 0.
         DATA(lv_closetext) = line_text( is_src = ls_src i_line = lv_close ).
         CHECK lv_closetext IS NOT INITIAL.
@@ -21946,8 +21945,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
            AND ls_out-kind <> 'S' AND ls_out-kind <> 'C'
            AND c_flow NS | { ls_out-word } |.
           ASSIGN ls_src-t_calculated[ line = ls_step-line ]
-            TO FIELD-SYMBOL(<atc_row_20540>).
-          UNASSIGN <atc_row_20540>.
+            TO FIELD-SYMBOL(<atc_row_20539>).
+          UNASSIGN <atc_row_20539>.
           IF sy-subrc <> 0.
             CONTINUE.
           ENDIF.
@@ -21976,11 +21975,11 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
       IF ls_out-kind = 'O'.
         DATA(lv_next) = ls_out-all + 1.
         ASSIGN lt_outline[ line = lv_next ]
-          TO FIELD-SYMBOL(<atc_row_20569>).
+          TO FIELD-SYMBOL(<atc_row_20568>).
         IF sy-subrc = 0.
-          DATA(ls_probe) = <atc_row_20569>.
+          DATA(ls_probe) = <atc_row_20568>.
         ENDIF.
-        UNASSIGN <atc_row_20569>.
+        UNASSIGN <atc_row_20568>.
         IF sy-subrc = 0 AND ls_probe-kind = 'C'
           AND has_body( it_outline = lt_outline
                         i_from     = ls_out-line
@@ -22003,8 +22002,8 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
     LOOP AT lt_nodes INTO DATA(ls_node) WHERE include IS NOT INITIAL.
       ASSIGN lt_done[ table_line = ls_node-include ]
-        TO FIELD-SYMBOL(<atc_row_20591>).
-      UNASSIGN <atc_row_20591>.
+        TO FIELD-SYMBOL(<atc_row_20590>).
+      UNASSIGN <atc_row_20590>.
       IF sy-subrc = 0.
         CONTINUE.
       ENDIF.
@@ -22267,11 +22266,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             ELSEIF to_type = 'h'.
               o_struc ?= cl_abap_typedescr=>describe_by_data( <fs> ).
               ASSIGN o_struc->components[ sy-index ]
-                TO FIELD-SYMBOL(<atc_row_20854>).
+                TO FIELD-SYMBOL(<atc_row_20853>).
               IF sy-subrc = 0.
-                DATA(comp_descr) = <atc_row_20854>.
+                DATA(comp_descr) = <atc_row_20853>.
               ENDIF.
-              UNASSIGN <atc_row_20854>.
+              UNASSIGN <atc_row_20853>.
               GET REFERENCE OF <to> INTO r_data.
               get_table( EXPORTING i_name = |{ i_name }[ { count } ]-{ comp_descr-name }|
                          CHANGING  c_obj  = r_data ).
@@ -22382,17 +22381,17 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
         IF m_quick-typid = 'h'."internal table
           ASSIGN mo_window->mt_source[ include = ms_stack-include ]
+            TO FIELD-SYMBOL(<atc_row_20963>).
+          IF sy-subrc = 0.
+            DATA(source) = <atc_row_20963>.
+          ENDIF.
+          UNASSIGN <atc_row_20963>.
+          ASSIGN source-tt_tabs[ name = i_name ]
             TO FIELD-SYMBOL(<atc_row_20964>).
           IF sy-subrc = 0.
-            DATA(source) = <atc_row_20964>.
+            DATA(var) = <atc_row_20964>.
           ENDIF.
           UNASSIGN <atc_row_20964>.
-          ASSIGN source-tt_tabs[ name = i_name ]
-            TO FIELD-SYMBOL(<atc_row_20965>).
-          IF sy-subrc = 0.
-            DATA(var) = <atc_row_20965>.
-          ENDIF.
-          UNASSIGN <atc_row_20965>.
           o_table_descr ?= cl_tpda_script_data_descr=>factory( i_name ).
           "Table rows in Settings: a table over the limit is not read, and
           "what was recorded of it stays as it was
@@ -22456,11 +22455,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           DESCRIBE FIELD <lt_dyn> INTO td.
 
           ASSIGN td-names[ 1 ]
-            TO FIELD-SYMBOL(<atc_row_21028>).
+            TO FIELD-SYMBOL(<atc_row_21027>).
           IF sy-subrc = 0.
-            DATA(names) = <atc_row_21028>.
+            DATA(names) = <atc_row_21027>.
           ENDIF.
-          UNASSIGN <atc_row_21028>.
+          UNASSIGN <atc_row_21027>.
           IF sy-subrc = 0.
             TRY.
                 CALL METHOD cl_tpda_script_data_descr=>get_quick_info
@@ -22688,8 +22687,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "back to its parent). Keep the reference, but do not expand it twice
       "on the current recursion path.
       ASSIGN mt_active_objects[ table_line = <symobjref>-instancename ]
-        TO FIELD-SYMBOL(<atc_row_21255>).
-      UNASSIGN <atc_row_21255>.
+        TO FIELD-SYMBOL(<atc_row_21254>).
+      UNASSIGN <atc_row_21254>.
       IF sy-subrc = 0.
         RETURN.
       ENDIF.
@@ -22699,8 +22698,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "The same instance can be reached through several local variables.
       "Read its attributes once per debugger step, while retaining each link.
       ASSIGN mt_expanded_objects[ table_line = <symobjref>-instancename ]
-        TO FIELD-SYMBOL(<atc_row_21265>).
-      UNASSIGN <atc_row_21265>.
+        TO FIELD-SYMBOL(<atc_row_21264>).
+      UNASSIGN <atc_row_21264>.
       IF sy-subrc = 0.
         RETURN.
       ENDIF.
@@ -22736,8 +22735,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           DATA(obj_ind) =  get_obj_index( <symobjref>-instancename ).
 
           ASSIGN mt_classes_types[ full = obj_ind ]
-            TO FIELD-SYMBOL(<atc_row_21301>).
-          UNASSIGN <atc_row_21301>.
+            TO FIELD-SYMBOL(<atc_row_21300>).
+          UNASSIGN <atc_row_21300>.
           IF sy-subrc NE 0.
             LOOP AT attributes ASSIGNING FIELD-SYMBOL(<attribute>).
               AT NEW acckind.
@@ -22833,20 +22832,20 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF i_step IS NOT INITIAL.
       hist_step = i_step.
       ASSIGN mt_steps[ step = i_step ]
-        TO FIELD-SYMBOL(<atc_row_21395>).
+        TO FIELD-SYMBOL(<atc_row_21394>).
       IF sy-subrc = 0.
-        DATA(steps) = <atc_row_21395>.
+        DATA(steps) = <atc_row_21394>.
       ENDIF.
-      UNASSIGN <atc_row_21395>.
+      UNASSIGN <atc_row_21394>.
 
     ELSE.
       IF ( mo_window->m_debug_button = 'F6BEG' OR mo_window->m_debug_button = 'F6END' ) AND m_target_stack IS INITIAL.
         ASSIGN mt_steps[ m_hist_step ]
-          TO FIELD-SYMBOL(<atc_row_21399>).
+          TO FIELD-SYMBOL(<atc_row_21398>).
         IF sy-subrc = 0.
-          steps = <atc_row_21399>.
+          steps = <atc_row_21398>.
         ENDIF.
-        UNASSIGN <atc_row_21399>.
+        UNASSIGN <atc_row_21398>.
         m_target_stack = steps-stacklevel.
       ENDIF.
 
@@ -22870,17 +22869,17 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       hist_step = m_hist_step.
 
       ASSIGN mt_steps[ step =  m_hist_step ]
+        TO FIELD-SYMBOL(<atc_row_21421>).
+      IF sy-subrc = 0.
+        steps = <atc_row_21421>.
+      ENDIF.
+      UNASSIGN <atc_row_21421>.
+      ASSIGN mt_steps[ step =  old_step ]
         TO FIELD-SYMBOL(<atc_row_21422>).
       IF sy-subrc = 0.
-        steps = <atc_row_21422>.
+        DATA(step_old) = <atc_row_21422>.
       ENDIF.
       UNASSIGN <atc_row_21422>.
-      ASSIGN mt_steps[ step =  old_step ]
-        TO FIELD-SYMBOL(<atc_row_21423>).
-      IF sy-subrc = 0.
-        DATA(step_old) = <atc_row_21423>.
-      ENDIF.
-      UNASSIGN <atc_row_21423>.
 
       IF steps-stacklevel <> step_old-stacklevel.
         m_refresh = abap_true.
@@ -22895,11 +22894,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
 
       ASSIGN mo_window->mt_stack[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_21437>).
+        TO FIELD-SYMBOL(<atc_row_21436>).
       IF sy-subrc = 0.
-        DATA(stack) = <atc_row_21437>.
+        DATA(stack) = <atc_row_21436>.
       ENDIF.
-      UNASSIGN <atc_row_21437>.
+      UNASSIGN <atc_row_21436>.
 
       MOVE-CORRESPONDING stack TO mo_window->m_prg.
 
@@ -22927,11 +22926,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     IF i_step IS INITIAL.
       ASSIGN mo_window->mt_breaks[ inclnamesrc = steps-include linesrc = steps-line ]
-        TO FIELD-SYMBOL(<atc_row_21464>).
+        TO FIELD-SYMBOL(<atc_row_21463>).
       IF sy-subrc = 0.
-        DATA(break) = <atc_row_21464>.
+        DATA(break) = <atc_row_21463>.
       ENDIF.
-      UNASSIGN <atc_row_21464>.
+      UNASSIGN <atc_row_21463>.
       IF sy-subrc = 0.
 
         es_stop = abap_true.
@@ -23161,11 +23160,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         DATA(stack) = cl_tpda_script_abapdescr=>get_abap_stack( ).
         mv_stop_class = VALUE #( stack[ 1 ]-locclassname OPTIONAL ).
         ASSIGN mo_window->mt_stack[ 1 ]
-          TO FIELD-SYMBOL(<atc_row_21691>).
+          TO FIELD-SYMBOL(<atc_row_21690>).
         IF sy-subrc = 0.
-          ms_stack_prev = <atc_row_21691>.
+          ms_stack_prev = <atc_row_21690>.
         ENDIF.
-        UNASSIGN <atc_row_21691>.
+        UNASSIGN <atc_row_21690>.
 
         MOVE-CORRESPONDING stack TO mo_window->mt_stack.
         join_stack( CHANGING ct_stack = mo_window->mt_stack ).
@@ -23184,37 +23183,37 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           DATA marker_line TYPE tpda_sc_line.
           IF m_step >= 2 AND mv_unrecorded IS INITIAL.
             ASSIGN mt_steps[ m_step ]
-              TO FIELD-SYMBOL(<atc_row_21708>).
+              TO FIELD-SYMBOL(<atc_row_21707>).
             IF sy-subrc = 0.
-              DATA(one_step) = <atc_row_21708>.
+              DATA(one_step) = <atc_row_21707>.
             ENDIF.
-            UNASSIGN <atc_row_21708>.
+            UNASSIGN <atc_row_21707>.
 
             IF ms_stack-line > one_step-line.
               ASSIGN mo_window->mt_source[ include = ms_stack-include ]
+                TO FIELD-SYMBOL(<atc_row_21710>).
+              IF sy-subrc = 0.
+                DATA(source) = <atc_row_21710>.
+              ENDIF.
+              UNASSIGN <atc_row_21710>.
+              ASSIGN source-t_keytokens[ line = ms_stack-line ]
                 TO FIELD-SYMBOL(<atc_row_21711>).
               IF sy-subrc = 0.
-                DATA(source) = <atc_row_21711>.
+                DATA(key) = <atc_row_21711>.
               ENDIF.
               UNASSIGN <atc_row_21711>.
-              ASSIGN source-t_keytokens[ line = ms_stack-line ]
+              ASSIGN source-t_keytokens[ sy-tabix - 1 ]
                 TO FIELD-SYMBOL(<atc_row_21712>).
               IF sy-subrc = 0.
-                DATA(key) = <atc_row_21712>.
+                key = <atc_row_21712>.
               ENDIF.
               UNASSIGN <atc_row_21712>.
-              ASSIGN source-t_keytokens[ sy-tabix - 1 ]
+              ASSIGN source-t_keytokens[ line = one_step-line ]
                 TO FIELD-SYMBOL(<atc_row_21713>).
               IF sy-subrc = 0.
-                key = <atc_row_21713>.
+                DATA(key_prev) = <atc_row_21713>.
               ENDIF.
               UNASSIGN <atc_row_21713>.
-              ASSIGN source-t_keytokens[ line = one_step-line ]
-                TO FIELD-SYMBOL(<atc_row_21714>).
-              IF sy-subrc = 0.
-                DATA(key_prev) = <atc_row_21714>.
-              ENDIF.
-              UNASSIGN <atc_row_21714>.
 
               IF key_prev-name <> 'DO' AND key_prev-name <> 'LOOP' AND key_prev-name <> 'WHILE'.
 
@@ -23267,11 +23266,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                 APPEND VALUE #( frame = ms_stack_prev state = mt_state ) TO mt_callers.
               ELSEIF ms_stack-stacklevel < ms_stack_prev-stacklevel.
                 ASSIGN mt_callers[ frame-stacklevel = ms_stack-stacklevel frame-program = ms_stack-program frame-include = ms_stack-include frame-eventname = ms_stack-eventname ]
-                  TO FIELD-SYMBOL(<atc_row_21766>).
+                  TO FIELD-SYMBOL(<atc_row_21765>).
                 IF sy-subrc = 0.
-                  DATA(ls_saved) = <atc_row_21766>.
+                  DATA(ls_saved) = <atc_row_21765>.
                 ENDIF.
-                UNASSIGN <atc_row_21766>.
+                UNASSIGN <atc_row_21765>.
                 IF sy-subrc = 0.
                   ls_origin = ls_saved-frame.
                   lv_returned = abap_true.
@@ -23317,19 +23316,19 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       CLEAR mt_callers.
     ELSE.
       ASSIGN mo_window->mt_source[ include = ls_origin-include ]
-        TO FIELD-SYMBOL(<atc_row_21812>).
+        TO FIELD-SYMBOL(<atc_row_21811>).
       IF sy-subrc = 0.
-        source = <atc_row_21812>.
+        source = <atc_row_21811>.
       ENDIF.
-      UNASSIGN <atc_row_21812>.
+      UNASSIGN <atc_row_21811>.
       IF sy-subrc <> 0.
         zcl_smd_source_parser=>parse_tokens( i_program = mo_window->m_prg-include io_debugger = me ).
         ASSIGN mo_window->mt_source[ include = ls_origin-include ]
-          TO FIELD-SYMBOL(<atc_row_21815>).
+          TO FIELD-SYMBOL(<atc_row_21814>).
         IF sy-subrc = 0.
-          source = <atc_row_21815>.
+          source = <atc_row_21814>.
         ENDIF.
-        UNASSIGN <atc_row_21815>.
+        UNASSIGN <atc_row_21814>.
       ENDIF.
       IF sy-subrc = 0 AND source-scan IS BOUND AND mv_snapshot_ready = abap_true
          AND ( mv_stack_changed IS INITIAL OR lv_returned = abap_true )
@@ -23339,20 +23338,20 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           lv_mode = 'Write'.
         ENDLOOP.
         ASSIGN source-t_keytokens[ line = ls_origin-line ]
-          TO FIELD-SYMBOL(<atc_row_21824>).
+          TO FIELD-SYMBOL(<atc_row_21823>).
         IF sy-subrc = 0.
-          DATA(oper) = <atc_row_21824>.
+          DATA(oper) = <atc_row_21823>.
         ENDIF.
-        UNASSIGN <atc_row_21824>.
+        UNASSIGN <atc_row_21823>.
         IF lv_mode IS INITIAL AND sy-subrc = 0 AND oper-from > 0 AND oper-to >= oper-from AND oper-to <= lines( source-scan->tokens ).
           DATA(ls_op) = oper.
           IF oper-loop_head > 0.
             ASSIGN source-t_keytokens[ oper-loop_head ]
-              TO FIELD-SYMBOL(<atc_row_21828>).
+              TO FIELD-SYMBOL(<atc_row_21827>).
             IF sy-subrc = 0.
-              ls_op = <atc_row_21828>.
+              ls_op = <atc_row_21827>.
             ENDIF.
-            UNASSIGN <atc_row_21828>.
+            UNASSIGN <atc_row_21827>.
           ENDIF.
           LOOP AT source-scan->tokens INTO DATA(ls_tok) FROM ls_op-from TO ls_op-to.
             IF ls_tok-type = 'C' OR ls_tok-str CP '"*'.
@@ -23381,9 +23380,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           LOOP AT source-t_calculated INTO DATA(param) WHERE line = ls_origin-line.
             DATA(lv_name) = condense( CONV string( param-name ) ).
             CHECK lv_name IS NOT INITIAL AND lv_name <> 'CORRESPONDING'.
-            DATA(atc_pair_21857) = lcl_atc_text=>parts( source = lv_name sep = '-' pair = abap_true ).
-            DATA(lv_head) = atc_pair_21857[ 1 ].
-            DATA(lv_rest) = atc_pair_21857[ 2 ].
+            DATA(atc_pair_21856) = lcl_atc_text=>parts( source = lv_name sep = '-' pair = abap_true ).
+            DATA(lv_head) = atc_pair_21856[ 1 ].
+            DATA(lv_rest) = atc_pair_21856[ 2 ].
             APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_head ) TO lt_targets.
           ENDLOOP.
         ENDIF.
@@ -23431,11 +23430,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         IF mo_tree_local->m_locals IS NOT INITIAL
        AND ( mv_stack_changed = abap_true OR mt_locals IS INITIAL ).
           ASSIGN mo_window->mt_locals_set[ program = ms_stack-program eventname = ms_stack-eventname eventtype = ms_stack-eventtype ]
-            TO FIELD-SYMBOL(<atc_row_21904>).
+            TO FIELD-SYMBOL(<atc_row_21903>).
           IF sy-subrc = 0.
-            DATA(local_set) = <atc_row_21904>.
+            DATA(local_set) = <atc_row_21903>.
           ENDIF.
-          UNASSIGN <atc_row_21904>.
+          UNASSIGN <atc_row_21903>.
 
           IF sy-subrc = 0 AND local_set-loc_fill = abap_true.
             mt_locals = local_set-locals_tab.
@@ -23524,11 +23523,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
        AND ( ms_stack_prev-program <> ms_stack-program OR mt_globals IS INITIAL ).
 
           ASSIGN mo_window->mt_globals_set[ program = ms_stack-program ]
-            TO FIELD-SYMBOL(<atc_row_21994>).
+            TO FIELD-SYMBOL(<atc_row_21993>).
           IF sy-subrc = 0.
-            DATA(global_set) = <atc_row_21994>.
+            DATA(global_set) = <atc_row_21993>.
           ENDIF.
-          UNASSIGN <atc_row_21994>.
+          UNASSIGN <atc_row_21993>.
 
           IF sy-subrc = 0 AND global_set-glob_fill = abap_true.
             mt_globals = global_set-globals_tab.
@@ -23539,8 +23538,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             IF mo_tree_local->m_globals IS NOT INITIAL AND  mo_tree_local->m_ldb IS NOT INITIAL.
               LOOP AT mt_globals ASSIGNING FIELD-SYMBOL(<global>).
                 ASSIGN mt_compo[ name = <global>-name ]
-                  TO FIELD-SYMBOL(<atc_row_22004>).
-                UNASSIGN <atc_row_22004>.
+                  TO FIELD-SYMBOL(<atc_row_22003>).
+                UNASSIGN <atc_row_22003>.
                 IF sy-subrc NE 0.
                   <global>-parisval = 'L'.
                 ENDIF.
@@ -23592,11 +23591,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDLOOP.
 
         ASSIGN mo_window->mt_locals_set[ program = ms_stack-program eventtype = ms_stack-eventtype eventname = ms_stack-eventname ]
-          TO FIELD-SYMBOL(<atc_row_22055>).
+          TO FIELD-SYMBOL(<atc_row_22054>).
         IF sy-subrc = 0.
-          DATA(locals_set) = <atc_row_22055>.
+          DATA(locals_set) = <atc_row_22054>.
         ENDIF.
-        UNASSIGN <atc_row_22055>.
+        UNASSIGN <atc_row_22054>.
         LOOP AT locals_set-mt_fs INTO DATA(fs).
           CHECK lv_mode IS INITIAL OR ( lt_targets IS NOT INITIAL AND fs-name IN lt_targets ).
           read_root( EXPORTING i_name = fs-name i_type = 'LOCAL' ).
@@ -23609,11 +23608,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           read_root( EXPORTING i_name = global-name i_type = 'GLOBAL' ).
         ENDLOOP.
         ASSIGN mo_window->mt_globals_set[ program = ms_stack-program ]
-          TO FIELD-SYMBOL(<atc_row_22069>).
+          TO FIELD-SYMBOL(<atc_row_22068>).
         IF sy-subrc = 0.
-          DATA(globals_set) = <atc_row_22069>.
+          DATA(globals_set) = <atc_row_22068>.
         ENDIF.
-        UNASSIGN <atc_row_22069>.
+        UNASSIGN <atc_row_22068>.
         LOOP AT globals_set-mt_fs INTO fs.
           CHECK lv_mode IS INITIAL OR ( lt_targets IS NOT INITIAL AND fs-name IN lt_targets ).
           read_root( EXPORTING i_name = fs-name i_type = 'GLOBAL' ).
@@ -23673,15 +23672,15 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     "check dependents variables.
     IF mt_selected_var IS NOT INITIAL.
       ASSIGN source-t_keytokens[ line = ms_stack_prev-line ]
-        TO FIELD-SYMBOL(<atc_row_22128>).
+        TO FIELD-SYMBOL(<atc_row_22127>).
       IF sy-subrc = 0.
-        DATA(keyword) = <atc_row_22128>.
+        DATA(keyword) = <atc_row_22127>.
       ENDIF.
-      UNASSIGN <atc_row_22128>.
+      UNASSIGN <atc_row_22127>.
       LOOP AT keyword-tt_calls INTO DATA(call) WHERE event = 'FORM' AND name =  ms_stack-eventname.
         ASSIGN mt_selected_var[ name = call-outer ]
-          TO FIELD-SYMBOL(<atc_row_22130>).
-        UNASSIGN <atc_row_22130>.
+          TO FIELD-SYMBOL(<atc_row_22129>).
+        UNASSIGN <atc_row_22129>.
         IF sy-subrc = 0.
           APPEND INITIAL LINE TO mt_selected_var ASSIGNING FIELD-SYMBOL(<selected>).
           <selected>-name = call-inner.
@@ -23718,8 +23717,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         DATA(lt_nodes) = lo_tree->mt_vars.
         LOOP AT lt_nodes INTO DATA(ls_node).
           ASSIGN lt_visible[ leaf = ls_node-leaf name = ls_node-name ]
-            TO FIELD-SYMBOL(<atc_row_22166>).
-          UNASSIGN <atc_row_22166>.
+            TO FIELD-SYMBOL(<atc_row_22165>).
+          UNASSIGN <atc_row_22165>.
           IF sy-subrc <> 0.
             lo_tree->delete_node( ls_node-key ).
           ENDIF.
@@ -23825,8 +23824,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
       IF <var>-parent IS NOT INITIAL.
         ASSIGN o_tree->mt_vars[ path = <var>-parent ]
-          TO FIELD-SYMBOL(<atc_row_22271>).
-        UNASSIGN <atc_row_22271>.
+          TO FIELD-SYMBOL(<atc_row_22270>).
+        UNASSIGN <atc_row_22270>.
         IF sy-subrc = 0.
           <var>-done = abap_true.
         ELSE.
@@ -23841,11 +23840,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
 
       ASSIGN o_tree->mt_vars[ path = <var>-parent ]
-        TO FIELD-SYMBOL(<atc_row_22285>).
+        TO FIELD-SYMBOL(<atc_row_22284>).
       IF sy-subrc = 0.
-        var = <atc_row_22285>.
+        var = <atc_row_22284>.
       ENDIF.
-      UNASSIGN <atc_row_22285>.
+      UNASSIGN <atc_row_22284>.
       IF sy-subrc = 0.
         key = var-key.
       ELSE.
@@ -23986,11 +23985,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
     ASSIGN mt_origins[ program = lv_program ]
-      TO FIELD-SYMBOL(<atc_row_22425>).
+      TO FIELD-SYMBOL(<atc_row_22424>).
     IF sy-subrc = 0.
-      DATA(ls_origin) = <atc_row_22425>.
+      DATA(ls_origin) = <atc_row_22424>.
     ENDIF.
-    UNASSIGN <atc_row_22425>.
+    UNASSIGN <atc_row_22424>.
     IF sy-subrc = 0.
       rv_custom = ls_origin-custom.
       RETURN.
@@ -24001,9 +24000,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       lv_object = lv_program+4.
       lv_type = 'FUGR'.
     ELSEIF lv_program CS '='.
-      DATA(atc_pair_22436) = lcl_atc_text=>parts( source = lv_program sep = '=' pair = abap_true ).
-      lv_object = atc_pair_22436[ 1 ].
-      DATA(lv_suffix) = atc_pair_22436[ 2 ].
+      DATA(atc_pair_22435) = lcl_atc_text=>parts( source = lv_program sep = '=' pair = abap_true ).
+      lv_object = atc_pair_22435[ 1 ].
+      DATA(lv_suffix) = atc_pair_22435[ 2 ].
       lv_type = 'CLAS'.
     ELSE.
       lv_object = lv_program.
@@ -24269,11 +24268,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF ( lv_call IS NOT INITIAL OR mo_rfc_stack->is_called( ) <> lv_called OR mo_rfc_stack->is_bottom( ) = abap_true )
    AND lines( mt_rfc_log ) < 300.
       ASSIGN ct_stack[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_22701>).
+        TO FIELD-SYMBOL(<atc_row_22700>).
       IF sy-subrc = 0.
-        DATA(ls_top) = <atc_row_22701>.
+        DATA(ls_top) = <atc_row_22700>.
       ENDIF.
-      UNASSIGN <atc_row_22701>.
+      UNASSIGN <atc_row_22700>.
       APPEND |after #{ m_step } { mv_last_command }: level { ls_top-stacklevel } as { mo_rfc_stack->level( CONV i( ls_top-stacklevel ) ) }| &&
              | { ls_top-eventtype } { ls_top-eventname } { ls_top-program } { ls_top-include }:{ ls_top-line }| TO mt_rfc_log.
     ENDIF.
@@ -24313,33 +24312,33 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ls_step-step = m_step.
     ELSE.
       ASSIGN mt_steps[ lines( mt_steps ) ]
-        TO FIELD-SYMBOL(<atc_row_22740>).
+        TO FIELD-SYMBOL(<atc_row_22739>).
       IF sy-subrc = 0.
-        ls_step = <atc_row_22740>.
+        ls_step = <atc_row_22739>.
       ENDIF.
-      UNASSIGN <atc_row_22740>.
+      UNASSIGN <atc_row_22739>.
       CHECK sy-subrc = 0.
     ENDIF.
     ASSIGN mo_window->mt_source[ include = ls_step-include ]
-      TO FIELD-SYMBOL(<atc_row_22743>).
+      TO FIELD-SYMBOL(<atc_row_22742>).
     IF sy-subrc = 0.
-      DATA(ls_source) = <atc_row_22743>.
+      DATA(ls_source) = <atc_row_22742>.
     ENDIF.
-    UNASSIGN <atc_row_22743>.
+    UNASSIGN <atc_row_22742>.
     CHECK sy-subrc = 0 AND ls_source-scan IS BOUND.
     ASSIGN ls_source-t_keytokens[ line = ls_step-line ]
-      TO FIELD-SYMBOL(<atc_row_22745>).
+      TO FIELD-SYMBOL(<atc_row_22744>).
     IF sy-subrc = 0.
-      DATA(ls_call) = <atc_row_22745>.
+      DATA(ls_call) = <atc_row_22744>.
     ENDIF.
-    UNASSIGN <atc_row_22745>.
+    UNASSIGN <atc_row_22744>.
     CHECK sy-subrc = 0 AND ls_call-name = 'CALL' AND ls_call-from > 0.
     ASSIGN ls_source-scan->tokens[ ls_call-from + 1 ]
-      TO FIELD-SYMBOL(<atc_row_22747>).
+      TO FIELD-SYMBOL(<atc_row_22746>).
     IF sy-subrc = 0.
-      DATA(ls_kind) = <atc_row_22747>.
+      DATA(ls_kind) = <atc_row_22746>.
     ENDIF.
-    UNASSIGN <atc_row_22747>.
+    UNASSIGN <atc_row_22746>.
     CHECK sy-subrc = 0 AND ls_kind-str = 'FUNCTION'.
     "Skip the function name and ignore parameters named DESTINATION.
     DATA(lv_start) = ls_call-from + 3.
@@ -24361,18 +24360,18 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     "the statement the program stands at, not yet executed, starts another report
     ASSIGN mo_window->mt_source[ include = ms_stack-include ]
-      TO FIELD-SYMBOL(<atc_row_22768>).
+      TO FIELD-SYMBOL(<atc_row_22767>).
     IF sy-subrc = 0.
-      DATA(ls_source) = <atc_row_22768>.
+      DATA(ls_source) = <atc_row_22767>.
     ENDIF.
-    UNASSIGN <atc_row_22768>.
+    UNASSIGN <atc_row_22767>.
     CHECK sy-subrc = 0.
     ASSIGN ls_source-t_keytokens[ line = ms_stack-line ]
-      TO FIELD-SYMBOL(<atc_row_22770>).
+      TO FIELD-SYMBOL(<atc_row_22769>).
     IF sy-subrc = 0.
-      DATA(ls_statement) = <atc_row_22770>.
+      DATA(ls_statement) = <atc_row_22769>.
     ENDIF.
-    UNASSIGN <atc_row_22770>.
+    UNASSIGN <atc_row_22769>.
     rv_submit = boolc( sy-subrc = 0 AND ls_statement-name = 'SUBMIT' ).
 
   ENDMETHOD.
@@ -24397,11 +24396,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       RETURN.
     ENDIF.
     ASSIGN mo_window->mt_source[ include = ms_stack-include ]
-      TO FIELD-SYMBOL(<atc_row_22794>).
+      TO FIELD-SYMBOL(<atc_row_22793>).
     IF sy-subrc = 0.
-      DATA(ls_source) = <atc_row_22794>.
+      DATA(ls_source) = <atc_row_22793>.
     ENDIF.
-    UNASSIGN <atc_row_22794>.
+    UNASSIGN <atc_row_22793>.
     MOVE-CORRESPONDING ls_source-t_keytokens TO lt_statements.
     rv_safe = arm_return( caller = ms_stack call_id = m_step statements = lt_statements ).
   ENDMETHOD.
@@ -24474,28 +24473,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDWHILE.
   ENDMETHOD.
 
-  METHOD has_moved.
-
-    "the program has ended: the debugger may not be asked any more (it would end the session)
-    CHECK mv_ended = abap_false.
-
-    TRY.
-        DATA(lt_frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
-        ASSIGN lt_frames[ 1 ]
-          TO FIELD-SYMBOL(<atc_row_22874>).
-        IF sy-subrc = 0.
-          DATA(ls_frame) = <atc_row_22874>.
-        ENDIF.
-        UNASSIGN <atc_row_22874>.
-        rv_moved = boolc( sy-subrc = 0 AND ( ls_frame-include <> ms_stack-include
-                                          OR ls_frame-line <> ms_stack-line
-                                          OR ls_frame-eventname <> ms_stack-eventname ) ).
-      CATCH cx_root.
-        CLEAR rv_moved.
-    ENDTRY.
-
-  ENDMETHOD.
-
   METHOD leave_block.
 
     CHECK mv_ended = abap_false.
@@ -24566,8 +24543,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         APPEND |after #{ m_step } { mv_last_command }: the program ended| TO mt_rfc_log.
         RETURN.
       CATCH cx_tpda_sys_rtctrl_status.
-        "this may only say why it stopped, such as a break-point
-        is_step = has_moved( ).
+        "raised only after a command that succeeded: it says why the program
+        "stopped, such as a break-point, which can be on the same line again
+        is_step = abap_true.
       CATCH cx_static_check cx_dynamic_check INTO DATA(lo_failure).
         CLEAR is_step.
         APPEND |after #{ m_step } { mv_last_command }: { lo_failure->get_text( ) }| TO mt_rfc_log.
@@ -24613,11 +24591,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         MOVE-CORRESPONDING lt_frames TO lt_stack.
         join_stack( CHANGING ct_stack = lt_stack ).
         ASSIGN lt_stack[ 1 ]
-          TO FIELD-SYMBOL(<atc_row_22999>).
+          TO FIELD-SYMBOL(<atc_row_22982>).
         IF sy-subrc = 0.
-          DATA(ls_top) = <atc_row_22999>.
+          DATA(ls_top) = <atc_row_22982>.
         ENDIF.
-        UNASSIGN <atc_row_22999>.
+        UNASSIGN <atc_row_22982>.
         IF sy-subrc = 0.
           rv_level = ls_top-stacklevel.
         ENDIF.
@@ -24657,9 +24635,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                 sub = ')'
                 with = '' ).
             ENDIF.
-            DATA(atc_pair_23035) = lcl_atc_text=>parts( source = lv_bind sep = '-' pair = abap_true ).
-            lv_target = atc_pair_23035[ 1 ].
-            lv_next = atc_pair_23035[ 2 ].
+            DATA(atc_pair_23018) = lcl_atc_text=>parts( source = lv_bind sep = '-' pair = abap_true ).
+            lv_target = atc_pair_23018[ 1 ].
+            lv_next = atc_pair_23018[ 2 ].
             APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_target ) TO et_names.
           ENDIF.
       ENDCASE.
@@ -24690,12 +24668,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
               CLEAR et_names.
               RETURN.
             ENDIF.
-            DATA(atc_pair_23066) = lcl_atc_text=>parts( source = lv_word sep = '-' pair = abap_true ).
-            lv_target = atc_pair_23066[ 1 ].
-            lv_next = atc_pair_23066[ 2 ].
+            DATA(atc_pair_23049) = lcl_atc_text=>parts( source = lv_word sep = '-' pair = abap_true ).
+            lv_target = atc_pair_23049[ 1 ].
+            lv_next = atc_pair_23049[ 2 ].
             ASSIGN et_names[ low = lv_target ]
-              TO FIELD-SYMBOL(<atc_row_23067>).
-            UNASSIGN <atc_row_23067>.
+              TO FIELD-SYMBOL(<atc_row_23050>).
+            UNASSIGN <atc_row_23050>.
             IF sy-subrc <> 0.
               APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_target ) TO et_names.
             ENDIF.
@@ -24739,9 +24717,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ELSE.
       CHECK lv_target CO 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' AND lv_target NS '->'.
       lv_bind = lv_target.
-      DATA(atc_pair_23107) = lcl_atc_text=>parts( source = lv_bind sep = '-' pair = abap_true ).
-      lv_target = atc_pair_23107[ 1 ].
-      lv_next = atc_pair_23107[ 2 ].
+      DATA(atc_pair_23090) = lcl_atc_text=>parts( source = lv_bind sep = '-' pair = abap_true ).
+      lv_target = atc_pair_23090[ 1 ].
+      lv_next = atc_pair_23090[ 2 ].
     ENDIF.
     CHECK lv_target IS NOT INITIAL AND lv_target <> 'SY' AND lv_target <> 'SYST'.
     APPEND VALUE #( sign = 'I' option = 'EQ' low = lv_target ) TO et_names.
@@ -24773,26 +24751,26 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     CHECK mv_ended = abap_false AND m_stop_base > 1.
     release_caller_guard( ).
     ASSIGN mo_window->mt_stack[ stacklevel = m_stop_base - 1 ]
-      TO FIELD-SYMBOL(<atc_row_23138>).
+      TO FIELD-SYMBOL(<atc_row_23121>).
     IF sy-subrc = 0.
-      DATA(ls_caller) = <atc_row_23138>.
+      DATA(ls_caller) = <atc_row_23121>.
     ENDIF.
-    UNASSIGN <atc_row_23138>.
+    UNASSIGN <atc_row_23121>.
     CHECK sy-subrc = 0.
     ASSIGN mo_window->mt_source[ include = ls_caller-include ]
-      TO FIELD-SYMBOL(<atc_row_23140>).
+      TO FIELD-SYMBOL(<atc_row_23123>).
     IF sy-subrc = 0.
-      DATA(ls_source) = <atc_row_23140>.
+      DATA(ls_source) = <atc_row_23123>.
     ENDIF.
-    UNASSIGN <atc_row_23140>.
+    UNASSIGN <atc_row_23123>.
     IF sy-subrc <> 0.
       zcl_smd_source_parser=>parse_tokens( i_program = ls_caller-include io_debugger = me ).
       ASSIGN mo_window->mt_source[ include = ls_caller-include ]
-        TO FIELD-SYMBOL(<atc_row_23143>).
+        TO FIELD-SYMBOL(<atc_row_23126>).
       IF sy-subrc = 0.
-        ls_source = <atc_row_23143>.
+        ls_source = <atc_row_23126>.
       ENDIF.
-      UNASSIGN <atc_row_23143>.
+      UNASSIGN <atc_row_23126>.
     ENDIF.
     IF sy-subrc <> 0.
       APPEND |caller guard { ls_caller-include }: source not available| TO mt_rfc_log.
@@ -24848,19 +24826,19 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       CHECK NOT line_exists( mt_event_armed[ table_line = ls_frame-include ] ).
       INSERT ls_frame-include INTO TABLE mt_event_armed.
       ASSIGN mo_window->mt_source[ include = ls_frame-include ]
-        TO FIELD-SYMBOL(<atc_row_23198>).
+        TO FIELD-SYMBOL(<atc_row_23181>).
       IF sy-subrc = 0.
-        DATA(ls_source) = <atc_row_23198>.
+        DATA(ls_source) = <atc_row_23181>.
       ENDIF.
-      UNASSIGN <atc_row_23198>.
+      UNASSIGN <atc_row_23181>.
       IF sy-subrc <> 0.
         zcl_smd_source_parser=>parse_tokens( i_program = ls_frame-include io_debugger = me ).
         ASSIGN mo_window->mt_source[ include = ls_frame-include ]
-          TO FIELD-SYMBOL(<atc_row_23201>).
+          TO FIELD-SYMBOL(<atc_row_23184>).
         IF sy-subrc = 0.
-          ls_source = <atc_row_23201>.
+          ls_source = <atc_row_23184>.
         ENDIF.
-        UNASSIGN <atc_row_23201>.
+        UNASSIGN <atc_row_23184>.
       ENDIF.
       IF sy-subrc <> 0 OR ls_source-scan IS NOT BOUND.
         APPEND |event ends of { ls_frame-include }: source not available| TO mt_rfc_log.
@@ -24871,18 +24849,18 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       LOOP AT ls_source-scan->structures INTO DATA(ls_struc) WHERE type = 'E'.
         CHECK ls_struc-stmnt_to > ls_struc-stmnt_from.
         ASSIGN ls_source-scan->statements[ ls_struc-stmnt_to ]
-          TO FIELD-SYMBOL(<atc_row_23211>).
+          TO FIELD-SYMBOL(<atc_row_23194>).
         IF sy-subrc = 0.
-          DATA(ls_stmnt) = <atc_row_23211>.
+          DATA(ls_stmnt) = <atc_row_23194>.
         ENDIF.
-        UNASSIGN <atc_row_23211>.
+        UNASSIGN <atc_row_23194>.
         CHECK sy-subrc = 0.
         ASSIGN ls_source-scan->tokens[ ls_stmnt-from ]
-          TO FIELD-SYMBOL(<atc_row_23213>).
+          TO FIELD-SYMBOL(<atc_row_23196>).
         IF sy-subrc = 0.
-          DATA(ls_token) = <atc_row_23213>.
+          DATA(ls_token) = <atc_row_23196>.
         ENDIF.
-        UNASSIGN <atc_row_23213>.
+        UNASSIGN <atc_row_23196>.
         CHECK sy-subrc = 0.
         CLEAR ls_target.
         ls_target-progname = ls_frame-program.
@@ -24933,11 +24911,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
     ASSIGN mo_window->mt_stack[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_23263>).
+      TO FIELD-SYMBOL(<atc_row_23246>).
     IF sy-subrc = 0.
-      DATA(stack) = <atc_row_23263>.
+      DATA(stack) = <atc_row_23246>.
     ENDIF.
-    UNASSIGN <atc_row_23263>.
+    UNASSIGN <atc_row_23246>.
 
     "Stack depth: from the block the run started in so many calls down are
     "recorded, everything deeper runs in one go. A plan names single calls to
@@ -25204,11 +25182,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
     ASSIGN mo_window->mt_stack[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_23529>).
+      TO FIELD-SYMBOL(<atc_row_23512>).
     IF sy-subrc = 0.
-      DATA(stack) = <atc_row_23529>.
+      DATA(stack) = <atc_row_23512>.
     ENDIF.
-    UNASSIGN <atc_row_23529>.
+    UNASSIGN <atc_row_23512>.
     IF mo_window->m_debug_button = 'F6' AND mo_window->m_history IS NOT INITIAL.
       m_f6_level = stack-stacklevel.
     ENDIF.
@@ -25306,11 +25284,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDIF.
       ENDIF.
       ASSIGN mo_window->mt_stack[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_23626>).
+        TO FIELD-SYMBOL(<atc_row_23609>).
       IF sy-subrc = 0.
-        stack = <atc_row_23626>.
+        stack = <atc_row_23609>.
       ENDIF.
-      UNASSIGN <atc_row_23626>.
+      UNASSIGN <atc_row_23609>.
       IF mo_window->m_visualization IS NOT INITIAL AND stack-stacklevel <> lv_displayed_stack.
         mo_window->show_stack( ).
         lv_displayed_stack = stack-stacklevel.
@@ -25509,11 +25487,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
           lv_parts  TYPE TABLE OF string.
 
     ASSIGN mo_window->mt_stack[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_23824>).
+      TO FIELD-SYMBOL(<atc_row_23807>).
     IF sy-subrc = 0.
-      DATA(stack) = <atc_row_23824>.
+      DATA(stack) = <atc_row_23807>.
     ENDIF.
-    UNASSIGN <atc_row_23824>.
+    UNASSIGN <atc_row_23807>.
 
     "current class->method (or program:event) for the title/question
     IF stack-eventtype = 'METHOD'.
@@ -25597,8 +25575,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         ENDTRY.
 
         ASSIGN mt_obj[ name = prog-name ]
-          TO FIELD-SYMBOL(<atc_row_23905>).
-        UNASSIGN <atc_row_23905>.
+          TO FIELD-SYMBOL(<atc_row_23888>).
+        UNASSIGN <atc_row_23888>.
         IF sy-subrc NE 0.
           APPEND INITIAL LINE TO mt_obj ASSIGNING FIELD-SYMBOL(<obj>).
           <obj>-name = prog-name.
@@ -25823,8 +25801,8 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             ENDIF.
           ELSE.
             ASSIGN mt_selected_var[ name = <state>-name ]
-              TO FIELD-SYMBOL(<atc_row_24134>).
-            UNASSIGN <atc_row_24134>.
+              TO FIELD-SYMBOL(<atc_row_24117>).
+            UNASSIGN <atc_row_24117>.
             IF sy-subrc = 0.
               m_is_find = abap_true.
             ENDIF.
@@ -26094,11 +26072,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       RETURN.
     ENDIF.
     ASSIGN lt_chain[ base_idx ]
-      TO FIELD-SYMBOL(<atc_row_24396>).
+      TO FIELD-SYMBOL(<atc_row_24379>).
     IF sy-subrc = 0.
-      DATA(base) = <atc_row_24396>.
+      DATA(base) = <atc_row_24379>.
     ENDIF.
-    UNASSIGN <atc_row_24396>.
+    UNASSIGN <atc_row_24379>.
     IF base-is_delta IS NOT INITIAL OR base-ref IS INITIAL.
       RETURN. "no full snapshot found - cannot reconstruct
     ENDIF.
@@ -26112,11 +26090,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         DATA(idx) = base_idx - 1. "apply deltas from oldest to newest
         WHILE idx >= 1.
           ASSIGN lt_chain[ idx ]
-            TO FIELD-SYMBOL(<atc_row_24409>).
+            TO FIELD-SYMBOL(<atc_row_24392>).
           IF sy-subrc = 0.
-            DATA(delta) = <atc_row_24409>.
+            DATA(delta) = <atc_row_24392>.
           ENDIF.
-          UNASSIGN <atc_row_24409>.
+          UNASSIGN <atc_row_24392>.
           IF delta-delta_del > 0.
             DELETE <tab> FROM delta-delta_from TO delta-delta_from + delta-delta_del - 1.
           ENDIF.
@@ -26310,11 +26288,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     "the strip adds this to the hit list, the tree paints the variable
     ASSIGN mt_steps[ step = is_state-step ]
-      TO FIELD-SYMBOL(<atc_row_24602>).
+      TO FIELD-SYMBOL(<atc_row_24585>).
     IF sy-subrc = 0.
-      DATA(ls_step) = <atc_row_24602>.
+      DATA(ls_step) = <atc_row_24585>.
     ENDIF.
-    UNASSIGN <atc_row_24602>.
+    UNASSIGN <atc_row_24585>.
 
     APPEND VALUE #( step     = is_state-step
                     line     = ls_step-line
@@ -26503,9 +26481,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
     lt_part = lcl_atc_text=>parts( source = r_type sep = '\' ).
     LOOP AT lt_part INTO DATA(lv_part) WHERE table_line IS NOT INITIAL.
-      DATA(atc_pair_24791) = lcl_atc_text=>parts( source = lv_part sep = '=' pair = abap_true ).
-      DATA(lv_key) = atc_pair_24791[ 1 ].
-      DATA(lv_value) = atc_pair_24791[ 2 ].
+      DATA(atc_pair_24774) = lcl_atc_text=>parts( source = lv_part sep = '=' pair = abap_true ).
+      DATA(lv_key) = atc_pair_24774[ 1 ].
+      DATA(lv_value) = atc_pair_24774[ 2 ].
       CASE lv_key.
         WHEN 'TYPE'.
           lv_name = lv_value.
@@ -26722,11 +26700,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       IF ls_step-line > 0.
         ASSIGN lt_source[ ls_step-line ]
-          TO FIELD-SYMBOL(<atc_row_25007>).
+          TO FIELD-SYMBOL(<atc_row_24990>).
         IF sy-subrc = 0.
-          <stop>-code = <atc_row_25007>.
+          <stop>-code = <atc_row_24990>.
         ENDIF.
-        UNASSIGN <atc_row_25007>.
+        UNASSIGN <atc_row_24990>.
       ENDIF.
     ENDLOOP.
     DATA(history_end) = first_history - 1.
@@ -26855,25 +26833,25 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "structure type R: FORM, FUNCTION, MODULE, METHOD; E: an event block
       LOOP AT lr_scan->strucs INTO DATA(ls_struc) WHERE type = 'R' OR type = 'E'.
         ASSIGN lr_scan->stmnts[ ls_struc-stmnt_from ]
-          TO FIELD-SYMBOL(<atc_row_25135>).
+          TO FIELD-SYMBOL(<atc_row_25118>).
         IF sy-subrc = 0.
-          DATA(ls_first) = <atc_row_25135>.
+          DATA(ls_first) = <atc_row_25118>.
         ENDIF.
-        UNASSIGN <atc_row_25135>.
+        UNASSIGN <atc_row_25118>.
         CHECK sy-subrc = 0.
         ASSIGN lr_scan->tokens[ ls_first-from ]
-          TO FIELD-SYMBOL(<atc_row_25137>).
+          TO FIELD-SYMBOL(<atc_row_25120>).
         IF sy-subrc = 0.
-          DATA(ls_token) = <atc_row_25137>.
+          DATA(ls_token) = <atc_row_25120>.
         ENDIF.
-        UNASSIGN <atc_row_25137>.
+        UNASSIGN <atc_row_25120>.
         CHECK sy-subrc = 0 AND ls_token-row <= ls_place-line.
         ASSIGN lr_scan->stmnts[ ls_struc-stmnt_to ]
-          TO FIELD-SYMBOL(<atc_row_25139>).
+          TO FIELD-SYMBOL(<atc_row_25122>).
         IF sy-subrc = 0.
-          DATA(ls_last) = <atc_row_25139>.
+          DATA(ls_last) = <atc_row_25122>.
         ENDIF.
-        UNASSIGN <atc_row_25139>.
+        UNASSIGN <atc_row_25122>.
         CHECK sy-subrc = 0 AND ls_last-trow >= ls_place-line.
         ls_unit-line_from = ls_token-row.
         ls_unit-line_to = ls_last-trow.
@@ -26938,11 +26916,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       ENDIF.
       WHILE <struc>-stmnt_to > <struc>-stmnt_from.
         ASSIGN rr_scan->stmnts[ <struc>-stmnt_to ]
-          TO FIELD-SYMBOL(<atc_row_25202>).
+          TO FIELD-SYMBOL(<atc_row_25185>).
         IF sy-subrc = 0.
-          ls_stmnt = <atc_row_25202>.
+          ls_stmnt = <atc_row_25185>.
         ENDIF.
-        UNASSIGN <atc_row_25202>.
+        UNASSIGN <atc_row_25185>.
         IF ls_stmnt-level = lv_own AND ls_stmnt-type <> 'P' AND ls_stmnt-type <> 'S'.
           EXIT.
         ENDIF.
@@ -26986,32 +26964,32 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         DATA(lr_scan) = trace_scan( ls_method-include ).
         LOOP AT lr_scan->strucs INTO DATA(ls_struc) WHERE type = 'L' AND stmnt_type = 'Y'.
           ASSIGN lr_scan->stmnts[ ls_struc-stmnt_from ]
-            TO FIELD-SYMBOL(<atc_row_25245>).
+            TO FIELD-SYMBOL(<atc_row_25228>).
           IF sy-subrc = 0.
-            DATA(ls_first) = <atc_row_25245>.
+            DATA(ls_first) = <atc_row_25228>.
           ENDIF.
-          UNASSIGN <atc_row_25245>.
+          UNASSIGN <atc_row_25228>.
           CHECK sy-subrc = 0.
           ASSIGN lr_scan->stmnts[ ls_struc-stmnt_to ]
-            TO FIELD-SYMBOL(<atc_row_25247>).
+            TO FIELD-SYMBOL(<atc_row_25230>).
           IF sy-subrc = 0.
-            DATA(ls_last) = <atc_row_25247>.
+            DATA(ls_last) = <atc_row_25230>.
           ENDIF.
-          UNASSIGN <atc_row_25247>.
+          UNASSIGN <atc_row_25230>.
           CHECK sy-subrc = 0 AND ls_last-trow >= ls_method-line.
           ASSIGN lr_scan->tokens[ ls_first-from ]
-            TO FIELD-SYMBOL(<atc_row_25249>).
+            TO FIELD-SYMBOL(<atc_row_25232>).
           IF sy-subrc = 0.
-            DATA(ls_token) = <atc_row_25249>.
+            DATA(ls_token) = <atc_row_25232>.
           ENDIF.
-          UNASSIGN <atc_row_25249>.
+          UNASSIGN <atc_row_25232>.
           CHECK sy-subrc = 0 AND ls_token-row <= ls_method-line.
           ASSIGN lr_scan->tokens[ ls_first-from + 1 ]
-            TO FIELD-SYMBOL(<atc_row_25251>).
+            TO FIELD-SYMBOL(<atc_row_25234>).
           IF sy-subrc = 0.
-            ls_token = <atc_row_25251>.
+            ls_token = <atc_row_25234>.
           ENDIF.
-          UNASSIGN <atc_row_25251>.
+          UNASSIGN <atc_row_25234>.
           lv_owner = ls_token-str.
           EXIT.
         ENDLOOP.
@@ -27043,9 +27021,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "a method of an interface is declared there, whoever implements it
       lv_name = ls_method-name.
       IF lv_name CS '~'.
-        DATA(atc_pair_25283) = lcl_atc_text=>parts( source = ls_method-name sep = '~' pair = abap_true ).
-        lv_owner = atc_pair_25283[ 1 ].
-        lv_name = atc_pair_25283[ 2 ].
+        DATA(atc_pair_25266) = lcl_atc_text=>parts( source = ls_method-name sep = '~' pair = abap_true ).
+        lv_owner = atc_pair_25266[ 1 ].
+        lv_name = atc_pair_25266[ 2 ].
       ENDIF.
       trace_definition( EXPORTING i_owner = lv_owner i_method = lv_name it_local = lt_local
                         CHANGING  ct_definitions = rt_definitions ).
@@ -27133,11 +27111,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
             e_seen = lv_inside = abap_true.
             LOOP AT lr_scan->tokens INTO ls_token FROM ls_stmnt-from TO ls_stmnt-to WHERE str = 'INHERITING'.
               ASSIGN lr_scan->tokens[ sy-tabix + 2 ]
-                TO FIELD-SYMBOL(<atc_row_25370>).
+                TO FIELD-SYMBOL(<atc_row_25353>).
               IF sy-subrc = 0.
-                ls_token = <atc_row_25370>.
+                ls_token = <atc_row_25353>.
               ENDIF.
-              UNASSIGN <atc_row_25370>.
+              UNASSIGN <atc_row_25353>.
               e_super = ls_token-str.
               EXIT.
             ENDLOOP.
@@ -27175,11 +27153,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       rs_stop-reason = `none: the recording was still going on, or no run was started`.
     ENDIF.
     ASSIGN mt_steps[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_25407>).
+      TO FIELD-SYMBOL(<atc_row_25390>).
     IF sy-subrc = 0.
-      DATA(ls_root) = <atc_row_25407>.
+      DATA(ls_root) = <atc_row_25390>.
     ENDIF.
-    UNASSIGN <atc_row_25407>.
+    UNASSIGN <atc_row_25390>.
     CHECK sy-subrc = 0.
 
     "nobody is left to ask, and a dump looks the same as a normal end
@@ -27445,11 +27423,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
   METHOD goto_hist_step.
 
     ASSIGN mt_steps[ step = i_step ]
-      TO FIELD-SYMBOL(<atc_row_25662>).
+      TO FIELD-SYMBOL(<atc_row_25645>).
     IF sy-subrc = 0.
-      DATA(ls_step) = <atc_row_25662>.
+      DATA(ls_step) = <atc_row_25645>.
     ENDIF.
-    UNASSIGN <atc_row_25662>.
+    UNASSIGN <atc_row_25645>.
     IF sy-subrc <> 0.
       RETURN.
     ENDIF.
@@ -27485,11 +27463,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     DO lines( lt_frames ) TIMES.
       DATA(lv_frame_index) = lines( lt_frames ) - sy-index + 1.
       ASSIGN lt_frames[ lv_frame_index ]
-        TO FIELD-SYMBOL(<atc_row_25697>).
+        TO FIELD-SYMBOL(<atc_row_25680>).
       IF sy-subrc = 0.
-        DATA(ls_frame) = <atc_row_25697>.
+        DATA(ls_frame) = <atc_row_25680>.
       ENDIF.
-      UNASSIGN <atc_row_25697>.
+      UNASSIGN <atc_row_25680>.
       APPEND ls_frame TO mo_window->mt_stack.
     ENDDO.
     mo_window->show_stack( ).
@@ -27620,11 +27598,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         IF lv_hit = abap_true.
           CLEAR ls_step.
           ASSIGN mt_steps[ step = ls_hist-step ]
-            TO FIELD-SYMBOL(<atc_row_25826>).
+            TO FIELD-SYMBOL(<atc_row_25809>).
           IF sy-subrc = 0.
-            ls_step = <atc_row_25826>.
+            ls_step = <atc_row_25809>.
           ENDIF.
-          UNASSIGN <atc_row_25826>.
+          UNASSIGN <atc_row_25809>.
           APPEND VALUE #( step      = ls_hist-step
                           line      = ls_step-line
                           program   = COND #( WHEN ls_step-program IS NOT INITIAL THEN ls_step-program
@@ -28043,11 +28021,11 @@ CLASS ZCL_SMD_COMMON IMPLEMENTATION.
 
     IF sy-subrc = 0.
       ASSIGN field_info[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_26244>).
+        TO FIELD-SYMBOL(<atc_row_26227>).
       IF sy-subrc = 0.
-        DATA(info) = <atc_row_26244>.
+        DATA(info) = <atc_row_26227>.
       ENDIF.
-      UNASSIGN <atc_row_26244>.
+      UNASSIGN <atc_row_26227>.
       IF info-scrtext_l IS INITIAL AND info-scrtext_m IS INITIAL AND info-scrtext_s IS INITIAL.
         IF info-fieldtext IS NOT INITIAL.
           MOVE info-fieldtext TO: c_fld-reptext, c_fld-scrtext_l, c_fld-scrtext_m, c_fld-scrtext_s .
@@ -28180,11 +28158,11 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
       DATA lv_base_depth TYPE i.
       IF lv_first > 0.
         ASSIGN lt_lines[ lv_first ]
-          TO FIELD-SYMBOL(<atc_row_26376>).
+          TO FIELD-SYMBOL(<atc_row_26359>).
         IF sy-subrc = 0.
-          DATA(ls_base) = <atc_row_26376>.
+          DATA(ls_base) = <atc_row_26359>.
         ENDIF.
-        UNASSIGN <atc_row_26376>.
+        UNASSIGN <atc_row_26359>.
         lv_base_depth = ls_base-depth.
       ENDIF.
       LOOP AT lt_lines ASSIGNING FIELD-SYMBOL(<fold>) WHERE kind = 'O'.
@@ -28260,11 +28238,11 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
       " block visibly ends instead of running on as one chain.
       WHILE lines( lt_cond ) > 0.
         ASSIGN lt_cond[ 1 ]
-          TO FIELD-SYMBOL(<atc_row_26450>).
+          TO FIELD-SYMBOL(<atc_row_26433>).
         IF sy-subrc = 0.
-          DATA(ls_cond) = <atc_row_26450>.
+          DATA(ls_cond) = <atc_row_26433>.
         ENDIF.
-        UNASSIGN <atc_row_26450>.
+        UNASSIGN <atc_row_26433>.
         IF ls_cond-closeline <> ls_line-line. EXIT. ENDIF.
         " Statements after the last structure of the branch still belong to
         " it — without this they fall out of the picture entirely.
@@ -28298,11 +28276,11 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
       " Close every frame whose block ended before this line
       WHILE lines( lt_sub ) > 0.
         ASSIGN lt_sub[ 1 ]
-          TO FIELD-SYMBOL(<atc_row_26483>).
+          TO FIELD-SYMBOL(<atc_row_26466>).
         IF sy-subrc = 0.
-          DATA(ls_sub) = <atc_row_26483>.
+          DATA(ls_sub) = <atc_row_26466>.
         ENDIF.
-        UNASSIGN <atc_row_26483>.
+        UNASSIGN <atc_row_26466>.
         IF ls_sub-endline >= ls_line-line. EXIT. ENDIF.
         lv_prev_node = ops_node( EXPORTING i_from = lv_prev_line
                                            i_to = ls_sub-endline + 1
@@ -28507,11 +28485,11 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
       LOOP AT io_scan->statements INTO DATA(ls_statement).
         DATA(lv_statement_index) = sy-tabix.
         ASSIGN io_scan->tokens[ ls_statement-from ]
-          TO FIELD-SYMBOL(<atc_row_26686>).
+          TO FIELD-SYMBOL(<atc_row_26669>).
         IF sy-subrc = 0.
-          DATA(ls_token) = <atc_row_26686>.
+          DATA(ls_token) = <atc_row_26669>.
         ENDIF.
-        UNASSIGN <atc_row_26686>.
+        UNASSIGN <atc_row_26669>.
         IF sy-subrc = 0 AND ls_token-row > 0 AND ls_token-row <= lines( rt_lines ).
           APPEND VALUE #( index = lv_statement_index line = ls_token-row
                           word = to_upper( ls_token-str ) ) TO lt_stmt.
@@ -28544,18 +28522,18 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
     " Blocks straight from the scanner
     LOOP AT io_scan->structures INTO DATA(ls_struc).
       ASSIGN lt_stmt[ index = ls_struc-stmnt_from ]
-        TO FIELD-SYMBOL(<atc_row_26717>).
+        TO FIELD-SYMBOL(<atc_row_26700>).
       IF sy-subrc = 0.
-        DATA(ls_sf) = <atc_row_26717>.
+        DATA(ls_sf) = <atc_row_26700>.
       ENDIF.
-      UNASSIGN <atc_row_26717>.
+      UNASSIGN <atc_row_26700>.
       CHECK sy-subrc = 0.
       ASSIGN lt_stmt[ index = ls_struc-stmnt_to ]
-        TO FIELD-SYMBOL(<atc_row_26719>).
+        TO FIELD-SYMBOL(<atc_row_26702>).
       IF sy-subrc = 0.
-        DATA(ls_st) = <atc_row_26719>.
+        DATA(ls_st) = <atc_row_26702>.
       ENDIF.
-      UNASSIGN <atc_row_26719>.
+      UNASSIGN <atc_row_26702>.
       CHECK sy-subrc = 0.
       " KEY_START is a flag (domain BOOLEAN), not the keyword — the opening
       " word comes from the statement itself, which also filters out the
@@ -28594,11 +28572,11 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
 
     LOOP AT rt_lines ASSIGNING <ls_line>.
       ASSIGN lt_delta[ sy-tabix ]
-        TO FIELD-SYMBOL(<atc_row_26752>).
+        TO FIELD-SYMBOL(<atc_row_26735>).
       IF sy-subrc = 0.
-        DATA(lv_step) = <atc_row_26752>.
+        DATA(lv_step) = <atc_row_26735>.
       ENDIF.
-      UNASSIGN <atc_row_26752>.
+      UNASSIGN <atc_row_26735>.
       IF sy-subrc = 0. lv_depth = lv_depth + lv_step. ENDIF.
       IF lv_depth < 0. lv_depth = 0. ENDIF.
       <ls_line>-depth = lv_depth.
@@ -28692,20 +28670,20 @@ CLASS zcl_smd_code_scheme IMPLEMENTATION.
     CHECK i_from >= 0 AND i_to > i_from + 1.
 
     ASSIGN it_ops[ i_to - 1 ]
-      TO FIELD-SYMBOL(<atc_row_26845>).
+      TO FIELD-SYMBOL(<atc_row_26828>).
     IF sy-subrc = 0.
-      DATA(lv_to_cnt) = <atc_row_26845>.
+      DATA(lv_to_cnt) = <atc_row_26828>.
     ENDIF.
-    UNASSIGN <atc_row_26845>.
+    UNASSIGN <atc_row_26828>.
     CHECK sy-subrc = 0.
     DATA lv_fr_cnt TYPE i.
     IF i_from > 0.
       ASSIGN it_ops[ i_from ]
-        TO FIELD-SYMBOL(<atc_row_26849>).
+        TO FIELD-SYMBOL(<atc_row_26832>).
       IF sy-subrc = 0.
-        lv_fr_cnt = <atc_row_26849>.
+        lv_fr_cnt = <atc_row_26832>.
       ENDIF.
-      UNASSIGN <atc_row_26849>.
+      UNASSIGN <atc_row_26832>.
       CHECK sy-subrc = 0.
     ENDIF.
 
@@ -29048,20 +29026,20 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       LOOP AT statements INTO DATA(stmt).
         CHECK stmt-from > 0.
         ASSIGN tokens[ stmt-from ]
-          TO FIELD-SYMBOL(<atc_row_27161>).
+          TO FIELD-SYMBOL(<atc_row_27144>).
         IF sy-subrc = 0.
-          DATA(head) = <atc_row_27161>.
+          DATA(head) = <atc_row_27144>.
         ENDIF.
-        UNASSIGN <atc_row_27161>.
+        UNASSIGN <atc_row_27144>.
         CHECK sy-subrc = 0.
         APPEND VALUE #( line = head-row name = head-str ) TO <src>-statements.
         CHECK head-str = 'CALL' AND stmt-to >= stmt-from + 3.
         ASSIGN tokens[ stmt-from + 1 ]
-          TO FIELD-SYMBOL(<atc_row_27165>).
+          TO FIELD-SYMBOL(<atc_row_27148>).
         IF sy-subrc = 0.
-          DATA(kind) = <atc_row_27165>.
+          DATA(kind) = <atc_row_27148>.
         ENDIF.
-        UNASSIGN <atc_row_27165>.
+        UNASSIGN <atc_row_27148>.
         CHECK sy-subrc = 0 AND kind-str = 'FUNCTION'.
         LOOP AT tokens INTO DATA(word) FROM stmt-from + 3 TO stmt-to.
           IF word-str = 'DESTINATION'.
@@ -29181,11 +29159,11 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       ENDIF.
       DATA(frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
       ASSIGN frames[ 1 ]
-        TO FIELD-SYMBOL(<atc_row_27284>).
+        TO FIELD-SYMBOL(<atc_row_27267>).
       IF sy-subrc = 0.
-        DATA(current) = <atc_row_27284>.
+        DATA(current) = <atc_row_27267>.
       ENDIF.
-      UNASSIGN <atc_row_27284>.
+      UNASSIGN <atc_row_27267>.
       IF sy-subrc <> 0.
         reason = 'ended'.
         ended = abap_true.
@@ -29456,11 +29434,11 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     ENDIF.
     MOVE-CORRESPONDING logical TO snapshot-stack.
     ASSIGN snapshot-stack[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_27552>).
+      TO FIELD-SYMBOL(<atc_row_27535>).
     IF sy-subrc = 0.
-      DATA(frame) = <atc_row_27552>.
+      DATA(frame) = <atc_row_27535>.
     ENDIF.
-    UNASSIGN <atc_row_27552>.
+    UNASSIGN <atc_row_27535>.
     IF sy-subrc <> 0.
       snapshot-status = 'ended'.
       RETURN.
@@ -29690,18 +29668,18 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       LOOP AT scan->structures INTO DATA(struc) WHERE type = 'E'.
         CHECK struc-stmnt_to > struc-stmnt_from.
         ASSIGN scan->statements[ struc-stmnt_to ]
-          TO FIELD-SYMBOL(<atc_row_27781>).
+          TO FIELD-SYMBOL(<atc_row_27764>).
         IF sy-subrc = 0.
-          DATA(stmnt) = <atc_row_27781>.
+          DATA(stmnt) = <atc_row_27764>.
         ENDIF.
-        UNASSIGN <atc_row_27781>.
+        UNASSIGN <atc_row_27764>.
         CHECK sy-subrc = 0.
         ASSIGN scan->tokens[ stmnt-from ]
-          TO FIELD-SYMBOL(<atc_row_27783>).
+          TO FIELD-SYMBOL(<atc_row_27766>).
         IF sy-subrc = 0.
-          DATA(token) = <atc_row_27783>.
+          DATA(token) = <atc_row_27766>.
         ENDIF.
-        UNASSIGN <atc_row_27783>.
+        UNASSIGN <atc_row_27766>.
         CHECK sy-subrc = 0.
         CLEAR target.
         target-progname = event_frame-program.
@@ -29916,11 +29894,11 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     DATA title TYPE text100.
     title = |MCP #{ snapshot-revision } { snapshot-status } { snapshot-reason }|.
     ASSIGN snapshot-stack[ 1 ]
-      TO FIELD-SYMBOL(<atc_row_27997>).
+      TO FIELD-SYMBOL(<atc_row_27980>).
     IF sy-subrc = 0.
-      DATA(pos) = <atc_row_27997>.
+      DATA(pos) = <atc_row_27980>.
     ENDIF.
-    UNASSIGN <atc_row_27997>.
+    UNASSIGN <atc_row_27980>.
     IF sy-subrc = 0.
       title = |{ title } { pos-program }:{ pos-line } { pos-eventname }|.
     ENDIF.
@@ -30178,8 +30156,8 @@ ENDCLASS.
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-23T08:58:13.269Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-23T08:58:13.269Z`.
+* abapmerge 0.16.7 - 2026-12-24T10:38:38.745Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-24T10:38:38.745Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
