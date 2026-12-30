@@ -2558,10 +2558,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                         OR i_program+0(5) = 'SAPLY' ).
 
     "user exits are includes of standard programs: Z*, Y* (ZX* of CMOD too)
-    "and the *ZZ includes SAP leaves to the customer, such as MV45AFZZ
+    "and the *ZZ includes SAP leaves to the customer, such as MV45AFZZ. Not the
+    "numbered ones: class pools (CL_X===CM0ZZ), generated code (/1BCWDY/S_...ZZ)
     IF rv_custom = abap_false AND i_include IS NOT INITIAL.
       DATA(lv_include) = to_upper( condense( CONV string( i_include ) ) ).
-      rv_custom = boolc( lv_include CP 'Z*' OR lv_include CP 'Y*' OR lv_include CP '*ZZ' ).
+      rv_custom = boolc( lv_include CP 'Z*' OR lv_include CP 'Y*'
+                        OR ( lv_include CP '*ZZ' AND lv_include NA '/=' ) ).
     ENDIF.
     IF rv_custom = abap_true.
       RETURN.

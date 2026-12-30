@@ -22262,10 +22262,12 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                         OR i_program+0(5) = 'SAPLY' ).
 
     "user exits are includes of standard programs: Z*, Y* (ZX* of CMOD too)
-    "and the *ZZ includes SAP leaves to the customer, such as MV45AFZZ
+    "and the *ZZ includes SAP leaves to the customer, such as MV45AFZZ. Not the
+    "numbered ones: class pools (CL_X===CM0ZZ), generated code (/1BCWDY/S_...ZZ)
     IF rv_custom = abap_false AND i_include IS NOT INITIAL.
       DATA(lv_include) = to_upper( condense( CONV string( i_include ) ) ).
-      rv_custom = boolc( lv_include CP 'Z*' OR lv_include CP 'Y*' OR lv_include CP '*ZZ' ).
+      rv_custom = boolc( lv_include CP 'Z*' OR lv_include CP 'Y*'
+                        OR ( lv_include CP '*ZZ' AND lv_include NA '/=' ) ).
     ENDIF.
     IF rv_custom = abap_true.
       RETURN.
@@ -26998,8 +27000,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-30T08:57:42.466Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-30T08:57:42.466Z`.
+* abapmerge 0.16.7 - 2026-12-30T09:22:03.665Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-30T09:22:03.665Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

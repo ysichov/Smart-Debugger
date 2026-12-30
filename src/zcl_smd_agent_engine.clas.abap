@@ -656,7 +656,8 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     CLEAR mt_state.
     DELETE mt_vars_hist_view WHERE stack > ms_stack-stacklevel
       OR ( stack = ms_stack-stacklevel AND activation <> m_act_now ).
-    IF snapshot-truncated = abap_true OR snapshot-message IS NOT INITIAL.
+    "not SNAPSHOT-MESSAGE: it also carries the profile text and the end of an event
+    IF snapshot-truncated = abap_true.
       clipped = abap_true.
     ENDIF.
     LOOP AT snapshot-variables INTO DATA(item) WHERE available = abap_true.
@@ -810,6 +811,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         ENDIF.
       CATCH cx_root INTO DATA(error).
         snapshot-message = error->get_text( ).
+        snapshot-truncated = abap_true.
     ENDTRY.
   ENDMETHOD.
 
