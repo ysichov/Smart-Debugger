@@ -1596,7 +1596,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
       "standard code is stepped straight out of - it would only add frames
       "that are gone again on the next step
-      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_false.
+      IF mo_debugger->is_z_or_custom_code( i_program = ls_step-program i_include = ls_step-include ) = abap_false.
         CONTINUE.
       ENDIF.
 

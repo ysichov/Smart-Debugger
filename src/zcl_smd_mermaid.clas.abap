@@ -134,7 +134,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         "Show the first recorded custom-code frame immediately.
         mv_step = 0.
         LOOP AT mo_debugger->mt_steps INTO DATA(ls_initial_step).
-          IF mo_debugger->is_z_or_custom_code( ls_initial_step-program ) = abap_true.
+          IF mo_debugger->is_z_or_custom_code( i_program = ls_initial_step-program i_include = ls_initial_step-include ) = abap_true.
             mv_step = sy-tabix.
             EXIT.
           ENDIF.
@@ -199,7 +199,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     IF mv_type = 'LIVE'.
       DATA lt_keep LIKE copy.
       LOOP AT copy INTO DATA(cstep).
-        IF mo_debugger->is_z_or_custom_code( cstep-program ) = abap_true.
+        IF mo_debugger->is_z_or_custom_code( i_program = cstep-program i_include = cstep-include ) = abap_true.
           READ TABLE lt_keep INDEX lines( lt_keep ) ASSIGNING FIELD-SYMBOL(<last_kept>).
           IF sy-subrc = 0
             AND <last_kept>-program = cstep-program
@@ -343,7 +343,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     "Find the latest custom-code frame up to the playback cursor.
     WHILE lv_index > 0.
       READ TABLE mo_debugger->mt_steps INDEX lv_index INTO ls_step.
-      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_true.
+      IF mo_debugger->is_z_or_custom_code( i_program = ls_step-program i_include = ls_step-include ) = abap_true.
         EXIT.
       ENDIF.
       SUBTRACT 1 FROM lv_index.
@@ -383,7 +383,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
       DATA lv_node_id TYPE i.
       CLEAR lv_node_id.
-      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_true.
+      IF mo_debugger->is_z_or_custom_code( i_program = ls_step-program i_include = ls_step-include ) = abap_true.
         DATA(lv_name) = ||.
         IF ls_step-eventtype = 'METHOD'.
           DATA: lv_class TYPE string,

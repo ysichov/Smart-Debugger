@@ -40,7 +40,7 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
     READ TABLE io_debugger->mo_window->mt_source WITH KEY include = i_program INTO DATA(source).
     IF sy-subrc <> 0.
 
-      source-source = cl_ci_source_include=>create( p_name = i_program ).
+      source-source = io_debugger->ci_include( i_program ).
       o_scan = NEW cl_ci_scan( p_include = source-source ).
 
       source-include = i_program.

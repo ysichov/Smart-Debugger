@@ -314,8 +314,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       INSERT <frame>-include INTO TABLE prompt_sources.
       CHECK sy-subrc = 0.
       APPEND |SOURCE { <frame>-include }| TO prompt_lines.
-      READ REPORT <frame>-include INTO source_lines.
-      IF sy-subrc <> 0.
+      source_lines = read_include( <frame>-include ).
+      IF source_lines IS INITIAL.
         APPEND 'Source unavailable' TO prompt_lines.
         CONTINUE.
       ENDIF.
@@ -392,7 +392,7 @@ CLASS lcl_debugger_script IMPLEMENTATION.
     answer-revision = snapshot-revision.
     LOOP AT includes INTO DATA(include).
       APPEND VALUE #( include = include ) TO answer-sources ASSIGNING FIELD-SYMBOL(<source>).
-      READ REPORT <source>-include INTO <source>-lines.
+      <source>-lines = read_include( <source>-include ).
     ENDLOOP.
     send( /ui2/cl_json=>serialize( data = answer ) ).
   ENDMETHOD.

@@ -228,7 +228,7 @@ every 10,000 with `Variables history` off. **Stop here** stops at the current li
 | `Variables history` | Record observed variable changes. Needed for the search, the derivation from the recording and the trace in the export | **On** |
 | `Step over SUBMIT (F6)` | A report started with `SUBMIT` runs in one go and is not recorded. Break-points in it still stop. `Step into` always enters it | **On** |
 | `Include standard object instances` | Record the attributes of standard SAP object instances too | Off |
-| `Only Z code` | Off: standard SAP code is recorded as well, which is far more data | **On** |
+| `Only Z code` | Off: standard SAP code is recorded as well, which is far more data. Includes `Z*`, `Y*` and `*ZZ` of standard programs (user exits such as `MV45AFZZ`, `ZX…`) count as Z code | **On** |
 | `Beta engine` | Re-reads the variables on every step: slower, more precise. The default engine reads explicit targets and skips unknown statements. Indirect changes can be missed. Use Beta for a more complete recording | Off |
 | `Script breakpoints` | Stop inside the debugger script itself — for developing Smart Debugger, not for debugging your program | Off |
 | `Stop after steps` | `Continue` (F8) stops after this many recorded steps; press it again to go on. `0`: no limit, only the confirmation question during long runs | 1000 |
@@ -604,12 +604,16 @@ Names are in lower case:
   count and an issue, and the history keeps what was recorded of it. A table inside a table row is read
   with its row. `0` reads no tables; leaving it out reads every table. In `Z_SMART_DEBUGGER` it sets
   **Table rows** in Settings.
+- `form_globals` — `true` reads the global variables in `FORM` routines too, so a change is attributed to
+  the line of the `FORM` that made it. Every call of a `FORM` then records its globals anew, which makes
+  the recording larger and slower: combine it with `table_rows`, or name the globals in `variables`
+  instead.
 - `variables` — the only values read, each where its `program` and `routine` (method, form,
   function module, event; patterns, empty is any) match. None means every local and global, as
   without a profile.
 
 `Z_SMART_DEBUGGER` reads every value and has its own handling of RFC calls: it refuses a profile with
-`variables`, `skip_rfc` or `skip_events`, and keeps the one it had.
+`variables`, `skip_rfc`, `skip_events` or `form_globals`, and keeps the one it had.
 
 Code the profile leaves out is not stepped through: the step that enters it steps out again (F7). In the
 agent scripts a breakpoint of yours there still stops; `Z_SMART_DEBUGGER` steps out as **Only Z code**
@@ -675,7 +679,8 @@ The [SAP-GUI-MCP documentation](https://github.com/ysichov/SAP-GUI-MCP#readme) d
 - Standard SAP code called by yours is stepped out of, not traced.
 - Break-points are compared by line; conditions of conditional break-points are not evaluated.
 - Local variables are recorded everywhere, global ones only in event blocks such as
-  `START-OF-SELECTION`. Structures and tables are read down to their fields; object references are not.
+  `START-OF-SELECTION`; `form_globals` in the [profile](#recording-profile) adds the `FORM` routines.
+  Structures and tables are read down to their fields; object references are not.
 
 ---
 

@@ -1139,8 +1139,14 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
                   ir_up               TYPE any OPTIONAL
                   i_instance          TYPE string OPTIONAL,
 
+      "! I_INCLUDE: the include of the frame, so customer code in an include
+      "! of a standard program (MV45AFZZ, ZX...) counts as custom too.
       is_z_or_custom_code IMPORTING i_program        TYPE clike
+                                    i_include        TYPE clike OPTIONAL
                           RETURNING VALUE(rv_custom) TYPE abap_bool,
+      "! READ_INCLUDE as the input of a scan.
+      ci_include IMPORTING i_include         TYPE program
+                 RETURNING VALUE(ro_include) TYPE REF TO cl_ci_source_include,
       f5 RETURNING VALUE(stop) TYPE xfeld,
       f6 RETURNING VALUE(stop) TYPE xfeld,
       f7 RETURNING VALUE(stop) TYPE xfeld,
@@ -1322,7 +1328,8 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
            "more rows are not read; 0 is none, empty is all. Code left out is
            "not stepped through: the step that enters it steps out (F7).
            "SKIP_EVENTS: event blocks passed without recording, with all they
-           "call, on the starting level too.
+           "call, on the starting level too. FORM_GLOBALS: globals are read in
+           "FORM routines too, not only in event blocks.
            BEGIN OF ty_profile,
              record TYPE string_table,
              skip TYPE string_table,
@@ -1330,6 +1337,7 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
              depth TYPE i,
              skip_rfc TYPE abap_bool,
              table_rows TYPE string,
+             form_globals TYPE abap_bool,
              variables TYPE STANDARD TABLE OF ty_profile_variable WITH EMPTY KEY,
            END OF ty_profile,
            "The parts of a stack frame a profile names.
@@ -1466,6 +1474,12 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
                                 history_index TYPE i OPTIONAL
                       RETURNING VALUE(rv_text) TYPE string.
 
+    "The source of an include. A generated program (%_T0000F of GENERATE
+    "SUBROUTINE POOL) is not in the database: the debuggee is asked for it, as
+    "the standard debugger does. Empty when neither has it.
+    METHODS read_include IMPORTING i_include TYPE csequence
+                         RETURNING VALUE(rt_source) TYPE string_table.
+
     "The caller supplies MS_STACK and MS_STACK_PREV. No GUI access here.
     METHODS record_step IMPORTING i_marker TYPE tpda_sc_line OPTIONAL
                                   i_last   TYPE xfeld OPTIONAL.
@@ -1473,6 +1487,12 @@ CLASS zcl_smd_debugger_base DEFINITION ABSTRACT INHERITING FROM cl_tpda_script_c
   PRIVATE SECTION.
 
     METHODS note_activation.
+    "The text of programs that are not in the database, by include.
+    TYPES: BEGIN OF ty_temp_source,
+             include TYPE sycprog,
+             lines TYPE string_table,
+           END OF ty_temp_source.
+    DATA mt_temp_sources TYPE HASHED TABLE OF ty_temp_source WITH UNIQUE KEY include.
     "Own controller for stepping: unlike DEBUGGER_CONTROLLER it does not end
     "the debugger session when the debuggee ends - see DEBUG_COMMAND.
     DATA mo_control TYPE REF TO cl_tpda_control.
@@ -5304,6 +5324,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
     IF mo_debugger->profile-variables IS NOT INITIAL OR mo_debugger->profile-skip_rfc = abap_true.
       mo_debugger->profile = previous.
       MESSAGE 'Profile not taken: VARIABLES and SKIP_RFC are for the agent scripts; this one reads every value. Remove them from the file' TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    IF mo_debugger->profile-form_globals = abap_true.
+      mo_debugger->profile = previous.
+      MESSAGE 'Profile not taken: FORM_GLOBALS is for the agent scripts; here the Globals button does it. Remove it from the file' TYPE 'I' DISPLAY LIKE 'E'.
       RETURN.
     ENDIF.
     "TABLE_ROWS of the profile is the Table rows setting of this script
@@ -10437,7 +10462,7 @@ CLASS zcl_smd_source_parser IMPLEMENTATION.
     READ TABLE io_debugger->mo_window->mt_source WITH KEY include = i_program INTO DATA(source).
     IF sy-subrc <> 0.
 
-      source-source = cl_ci_source_include=>create( p_name = i_program ).
+      source-source = io_debugger->ci_include( i_program ).
       o_scan = NEW cl_ci_scan( p_include = source-source ).
 
       source-include = i_program.
@@ -16115,7 +16140,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
         "Show the first recorded custom-code frame immediately.
         mv_step = 0.
         LOOP AT mo_debugger->mt_steps INTO DATA(ls_initial_step).
-          IF mo_debugger->is_z_or_custom_code( ls_initial_step-program ) = abap_true.
+          IF mo_debugger->is_z_or_custom_code( i_program = ls_initial_step-program i_include = ls_initial_step-include ) = abap_true.
             mv_step = sy-tabix.
             EXIT.
           ENDIF.
@@ -16178,7 +16203,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     IF mv_type = 'LIVE'.
       DATA lt_keep LIKE copy.
       LOOP AT copy INTO DATA(cstep).
-        IF mo_debugger->is_z_or_custom_code( cstep-program ) = abap_true.
+        IF mo_debugger->is_z_or_custom_code( i_program = cstep-program i_include = cstep-include ) = abap_true.
           READ TABLE lt_keep INDEX lines( lt_keep ) ASSIGNING FIELD-SYMBOL(<last_kept>).
           IF sy-subrc = 0
             AND <last_kept>-program = cstep-program
@@ -16322,7 +16347,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     "Find the latest custom-code frame up to the playback cursor.
     WHILE lv_index > 0.
       READ TABLE mo_debugger->mt_steps INDEX lv_index INTO ls_step.
-      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_true.
+      IF mo_debugger->is_z_or_custom_code( i_program = ls_step-program i_include = ls_step-include ) = abap_true.
         EXIT.
       ENDIF.
       SUBTRACT 1 FROM lv_index.
@@ -16362,7 +16387,7 @@ CLASS zcl_smd_mermaid IMPLEMENTATION.
     LOOP AT mo_debugger->mt_steps INTO DATA(ls_step).
       DATA lv_node_id TYPE i.
       CLEAR lv_node_id.
-      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_true.
+      IF mo_debugger->is_z_or_custom_code( i_program = ls_step-program i_include = ls_step-include ) = abap_true.
         DATA(lv_name) = ||.
         IF ls_step-eventtype = 'METHOD'.
           DATA: lv_class TYPE string,
@@ -20382,7 +20407,7 @@ CLASS zcl_smd_flow_model IMPLEMENTATION.
 
       "standard code is stepped straight out of - it would only add frames
       "that are gone again on the next step
-      IF mo_debugger->is_z_or_custom_code( ls_step-program ) = abap_false.
+      IF mo_debugger->is_z_or_custom_code( i_program = ls_step-program i_include = ls_step-include ) = abap_false.
         CONTINUE.
       ENDIF.
 
@@ -22409,6 +22434,16 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
                         OR i_program+0(5) = 'SAPLZ'
                         OR i_program+0(5) = 'SAPLY' ).
 
+    "user exits are includes of standard programs: Z*, Y* (ZX* of CMOD too)
+    "and the *ZZ includes SAP leaves to the customer, such as MV45AFZZ
+    IF rv_custom = abap_false AND i_include IS NOT INITIAL.
+      DATA(lv_include) = to_upper( condense( CONV string( i_include ) ) ).
+      rv_custom = boolc( lv_include CP 'Z*' OR lv_include CP 'Y*' OR lv_include CP '*ZZ' ).
+    ENDIF.
+    IF rv_custom = abap_true.
+      RETURN.
+    ENDIF.
+
     lv_program = i_program.
     IF lv_program+0(1) <> '/' AND lv_program+0(5) <> 'SAPL/'.
       RETURN.
@@ -22510,6 +22545,9 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     IF profile-table_rows IS NOT INITIAL.
       text = COND #( WHEN CONV i( profile-table_rows ) = 0 THEN |{ text }; no tables read|
                      ELSE |{ text }; tables of at most { profile-table_rows } rows read| ).
+    ENDIF.
+    IF profile-form_globals = abap_true.
+      text = |{ text }; globals read in FORM routines too|.
     ENDIF.
     IF profile-variables IS NOT INITIAL.
       text = |{ text }; { lines( profile-variables ) } variables read, no others|.
@@ -23249,7 +23287,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "standard code that is left at once under Only Z code is not the block
       "to record: the count starts at the first block that is
       IF m_depth_base = 0 AND ( mo_window->m_zcode IS INITIAL
-                             OR is_z_or_custom_code( stack-program ) = abap_true ).
+                             OR is_z_or_custom_code( i_program = stack-program i_include = stack-include ) = abap_true ).
         m_depth_base = stack-stacklevel.
         IF m_stop_base = 0.
           m_stop_base = m_depth_base.
@@ -23269,7 +23307,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     ENDIF.
 
     IF mo_window->m_debug_button NE 'F5' AND mo_window->m_zcode IS NOT INITIAL.
-      IF is_z_or_custom_code( stack-program ) = abap_false AND m_f6_level <> stack-stacklevel.
+      IF is_z_or_custom_code( i_program = stack-program i_include = stack-include ) = abap_false AND m_f6_level <> stack-stacklevel.
         leave_block( ).
         stop = mv_ended.
         RETURN.
@@ -23360,7 +23398,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         IF mv_return_hit = abap_true.
           EXIT.
         ENDIF.
-        IF is_z_or_custom_code( mo_window->m_prg-program ) = abap_false.
+        IF is_z_or_custom_code( i_program = mo_window->m_prg-program i_include = mo_window->m_prg-include ) = abap_false.
           "a step out from here would leave the block the recording started in
           IF m_stop_base > 0 AND mv_rfc_bridge = abap_false.
             DATA(lv_here) = current_level( ).
@@ -23759,7 +23797,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       "code (filtered out of the graph), leaves the active node unchanged - so
       "we skip those refreshes/flushes. Entering a new method or returning to a
       "different one changes the key and updates the graph.
-      IF mo_live_graph IS NOT INITIAL AND is_z_or_custom_code( ms_stack-program ) = abap_true.
+      IF mo_live_graph IS NOT INITIAL AND is_z_or_custom_code( i_program = ms_stack-program i_include = ms_stack-include ) = abap_true.
         DATA(lv_key) = |{ ms_stack-program }\|{ ms_stack-eventtype }\|{ ms_stack-eventname }|.
         IF lv_key <> lv_last_key.
           mo_live_graph->refresh( ).
@@ -24976,7 +25014,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         lv_include = ls_step-include.
         CLEAR lt_source.
         IF lv_include IS NOT INITIAL.
-          READ REPORT lv_include INTO lt_source.
+          lt_source = read_include( lv_include ).
         ENDIF.
       ENDIF.
       IF ls_step-line > 0.
@@ -25141,7 +25179,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       RETURN.
     ENDIF.
     INSERT VALUE #( include = i_include ) INTO TABLE mt_trace_scans REFERENCE INTO rr_scan.
-    DATA(lo_include) = cl_ci_source_include=>create( p_name = i_include ).
+    DATA(lo_include) = ci_include( CONV #( i_include ) ).
     LOOP AT lo_include->lines INTO DATA(lv_line).
       APPEND lv_line TO rr_scan->source.
     ENDLOOP.
@@ -26126,6 +26164,55 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD read_include.
+
+    DATA lv_include TYPE sycprog.
+    DATA lt_text TYPE tpda_sys_srctab_t.
+
+    lv_include = i_include.
+    CHECK lv_include IS NOT INITIAL.
+    READ TABLE mt_temp_sources WITH TABLE KEY include = lv_include INTO DATA(ls_temp).
+    IF sy-subrc = 0.
+      rt_source = ls_temp-lines.
+      RETURN.
+    ENDIF.
+    READ REPORT lv_include INTO rt_source.
+    "not SY-SUBRC: the ATC build reads the source through a method
+    CHECK rt_source IS INITIAL.
+    "the program has ended: the debugger may not be asked any more (it would end the session)
+    CHECK mv_ended = abap_false.
+    TRY.
+        DATA(lo_control) = NEW cl_tpda_control( ).
+        lo_control->if_tpda_control~get_srctext( EXPORTING inclname = lv_include
+                                                 IMPORTING srctab   = lt_text ).
+      CATCH cx_static_check cx_dynamic_check INTO DATA(lo_error).
+        APPEND |source of { lv_include }: { lo_error->get_text( ) }| TO mt_rfc_log.
+        RETURN.
+    ENDTRY.
+    LOOP AT lt_text INTO DATA(lv_line).
+      APPEND lv_line TO rt_source.
+    ENDLOOP.
+    "kept: the text is gone with the debuggee, the recording is not
+    INSERT VALUE #( include = lv_include lines = rt_source ) INTO TABLE mt_temp_sources.
+
+  ENDMETHOD.
+
+  METHOD ci_include.
+
+    DATA ls_trdir TYPE trdir.
+    DATA lt_lines TYPE sci_include.
+
+    ro_include = cl_ci_source_include=>create( p_name = i_include ).
+    CHECK ro_include->lines IS INITIAL.
+    LOOP AT read_include( i_include ) INTO DATA(lv_line).
+      APPEND lv_line TO lt_lines.
+    ENDLOOP.
+    CHECK lt_lines IS NOT INITIAL.
+    ls_trdir-name = i_include.
+    ro_include = cl_ci_source_include=>feed( p_include = lt_lines p_trdir = ls_trdir ).
+
+  ENDMETHOD.
+
   METHOD note_activation.
     "A local belongs to one run of its routine. The stack level alone does not
     "say which run: the same routine called twice in a row at the same level
@@ -27045,8 +27132,8 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       ENDIF.
       INSERT CONV progname( source_frame-include ) INTO TABLE sent_sources.
       DATA(source_entry) = VALUE ty_trace_source( include = source_frame-include ).
-      READ REPORT source_entry-include INTO source_entry-lines.
-      IF sy-subrc = 0 AND source_entry-lines IS NOT INITIAL.
+      source_entry-lines = read_include( source_entry-include ).
+      IF source_entry-lines IS NOT INITIAL.
         APPEND source_entry TO snapshot-trace_sources.
       ENDIF.
     ENDLOOP.
@@ -27101,7 +27188,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     TRY.
         control->if_tpda_control~debug_step( cmd = command ).
       CATCH cx_tpda_sys_comm_dbgsessionend.
-        ended = abap_true.
+        ended = mv_ended = abap_true.
         reason = 'ended'.
         RETURN.
       CATCH cx_tpda_sys_rtctrl_status ##NO_HANDLER.
@@ -27112,7 +27199,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
 
   METHOD is_application_frame.
     result = COND abap_bool( WHEN frame-include IS NOT INITIAL AND frame-include <> '<SYSINI>'
-      AND frame-eventname <> 'SYSTEM-EXIT' AND is_z_or_custom_code( frame-program ) = abap_true THEN abap_true ELSE abap_false ).
+      AND frame-eventname <> 'SYSTEM-EXIT' AND is_z_or_custom_code( i_program = frame-program i_include = frame-include ) = abap_true THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
   METHOD prepare_rfc.
@@ -27125,8 +27212,8 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       DATA tokens TYPE STANDARD TABLE OF stokes WITH EMPTY KEY.
       DATA statements TYPE STANDARD TABLE OF sstmnt WITH EMPTY KEY.
       TRY.
-          READ REPORT frame-include INTO source_lines.
-          CHECK sy-subrc = 0.
+          source_lines = read_include( frame-include ).
+          CHECK source_lines IS NOT INITIAL.
           SCAN ABAP-SOURCE source_lines TOKENS INTO tokens STATEMENTS INTO statements.
           CHECK sy-subrc = 0.
         CATCH cx_root.
@@ -27260,7 +27347,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       READ TABLE frames INDEX 1 INTO DATA(current).
       IF sy-subrc <> 0.
         reason = 'ended'.
-        ended = abap_true.
+        ended = mv_ended = abap_true.
         IF flow_mode = abap_true.
           CLEAR flow_frames.
           capture_flow( flow_frames ).
@@ -27363,7 +27450,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       ENDIF.
       "F7 over a standard frame could miss a callback into custom code.
       skip = COND abap_bool( WHEN offline = abap_false AND steps_only = abap_false AND frame-stacklevel > initial_depth AND
-                       is_z_or_custom_code( frame-program ) = abap_false THEN abap_true ELSE abap_false ).
+                       is_z_or_custom_code( i_program = frame-program i_include = frame-include ) = abap_false THEN abap_true ELSE abap_false ).
       CHECK skip = abap_false.
       IF offline = abap_false AND action = 'F8' AND steps_only = abap_false AND estimated_bytes >= page_bytes.
         reason = 'volume'.
@@ -27532,7 +27619,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     ENDIF.
     DATA lines_of_code TYPE string_table.
     IF steps_only = abap_false.
-      READ REPORT frame-include INTO lines_of_code.
+      lines_of_code = read_include( frame-include ).
     ENDIF.
     IF lines_of_code IS NOT INITIAL.
       snapshot-source_start = nmax( val1 = 1 val2 = frame-line - 3 ).
@@ -27570,7 +27657,8 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         LOOP AT locals INTO DATA(local).
           read_mcp_root( local-name ).
         ENDLOOP.
-        IF frame-eventtype = 'EVENT'.
+        IF frame-eventtype = 'EVENT'
+           OR ( frame-eventtype = 'FORM' AND profile-form_globals = abap_true ).
           DATA(globals) = cl_tpda_script_data_descr=>globals( ).
           LOOP AT globals INTO DATA(global).
             read_mcp_root( global-name ).
@@ -27745,7 +27833,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       CHECK NOT line_exists( mt_event_armed[ table_line = event_frame-include ] ).
       INSERT event_frame-include INTO TABLE mt_event_armed.
       TRY.
-          scan = NEW cl_ci_scan( p_include = cl_ci_source_include=>create( p_name = event_frame-include ) ).
+          scan = NEW cl_ci_scan( p_include = ci_include( CONV #( event_frame-include ) ) ).
         CATCH cx_root INTO DATA(scan_error).
           APPEND |event ends of { event_frame-include }: { scan_error->get_text( ) }| TO mt_rfc_log.
           CONTINUE.
@@ -28061,8 +28149,8 @@ ENDCLASS.
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2026-12-24T10:38:35.795Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-24T10:38:35.795Z`.
+* abapmerge 0.16.7 - 2026-12-30T08:57:42.470Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2026-12-30T08:57:42.470Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************

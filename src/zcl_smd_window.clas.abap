@@ -1059,6 +1059,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
       MESSAGE 'Profile not taken: VARIABLES and SKIP_RFC are for the agent scripts; this one reads every value. Remove them from the file' TYPE 'I' DISPLAY LIKE 'E'.
       RETURN.
     ENDIF.
+    IF mo_debugger->profile-form_globals = abap_true.
+      mo_debugger->profile = previous.
+      MESSAGE 'Profile not taken: FORM_GLOBALS is for the agent scripts; here the Globals button does it. Remove it from the file' TYPE 'I' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
     "TABLE_ROWS of the profile is the Table rows setting of this script
     IF mo_debugger->profile-table_rows IS NOT INITIAL.
       mv_table_rows = mo_debugger->profile-table_rows.

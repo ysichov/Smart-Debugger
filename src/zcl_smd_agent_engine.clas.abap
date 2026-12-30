@@ -276,8 +276,8 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       ENDIF.
       INSERT CONV progname( source_frame-include ) INTO TABLE sent_sources.
       DATA(source_entry) = VALUE ty_trace_source( include = source_frame-include ).
-      READ REPORT source_entry-include INTO source_entry-lines.
-      IF sy-subrc = 0 AND source_entry-lines IS NOT INITIAL.
+      source_entry-lines = read_include( source_entry-include ).
+      IF source_entry-lines IS NOT INITIAL.
         APPEND source_entry TO snapshot-trace_sources.
       ENDIF.
     ENDLOOP.
@@ -332,7 +332,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     TRY.
         control->if_tpda_control~debug_step( cmd = command ).
       CATCH cx_tpda_sys_comm_dbgsessionend.
-        ended = abap_true.
+        ended = mv_ended = abap_true.
         reason = 'ended'.
         RETURN.
       CATCH cx_tpda_sys_rtctrl_status ##NO_HANDLER.
@@ -343,7 +343,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
 
   METHOD is_application_frame.
     result = COND abap_bool( WHEN frame-include IS NOT INITIAL AND frame-include <> '<SYSINI>'
-      AND frame-eventname <> 'SYSTEM-EXIT' AND is_z_or_custom_code( frame-program ) = abap_true THEN abap_true ELSE abap_false ).
+      AND frame-eventname <> 'SYSTEM-EXIT' AND is_z_or_custom_code( i_program = frame-program i_include = frame-include ) = abap_true THEN abap_true ELSE abap_false ).
   ENDMETHOD.
 
   METHOD prepare_rfc.
@@ -356,8 +356,8 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       DATA tokens TYPE STANDARD TABLE OF stokes WITH EMPTY KEY.
       DATA statements TYPE STANDARD TABLE OF sstmnt WITH EMPTY KEY.
       TRY.
-          READ REPORT frame-include INTO source_lines.
-          CHECK sy-subrc = 0.
+          source_lines = read_include( frame-include ).
+          CHECK source_lines IS NOT INITIAL.
           SCAN ABAP-SOURCE source_lines TOKENS INTO tokens STATEMENTS INTO statements.
           CHECK sy-subrc = 0.
         CATCH cx_root.
@@ -491,7 +491,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       READ TABLE frames INDEX 1 INTO DATA(current).
       IF sy-subrc <> 0.
         reason = 'ended'.
-        ended = abap_true.
+        ended = mv_ended = abap_true.
         IF flow_mode = abap_true.
           CLEAR flow_frames.
           capture_flow( flow_frames ).
@@ -594,7 +594,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       ENDIF.
       "F7 over a standard frame could miss a callback into custom code.
       skip = COND abap_bool( WHEN offline = abap_false AND steps_only = abap_false AND frame-stacklevel > initial_depth AND
-                       is_z_or_custom_code( frame-program ) = abap_false THEN abap_true ELSE abap_false ).
+                       is_z_or_custom_code( i_program = frame-program i_include = frame-include ) = abap_false THEN abap_true ELSE abap_false ).
       CHECK skip = abap_false.
       IF offline = abap_false AND action = 'F8' AND steps_only = abap_false AND estimated_bytes >= page_bytes.
         reason = 'volume'.
@@ -763,7 +763,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     ENDIF.
     DATA lines_of_code TYPE string_table.
     IF steps_only = abap_false.
-      READ REPORT frame-include INTO lines_of_code.
+      lines_of_code = read_include( frame-include ).
     ENDIF.
     IF lines_of_code IS NOT INITIAL.
       snapshot-source_start = nmax( val1 = 1 val2 = frame-line - 3 ).
@@ -801,7 +801,8 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
         LOOP AT locals INTO DATA(local).
           read_mcp_root( local-name ).
         ENDLOOP.
-        IF frame-eventtype = 'EVENT'.
+        IF frame-eventtype = 'EVENT'
+           OR ( frame-eventtype = 'FORM' AND profile-form_globals = abap_true ).
           DATA(globals) = cl_tpda_script_data_descr=>globals( ).
           LOOP AT globals INTO DATA(global).
             read_mcp_root( global-name ).
@@ -976,7 +977,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       CHECK NOT line_exists( mt_event_armed[ table_line = event_frame-include ] ).
       INSERT event_frame-include INTO TABLE mt_event_armed.
       TRY.
-          scan = NEW cl_ci_scan( p_include = cl_ci_source_include=>create( p_name = event_frame-include ) ).
+          scan = NEW cl_ci_scan( p_include = ci_include( CONV #( event_frame-include ) ) ).
         CATCH cx_root INTO DATA(scan_error).
           APPEND |event ends of { event_frame-include }: { scan_error->get_text( ) }| TO mt_rfc_log.
           CONTINUE.
