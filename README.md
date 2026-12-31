@@ -642,7 +642,7 @@ Flow, Run to and Continue do not record per-step timings.
      `vertex.chat.sapGuiMcpScript` in VERTEX, or the environment variable `SMD_MCP_SCRIPT` in the
      configuration of another MCP client.
 2. Enable SAP GUI Scripting on the SAP system and in SAP GUI.
-3. Download [`sap-gui-mcp.exe`](https://github.com/ysichov/SAP-GUI-MCP/raw/main/sap-gui-mcp.exe) from
+3. Download [`sap-gui-mcp.exe`](https://github.com/ysichov/SAP-GUI-MCP/releases/latest/download/sap-gui-mcp.exe) from
    [SAP-GUI-MCP](https://github.com/ysichov/SAP-GUI-MCP) (64-bit Windows, .NET Framework 4.8).
 4. Register the server in your MCP client:
 
