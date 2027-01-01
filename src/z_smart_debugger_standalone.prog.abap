@@ -5843,7 +5843,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
         RETURN.
 
       WHEN 'RECHIST'.
-        mv_rec_paused = xsdbool( mv_rec_paused IS INITIAL ).
+        mv_rec_paused = boolc( mv_rec_paused IS INITIAL ).
         mo_toolbar->set_button_info( fcode = 'RECHIST'
           text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
           quickinfo = 'Pause or resume recording' ).
@@ -22571,7 +22571,11 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     TRY.
         cl_tpda_script_abapdescr=>get_abap_src_info( IMPORTING p_prg_info = mo_window->m_prg ).
         DATA(stack) = cl_tpda_script_abapdescr=>get_abap_stack( ).
-        mv_stop_class = VALUE #( stack[ 1 ]-locclassname OPTIONAL ).
+        CLEAR mv_stop_class.
+        READ TABLE stack INDEX 1 ASSIGNING FIELD-SYMBOL(<ls_stop>).
+        IF sy-subrc = 0.
+          mv_stop_class = <ls_stop>-locclassname.
+        ENDIF.
         READ TABLE mo_window->mt_stack INDEX 1 INTO ms_stack_prev.
 
         MOVE-CORRESPONDING stack TO mo_window->mt_stack.
@@ -23350,7 +23354,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
     CLEAR profile.
     IF json IS NOT INITIAL.
       /ui2/cl_json=>deserialize( EXPORTING json        = json
-                                           pretty_name = /ui2/cl_json=>pretty_mode-low_case
+      "PRETTY_NAME left out: old releases of /UI2/CL_JSON have no PRETTY_MODE
                                  CHANGING  data        = profile ).
     ENDIF.
     LOOP AT profile-record ASSIGNING FIELD-SYMBOL(<record>).
@@ -27068,7 +27072,6 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
 
   METHOD ci_include.
 
-    DATA ls_trdir TYPE trdir.
     DATA lt_lines TYPE sci_include.
 
     ro_include = cl_ci_source_include=>create( p_name = i_include ).
@@ -27077,8 +27080,7 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
       APPEND lv_line TO lt_lines.
     ENDLOOP.
     CHECK lt_lines IS NOT INITIAL.
-    ls_trdir-name = i_include.
-    ro_include = cl_ci_source_include=>feed( p_include = lt_lines p_trdir = ls_trdir ).
+    ro_include = cl_ci_source_include=>feed( p_include = lt_lines ).
 
   ENDMETHOD.
 
@@ -28040,8 +28042,8 @@ ENDCLASS.                    "lcl_debugger_script IMPLEMENTATION
 
 ****************************************************
 INTERFACE lif_abapmerge_marker.
-* abapmerge 0.16.7 - 2027-01-01T18:24:14.266Z
-  CONSTANTS c_merge_timestamp TYPE string VALUE `2027-01-01T18:24:14.266Z`.
+* abapmerge 0.16.7 - 2027-01-01T20:13:40.504Z
+  CONSTANTS c_merge_timestamp TYPE string VALUE `2027-01-01T20:13:40.504Z`.
   CONSTANTS c_abapmerge_version TYPE string VALUE `0.16.7`.
 ENDINTERFACE.
 ****************************************************
