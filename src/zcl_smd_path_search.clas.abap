@@ -1,4 +1,4 @@
-"! Looks for the cause of a wrong value along a path, without recording.
+"! Looks for the cause of a wrong value along a path.
 "!
 "! The path names the statements that can influence the value and the
 "! variables of each routine that matter; VERTEX works it out (Value origin).
@@ -8,7 +8,10 @@
 "! jumps back and goes into that call. A statement that has no call to go
 "! into is the cause.
 "!
-"! The text, which travels over the clipboard:
+"! Every stop of the walk goes into the recording of the debugger, and a line
+"! of the log begins with the number of the step it was written at.
+"!
+"! The text, which travels over the clipboard and in a file:
 "!   smd-path/1
 "!   value LS_RESULT-AMOUNT
 "!   unit ZCL_ORDER!PRICE
@@ -47,11 +50,22 @@ CLASS zcl_smd_path_search DEFINITION
            END OF ts_pair,
            tt_pairs TYPE STANDARD TABLE OF ts_pair WITH EMPTY KEY.
 
+    "! One sentence of the explanation and the step of the recording it speaks about.
+    TYPES: BEGIN OF ts_thought,
+             step TYPE i,
+             text TYPE string,
+           END OF ts_thought,
+           tt_thoughts TYPE STANDARD TABLE OF ts_thought WITH EMPTY KEY.
+
+    "! Why the walk went where it went and what follows from it. Put together
+    "! from what was compared, by rules: it says nothing the walk did not see.
+    DATA mt_reasoning TYPE tt_thoughts READ-ONLY.
     "! What was done and seen, for the reader.
     DATA mt_log TYPE string_table READ-ONLY.
     DATA mv_steps TYPE i READ-ONLY.
     DATA mv_jumps TYPE i READ-ONLY.
     DATA mv_stops TYPE i READ-ONLY.
+    DATA mv_value TYPE string READ-ONLY.
 
     METHODS constructor
       IMPORTING io_debugger   TYPE REF TO zcl_smd_debugger_base OPTIONAL
@@ -66,8 +80,10 @@ CLASS zcl_smd_path_search DEFINITION
     "! True when the text holds the values of a right run.
     METHODS has_good
       RETURNING VALUE(rv_good) TYPE abap_bool .
-    "! The path with the values of the right run, for the clipboard.
+    "! The path with the values of the right run, to be kept for the wrong one.
+    "! I_GOOD = abap_false: the path alone, as it came from VERTEX.
     METHODS text
+      IMPORTING i_good         TYPE abap_bool DEFAULT abap_true
       RETURNING VALUE(rt_text) TYPE string_table .
     "! Walks the right run from here to the last statement of the path in this block.
     METHODS record
@@ -76,8 +92,13 @@ CLASS zcl_smd_path_search DEFINITION
     METHODS search
       RETURNING VALUE(rv_end) TYPE string .
     "! The difference found last is as it should be: looks for the next one.
+    "! I_STEP: the step the walk stands at now, where a new recording has begun since.
     METHODS go_on
+      IMPORTING i_step        TYPE i OPTIONAL
       RETURNING VALUE(rv_end) TYPE string .
+    "! The variables whose values differ where the walk stands.
+    METHODS differing_names
+      RETURNING VALUE(rv_names) TYPE string .
 
   PROTECTED SECTION.
 
@@ -122,6 +143,10 @@ CLASS zcl_smd_path_search DEFINITION
       RETURNING VALUE(rv_line) TYPE string .
     METHODS log
       IMPORTING i_text TYPE string .
+    "! I_STEP: the step that shows it, where the walk has gone on since.
+    METHODS reason
+      IMPORTING i_text TYPE string
+                i_step TYPE i OPTIONAL .
 
   PRIVATE SECTION.
 
@@ -155,7 +180,7 @@ CLASS zcl_smd_path_search DEFINITION
     DATA mo_debugger TYPE REF TO zcl_smd_debugger_base.
     DATA mv_limit TYPE i.
     DATA mv_table_rows TYPE i.
-    DATA mv_value TYPE string.
+    DATA mv_recorded TYPE i.          " the step of the recording the walk stands at
     DATA mt_places TYPE STANDARD TABLE OF ts_place WITH EMPTY KEY.
     DATA mt_vars TYPE tt_pairs.       " unit, variable
     DATA mt_last TYPE tt_pairs.       " unit, line
@@ -165,10 +190,16 @@ CLASS zcl_smd_path_search DEFINITION
     DATA mt_differs TYPE STANDARD TABLE OF ts_expected WITH EMPTY KEY.
     DATA mv_record TYPE abap_bool.
     DATA mv_stuck TYPE abap_bool.
+    "statements that gave the same values, told as one sentence
+    DATA mv_same TYPE i.
+    DATA ms_same TYPE ts_thought.
 
     METHODS start
       RETURNING VALUE(rv_error) TYPE string .
     METHODS walk
+      RETURNING VALUE(rv_end) TYPE string .
+    "! The walk has come to the end of the path without stopping at a difference.
+    METHODS block_over
       RETURNING VALUE(rv_end) TYPE string .
     "! Goes into the call of a statement that is on the path.
     METHODS enter
@@ -188,6 +219,14 @@ CLASS zcl_smd_path_search DEFINITION
       IMPORTING i_name    TYPE string
                 i_objects TYPE abap_bool DEFAULT abap_true
       CHANGING  ct_kept   TYPE tt_kept .
+    METHODS tell_same .
+    "! The statement as it is written, behind its place.
+    METHODS statement
+      IMPORTING i_key          TYPE string
+      RETURNING VALUE(rv_text) TYPE string .
+    "! What differs now: names, and the values of both runs.
+    METHODS differences
+      RETURNING VALUE(rv_text) TYPE string .
     CLASS-METHODS short
       IMPORTING i_value         TYPE string
       RETURNING VALUE(rv_value) TYPE string .
@@ -351,6 +390,9 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
     LOOP AT mt_expected INTO DATA(ls_expected).
       APPEND |expect { ls_expected-name }| TO rt_text.
     ENDLOOP.
+    IF i_good = abap_false.
+      RETURN.
+    ENDIF.
     LOOP AT mt_good INTO DATA(ls_good).
       APPEND |good { ls_good-frame } { ls_good-seq } { COND string( WHEN ls_good-enters = abap_true THEN `X` ELSE `-` ) } { ls_good-key }| TO rt_text.
       LOOP AT ls_good-vals INTO DATA(ls_val).
@@ -363,7 +405,7 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
 
   METHOD start.
 
-    CLEAR: mt_frames, mt_differs, mt_log, mv_steps, mv_jumps, mv_stops, mv_stuck.
+    CLEAR: mt_frames, mt_differs, mt_log, mv_steps, mv_jumps, mv_stops, mv_stuck, mv_recorded, mt_reasoning, mv_same.
     DATA(ls_position) = position( ).
     READ TABLE mt_vars WITH KEY name = ls_position-unit TRANSPORTING NO FIELDS.
     IF sy-subrc <> 0.
@@ -380,12 +422,16 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
     DATA(lv_error) = start( ).
     IF lv_error IS NOT INITIAL.
       log( lv_error ).
+      reason( lv_error ).
       rv_end = c_end-error.
       RETURN.
     ENDIF.
     CLEAR mt_good.
     mv_record = abap_true.
     rv_end = walk( ).
+    IF rv_end = c_end-recorded.
+      reason( |This is the right run: I kept the values of { mv_stops } statements that can influence { mv_value }.| ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -395,9 +441,11 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
     DATA(lv_error) = start( ).
     IF lv_error IS NOT INITIAL.
       log( lv_error ).
+      reason( lv_error ).
       rv_end = c_end-error.
       RETURN.
     ENDIF.
+    reason( |I look for the statement that makes { mv_value } differ. I run each statement that can influence it and compare the values with the right run.| ).
     mv_record = abap_false.
     rv_end = walk( ).
 
@@ -408,6 +456,10 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
 
     DATA lv_component TYPE string.
 
+    IF i_step IS SUPPLIED.
+      mv_recorded = i_step.
+    ENDIF.
+    reason( |{ differing_names( ) }: you said this difference is as it should be. I go on and do not stop at it again.| ).
     LOOP AT mt_differs INTO DATA(ls_differs).
       "a component keeps its name on the way through the calls, its structure does not
       FIND FIRST OCCURRENCE OF REGEX `-([^-]+)$` IN ls_differs-name SUBMATCHES lv_component.
@@ -438,12 +490,14 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
 
     DO.
       IF ended( ) = abap_true OR mt_frames IS INITIAL.
-        rv_end = COND #( WHEN mv_record = abap_true THEN c_end-recorded ELSE c_end-nothing ).
+        rv_end = block_over( ).
         RETURN.
       ENDIF.
       READ TABLE mt_frames INDEX lines( mt_frames ) ASSIGNING <frame>.
       IF mv_limit > 0 AND mv_steps >= mv_limit.
         log( |Stopped after { mv_steps } steps| ).
+        tell_same( ).
+        reason( |I stopped after { mv_steps } steps, the limit, before the path was over. There is no result.| ).
         rv_end = c_end-limit.
         RETURN.
       ENDIF.
@@ -482,6 +536,10 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
           compare( is_good = ls_good i_unit = <frame>-at-unit ).
           IF mt_differs IS NOT INITIAL.
             log( |FOUND: { <frame>-key }. Nothing on the path inside its call explains it| ).
+            reason( |The call in { statement( <frame>-key ) } is over. What I compared inside it was the same or as you expect, and still { differences( ) } | &&
+                    COND string( WHEN mt_expected IS INITIAL
+                                 THEN `So this call makes the difference, with something that is not on the path.`
+                                 ELSE `So the difference comes out of this call: from what is as you expect, or from something that is not on the path.` ) ).
             rv_end = c_end-found.
             RETURN.
           ENDIF.
@@ -495,7 +553,7 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
         IF lines( mt_frames ) = 1.
           READ TABLE mt_last INTO ls_last WITH KEY name = ls_position-unit.
           IF sy-subrc = 0 AND ls_position-line > ls_last-value.
-            rv_end = COND #( WHEN mv_record = abap_true THEN c_end-recorded ELSE c_end-nothing ).
+            rv_end = block_over( ).
             RETURN.
           ENDIF.
         ENDIF.
@@ -506,6 +564,8 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
         <place>-checked = abap_true.
         IF <place>-code IS NOT INITIAL AND source_line( ls_position ) <> <place>-code.
           log( |{ lv_key } reads now: { source_line( ls_position ) }. The path was made for: { <place>-code }| ).
+          tell_same( ).
+          reason( |{ lv_key } is not the statement the path was made for: the code has changed. Copy the path again.| ).
           rv_end = c_end-error.
           RETURN.
         ENDIF.
@@ -539,6 +599,10 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
       IF ls_good-key <> lv_key.
         log( |{ lv_key }: the right run went to { COND string( WHEN ls_good-key IS INITIAL THEN `the end of the block` ELSE ls_good-key ) }| ).
         log( |FOUND: { COND string( WHEN <frame>-last IS INITIAL THEN lv_key ELSE <frame>-last ) } decided otherwise than in the right run| ).
+        tell_same( ).
+        reason( |The program went to { statement( lv_key ) }; the right run went to { COND string( WHEN ls_good-key IS INITIAL THEN `the end of the block` ELSE statement( ls_good-key ) ) }. | &&
+                |The last statement both runs share is { COND string( WHEN <frame>-last IS INITIAL THEN `the start of this block` ELSE statement( <frame>-last ) ) }: | &&
+                |the ways part there, and the values on the path do not say why.| ).
         rv_end = c_end-parted.
         RETURN.
       ENDIF.
@@ -553,27 +617,40 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
       ENDIF.
       IF mt_differs IS INITIAL.
         log( |{ lv_key } same| ).
+        mv_same = mv_same + 1.
+        ms_same = VALUE #( step = mv_recorded text = lv_key ).
         CONTINUE.
       ENDIF.
+      tell_same( ).
       IF ls_good-enters = abap_false.
         log( |FOUND: { lv_key }| ).
+        reason( |{ statement( lv_key ) }: { differences( ) } | &&
+                |No call of the path is in this statement, and what I compared before it was the same or as you expect. So this statement makes the difference.| ).
         rv_end = c_end-found.
         RETURN.
       ENDIF.
 
+      DATA(lv_seen) = mv_recorded.
       put_back( it_kept = lt_kept i_unit = ls_position-unit ).
       lv_error = jump( ls_position ).
       IF lv_error IS NOT INITIAL.
         log( |Cannot jump back: { lv_error }| ).
         log( |FOUND: { lv_key }, its call was not looked into| ).
+        reason( i_step = lv_seen
+                i_text = |{ statement( lv_key ) }: { differences( ) } | &&
+                |I could not go back to look into its call: { lv_error }. The difference comes from this statement or from what it calls.| ).
         rv_end = c_end-found.
         RETURN.
       ENDIF.
       mv_jumps = mv_jumps + 1.
       log( |  back at { lv_key }, going into its call| ).
+      reason( i_step = lv_seen
+              i_text = |{ statement( lv_key ) }: { differences( ) } | &&
+              |The statement calls code of the path. I put the variables back, returned to it and go into the call to see where the difference begins.| ).
       lv_depth = <frame>-level.
       IF enter( i_level = lv_depth is_position = ls_position ) = abap_false.
         log( |FOUND: { lv_key }, its call could not be entered| ).
+        reason( |I could not go into the call of { statement( lv_key ) }. The difference comes from this statement or from what it calls.| ).
         rv_end = c_end-found.
         RETURN.
       ENDIF.
@@ -581,6 +658,23 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
       CLEAR mt_differs.
       APPEND VALUE #( id = lv_child level = depth( ) ) TO mt_frames.
     ENDDO.
+
+  ENDMETHOD.
+
+
+  METHOD block_over.
+
+    IF mv_record = abap_true.
+      rv_end = c_end-recorded.
+      RETURN.
+    ENDIF.
+    rv_end = c_end-nothing.
+    tell_same( ).
+    IF mt_expected IS INITIAL.
+      reason( |The path is over in this block and no value on it differs from the right run. The path does not explain why { mv_value } is wrong.| ).
+    ELSE.
+      reason( |The path is over in this block. The only differences on it are those that are as they should be. The path does not explain why { mv_value } is wrong.| ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -663,7 +757,69 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
 
   METHOD log.
 
-    APPEND i_text TO mt_log.
+    IF mv_recorded > 0.
+      APPEND |#{ mv_recorded } { i_text }| TO mt_log.
+    ELSE.
+      APPEND i_text TO mt_log.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD reason.
+
+    APPEND VALUE #( step = COND i( WHEN i_step > 0 THEN i_step ELSE mv_recorded ) text = i_text ) TO mt_reasoning.
+
+  ENDMETHOD.
+
+
+  METHOD tell_same.
+
+    IF mv_same = 1.
+      ms_same-text = |{ statement( ms_same-text ) } gave the same values as in the right run.|.
+      APPEND ms_same TO mt_reasoning.
+    ELSEIF mv_same > 1.
+      ms_same-text = |{ mv_same } statements up to { statement( ms_same-text ) } gave the same values as in the right run.|.
+      APPEND ms_same TO mt_reasoning.
+    ENDIF.
+    CLEAR: mv_same, ms_same.
+
+  ENDMETHOD.
+
+
+  METHOD statement.
+
+    rv_text = i_key.
+    READ TABLE mt_places INTO DATA(ls_place) WITH KEY key = i_key.
+    IF sy-subrc = 0 AND ls_place-code IS NOT INITIAL.
+      rv_text = |{ i_key } "{ ls_place-code }"|.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD differences.
+
+    DATA lv_rest TYPE i.
+
+    LOOP AT mt_differs INTO DATA(ls_differs) TO 3.
+      rv_text = |{ rv_text }{ ls_differs-name } is { COND string( WHEN ls_differs-bad IS INITIAL THEN `empty here` ELSE ls_differs-bad ) }, | &&
+                |the right run had { COND string( WHEN ls_differs-good IS INITIAL THEN `an empty value` ELSE ls_differs-good ) }. |.
+    ENDLOOP.
+    lv_rest = lines( mt_differs ) - 3.
+    IF lv_rest > 0.
+      rv_text = |{ rv_text }{ lv_rest } more differ. |.
+    ENDIF.
+    rv_text = condense( val = rv_text del = ` ` ).
+
+  ENDMETHOD.
+
+
+  METHOD differing_names.
+
+    LOOP AT mt_differs INTO DATA(ls_differs).
+      rv_names = |{ rv_names }{ COND string( WHEN rv_names IS INITIAL THEN `` ELSE `, ` ) }{ ls_differs-name }|.
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -730,7 +886,9 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
     IF mo_debugger->is_step IS INITIAL.
       "the program is over, or the debugger refuses the step: asking again would not help
       mv_stuck = abap_true.
+      RETURN.
     ENDIF.
+    mv_recorded = mo_debugger->path_step( ).
 
   ENDMETHOD.
 
@@ -760,6 +918,7 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
     IF position( )-line <> is_position-line.
       rv_error = |the program stands at line { position( )-line }|.
     ENDIF.
+    mv_recorded = mo_debugger->path_step( ).
 
   ENDMETHOD.
 
@@ -921,7 +1080,8 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
 
   METHOD put_back.
 
-    DATA lt_new TYPE tpda_scr_change_itab_it.
+    DATA lt_new   TYPE tpda_scr_change_itab_it.
+    DATA lv_not   TYPE string.
 
     DATA(lt_now) = keep( i_unit ).
     LOOP AT it_kept INTO DATA(ls_old).
@@ -946,11 +1106,16 @@ CLASS zcl_smd_path_search IMPLEMENTATION.
               log( |  put back { ls_old-name }: { lines( ls_now-rows ) } -> { lines( ls_old-rows ) } rows| ).
             WHEN OTHERS.
               log( |  NOT put back { ls_old-name }: { ls_now-value }, was { ls_old-value }| ).
+              lv_not = |{ lv_not } { ls_old-name }|.
           ENDCASE.
         CATCH cx_static_check cx_dynamic_check INTO DATA(lx_change).
           log( |  NOT put back { ls_old-name }: { lx_change->get_text( ) }| ).
+          lv_not = |{ lv_not } { ls_old-name }|.
       ENDTRY.
     ENDLOOP.
+    IF lv_not IS NOT INITIAL.
+      reason( |I could not put back{ lv_not }. The second run of this call may start from other values than the first.| ).
+    ENDIF.
 
   ENDMETHOD.
 ENDCLASS.

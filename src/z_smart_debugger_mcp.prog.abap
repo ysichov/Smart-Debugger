@@ -44,6 +44,7 @@ CLASS lcl_debugger_script DEFINITION INHERITING FROM zcl_smd_agent_engine.
     METHODS on_click FOR EVENT function_selected OF cl_gui_toolbar IMPORTING fcode.
     METHODS on_close FOR EVENT close OF cl_gui_dialogbox_container.
     METHODS publish IMPORTING state TYPE string detail TYPE string OPTIONAL.
+    METHODS show_snapshot.
     METHODS request_text RETURNING VALUE(text) TYPE string.
 ENDCLASS.
 
@@ -84,6 +85,12 @@ CLASS lcl_debugger_script IMPLEMENTATION.
                        ( function = 'SET_BREAKPOINT' text = 'Set breakpoint' )
                        ( function = 'PROFILE' text = 'Profile'
                          quickinfo = 'Record by the profile in the request field: its JSON or a local file name; empty switches it off' )
+                       ( function = 'PATH_RECORD' text = 'Path: right run'
+                         quickinfo = 'Walk along the path in the request field and keep the values of this right run' )
+                       ( function = 'PATH_SEARCH' text = 'Path: find cause'
+                         quickinfo = 'Find the first statement of the path that gives another value than the right run. Runs calls a second time' )
+                       ( function = 'PATH_NEXT' text = 'Path: expected, go on'
+                         quickinfo = 'The difference found is as it should be: find the next one' )
                        ( function = 'FAST' text = 'Continue' )
                        ( function = 'MCP_PAGE' text = 'Page' )
                        ( function = 'MCP_SOURCE' text = 'Source' )
@@ -157,10 +164,18 @@ CLASS lcl_debugger_script IMPLEMENTATION.
       publish( state = 'stopped' detail = load_profile( request_text( ) ) ).
       RETURN.
     ENDIF.
+    DATA lv_moved TYPE abap_bool.
+    DATA lt_before TYPE ty_frames.
     busy = abap_true.
     offline = COND abap_bool( WHEN fcode = 'PROMPT' THEN abap_true ELSE abap_false ).
     TRY.
-        IF fcode = 'SET_BREAKPOINT'.
+        IF fcode = 'PATH_RECORD' OR fcode = 'PATH_SEARCH' OR fcode = 'PATH_NEXT'.
+          lt_before = snapshot-stack.
+          walk_path( action = CONV string( fcode )
+                     source = COND string( WHEN fcode <> 'PATH_NEXT' THEN condense( request_text( ) ) ) ).
+          lv_moved = boolc( snapshot-path IS NOT INITIAL ).
+          show_snapshot( ).
+        ELSEIF fcode = 'SET_BREAKPOINT'.
           run_to( payload = request_text( ) resume = abap_false ).
         ELSEIF fcode <> 'SMD_MCP_V1'.
           IF start_move( fcode ) = abap_false.
@@ -169,8 +184,8 @@ CLASS lcl_debugger_script IMPLEMENTATION.
             CLEAR busy.
             RETURN.
           ENDIF.
-          DATA(lv_moved) = abap_true.
-          DATA(lt_before) = snapshot-stack.
+          lv_moved = abap_true.
+          lt_before = snapshot-stack.
           IF fcode = 'PROMPT'.
             DATA(start_stack) = snapshot-stack.
           ENDIF.
@@ -180,7 +195,9 @@ CLASS lcl_debugger_script IMPLEMENTATION.
           ENDIF.
           do_move( action = fcode payload = payload ).
         ENDIF.
-        publish( COND #( WHEN ended = abap_true THEN `ended` ELSE `stopped` ) ).
+        IF fcode(5) <> 'PATH_'.
+          publish( COND #( WHEN ended = abap_true THEN `ended` ELSE `stopped` ) ).
+        ENDIF.
       CATCH cx_root INTO DATA(error).
         publish( state = 'error' detail = error->get_text( ) ).
     ENDTRY.
@@ -201,6 +218,11 @@ CLASS lcl_debugger_script IMPLEMENTATION.
   METHOD publish.
     CHECK output IS BOUND.
     build_snapshot( state = state detail = detail ).
+    show_snapshot( ).
+  ENDMETHOD.
+
+  METHOD show_snapshot.
+    CHECK output IS BOUND.
     DATA title TYPE text100.
     title = |MCP #{ snapshot-revision } { snapshot-status } { snapshot-reason }|.
     READ TABLE snapshot-stack INDEX 1 INTO DATA(pos).

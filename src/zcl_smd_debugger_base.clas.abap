@@ -212,6 +212,11 @@ CLASS zcl_smd_debugger_base DEFINITION PUBLIC ABSTRACT INHERITING FROM cl_tpda_s
       "! One debugger command. Sets IS_STEP when the debuggee advanced, and
       "! MV_ENDED instead when it ended with this command.
       debug_command IMPORTING i_command TYPE i,
+      "! A walk along a path (ZCL_SMD_PATH_SEARCH) has moved: records the stop
+      "! with its values, as a step of the recording. All values are read: they
+      "! are the evidence, and a walk can have put some of them back.
+      "! Returns the number of the step for the reader, 0 when not recorded.
+      path_step RETURNING VALUE(rv_step) TYPE i,
       "! The debuggee ended: show the last recorded step and keep the window.
       program_ended,
       "! Leaves a block nobody wants to record. The bottom of a called session
@@ -3102,6 +3107,23 @@ CLASS zcl_smd_debugger_base IMPLEMENTATION.
         RETURN.
     ENDTRY.
     cl_tpda_ctrl_handler=>raise_event_script_action( p_cmd = i_command ).
+
+  ENDMETHOD.
+
+  METHOD path_step.
+
+    CHECK mv_ended = abap_false AND mo_window->mv_rec_paused = abap_false.
+    GET TIME STAMP FIELD mv_arrived.
+    CLEAR mv_snapshot_ready.
+    mv_last_command = `PATH`.
+    is_step = abap_true.
+    run_script( ).
+    finish_timing( ).
+    "set again where SAP names no source for the stop: then it is not in the recording
+    IF is_step IS INITIAL.
+      rv_step = m_step.
+    ENDIF.
+    start_timing( ).
 
   ENDMETHOD.
 

@@ -12,6 +12,7 @@ CLASS ltcl_program DEFINITION FINAL FOR TESTING INHERITING FROM zcl_smd_path_sea
     METHODS begin.
     METHODS value IMPORTING i_name TYPE string RETURNING VALUE(rv_value) TYPE string.
     METHODS logged IMPORTING i_text TYPE string RETURNING VALUE(rv_logged) TYPE abap_bool.
+    METHODS explained IMPORTING i_text TYPE string RETURNING VALUE(rv_explained) TYPE abap_bool.
   PROTECTED SECTION.
     METHODS position REDEFINITION.
     METHODS depth REDEFINITION.
@@ -50,6 +51,13 @@ CLASS ltcl_program IMPLEMENTATION.
   METHOD logged.
     LOOP AT mt_log TRANSPORTING NO FIELDS WHERE table_line CS i_text.
       rv_logged = abap_true.
+      RETURN.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD explained.
+    LOOP AT mt_reasoning TRANSPORTING NO FIELDS WHERE text CS i_text.
+      rv_explained = abap_true.
       RETURN.
     ENDLOOP.
   ENDMETHOD.
@@ -180,6 +188,9 @@ CLASS ltcl_path DEFINITION FINAL FOR TESTING DURATION SHORT RISK LEVEL HARMLESS.
     METHODS ends_behind_the_path FOR TESTING.
     METHODS other_code FOR TESTING.
     METHODS other_block FOR TESTING.
+    METHODS path_alone FOR TESTING.
+    METHODS explains_the_cause FOR TESTING.
+    METHODS explains_no_result FOR TESTING.
 ENDCLASS.
 
 CLASS ltcl_path IMPLEMENTATION.
@@ -285,6 +296,43 @@ CLASS ltcl_path IMPLEMENTATION.
     mo_cut->load( VALUE #( ( `smd-path/1` ) ( `unit ZP!OTHER` ) ( `vars Z` ) ( `line 1` ) ) ).
     mo_cut->begin( ).
     cl_abap_unit_assert=>assert_equals( act = mo_cut->record( ) exp = zcl_smd_path_search=>c_end-error ).
+  ENDMETHOD.
+
+  METHOD path_alone.
+    "how the window finds the right run of the path on the clipboard: both are the same without the values
+    right_run( ).
+    DATA(lo_copied) = NEW ltcl_program( ).
+    lo_copied->load( path( ) ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->text( i_good = abap_false ) exp = lo_copied->text( i_good = abap_false ) ).
+    cl_abap_unit_assert=>assert_equals( act = lo_copied->text( ) exp = lo_copied->text( i_good = abap_false ) ).
+  ENDMETHOD.
+
+  METHOD explains_the_cause.
+    right_run( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->explained( `I kept the values of 4 statements` ) exp = abap_true ).
+    mo_cut->mv_fault = 5.
+    mo_cut->begin( ).
+    mo_cut->search( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->explained( `ZP!MAIN!2: Y is 15, the right run had 10.` ) exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->explained( `go into the call` ) exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->explained( `ZP!SUB!1 gave the same values as in the right run.` ) exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->mt_reasoning[ lines( mo_cut->mt_reasoning ) ]-text
+      exp = `ZP!SUB!3: R is 15, the right run had 10. No call of the path is in this statement, and what I compared before it ` &&
+            `was the same or as you expect. So this statement makes the difference.` ).
+    mo_cut->go_on( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->explained( `R: you said this difference is as it should be.` ) exp = abap_true ).
+    "15 and 10 are too short to be known again under another name: the caller's Y is asked about once more
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->explained( `from what is as you expect, or from something that is not on the path.` ) exp = abap_true ).
+    mo_cut->go_on( ).
+    mo_cut->go_on( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->explained( `The only differences on it are those that are as they should be.` ) exp = abap_true ).
+  ENDMETHOD.
+
+  METHOD explains_no_result.
+    right_run( ).
+    mo_cut->begin( ).
+    mo_cut->search( ).
+    cl_abap_unit_assert=>assert_equals( act = mo_cut->explained( `The path does not explain why Z is wrong.` ) exp = abap_true ).
   ENDMETHOD.
 
 ENDCLASS.

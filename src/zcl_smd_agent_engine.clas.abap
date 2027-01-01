@@ -75,6 +75,8 @@ CLASS zcl_smd_agent_engine DEFINITION PUBLIC ABSTRACT INHERITING FROM zcl_smd_de
              jumps TYPE i,
              stops TYPE i,
              log TYPE string_table,
+             reasoning TYPE zcl_smd_path_search=>tt_thoughts,
+             text TYPE string_table,
            END OF ty_path_walk,
            BEGIN OF ty_snapshot,
              tables TYPE STANDARD TABLE OF ty_table_event WITH EMPTY KEY,
@@ -113,6 +115,8 @@ CLASS zcl_smd_agent_engine DEFINITION PUBLIC ABSTRACT INHERITING FROM zcl_smd_de
 
     "A page is a transport unit. It never limits a debuggee value.
     CONSTANTS page_bytes TYPE i VALUE 196608.
+
+    METHODS path_step REDEFINITION.
 
   PROTECTED SECTION.
     DATA snapshot TYPE ty_snapshot.
@@ -157,9 +161,10 @@ CLASS zcl_smd_agent_engine DEFINITION PUBLIC ABSTRACT INHERITING FROM zcl_smd_de
                     RAISING cx_static_check cx_dynamic_check.
     "Fills SNAPSHOT for the stop STATE: stack, source, values, history.
     METHODS build_snapshot IMPORTING state TYPE string detail TYPE string OPTIONAL.
-    "Walks along the path in the local file SOURCE. PATH_RECORD writes the
-    "file back with the values of this right run, PATH_SEARCH looks for the
-    "cause in a wrong one, PATH_NEXT goes on behind the difference found last.
+    "Walks along the path in SOURCE: a local file, or the lines themselves as
+    "a JSON array. PATH_RECORD adds the values of this right run to the file,
+    "or answers with the lines in PATH-TEXT. PATH_SEARCH looks for the cause
+    "in a wrong run, PATH_NEXT goes on behind the difference found last.
     METHODS walk_path IMPORTING action TYPE string source TYPE string.
     METHODS load_path IMPORTING source TYPE string RETURNING VALUE(error) TYPE string.
     METHODS save_path IMPORTING target TYPE string RETURNING VALUE(error) TYPE string.
@@ -240,7 +245,7 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     ELSE.
       error = load_path( source ).
       IF error IS INITIAL AND action = 'PATH_SEARCH' AND path_search->has_good( ) = abap_false.
-        error = |{ source } holds no values of a right run. Send PATH_RECORD in the right run first|.
+        error = 'The path holds no values of a right run. Send PATH_RECORD in the right run first'.
       ENDIF.
     ENDIF.
     IF error IS NOT INITIAL.
@@ -252,20 +257,38 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    "the stop the walk starts at is the baseline of the trace, as in ADVANCE
+    DATA(start_step) = path_step( ).
+    DATA(told) = lines( path_search->mt_log ).
+    DATA(explained) = lines( path_search->mt_reasoning ).
     CASE action.
       WHEN 'PATH_RECORD'.
         outcome = path_search->record( ).
       WHEN 'PATH_SEARCH'.
         outcome = path_search->search( ).
       WHEN OTHERS.
-        outcome = path_search->go_on( ).
+        outcome = path_search->go_on( start_step ).
     ENDCASE.
     ended = mv_ended.
     reason = |path_{ outcome }|.
     path_found = boolc( outcome = zcl_smd_path_search=>c_end-found AND ended = abap_false ).
 
     DATA(log) = path_search->mt_log.
-    IF outcome = zcl_smd_path_search=>c_end-recorded.
+    "the trace begins anew with every command, and so do its step numbers
+    DATA(reasoning) = path_search->mt_reasoning.
+    IF action = 'PATH_NEXT'.
+      IF told > 0.
+        DELETE log TO told.
+      ENDIF.
+      IF explained > 0.
+        DELETE reasoning TO explained.
+      ENDIF.
+    ENDIF.
+    DATA kept TYPE string_table.
+    IF outcome = zcl_smd_path_search=>c_end-recorded AND source(1) = `[`.
+      kept = path_search->text( ).
+      APPEND |{ path_search->mv_stops } statements of the right run are in this answer| TO log.
+    ELSEIF outcome = zcl_smd_path_search=>c_end-recorded.
       error = save_path( source ).
       IF error IS INITIAL.
         APPEND |{ path_search->mv_stops } statements of the right run are in { source }| TO log.
@@ -279,29 +302,61 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     READ TABLE log INDEX lines( log ) INTO DATA(last_line).
     build_snapshot( state = COND #( WHEN ended = abap_true THEN `ended` ELSE `stopped` ) detail = last_line ).
     snapshot-path = VALUE #( end = outcome steps = path_search->mv_steps jumps = path_search->mv_jumps
-                             stops = path_search->mv_stops log = log ).
+                             stops = path_search->mv_stops log = log reasoning = reasoning
+                             text = kept ).
+  ENDMETHOD.
+
+  METHOD path_step.
+    DATA logical TYPE zcl_smd_appl=>tt_stack.
+    DATA frame TYPE ty_frame.
+    CHECK mv_ended = abap_false.
+    TRY.
+        DATA(frames) = cl_tpda_script_abapdescr=>get_abap_stack( ).
+      CATCH cx_static_check cx_dynamic_check INTO DATA(failure).
+        APPEND |PATH: not recorded, { failure->get_text( ) }| TO mt_rfc_log.
+        RETURN.
+    ENDTRY.
+    MOVE-CORRESPONDING frames TO logical.
+    CHECK logical IS NOT INITIAL.
+    join_stack( EXPORTING i_call = `` CHANGING ct_stack = logical ).
+    MOVE-CORRESPONDING logical[ 1 ] TO frame.
+    timing_arrived( steps_only ).
+    CLEAR: snapshot-variables, snapshot-truncated, snapshot-message.
+    read_values( frame ).
+    capture_stop( frame ).
+    timing_saved( ).
+    start_timing( ).
+    "the baseline is step 1 here and is not part of the trace that is sent
+    rv_step = m_step - 1.
   ENDMETHOD.
 
   METHOD load_path.
     DATA lines TYPE string_table.
+    DATA place TYPE string.
     IF source IS INITIAL.
-      error = 'The command needs the local file of a path'.
+      error = 'The command needs a path: its local file or its lines as a JSON array'.
       RETURN.
     ENDIF.
-    cl_gui_frontend_services=>gui_upload(
-      EXPORTING filename = source filetype = 'ASC' codepage = '4110'
-      CHANGING data_tab = lines
-      EXCEPTIONS OTHERS = 1 ).
-    IF sy-subrc <> 0.
-      error = |Path { source } not read|.
-      RETURN.
+    IF source(1) = `[`.
+      place = 'in the request'.
+      /ui2/cl_json=>deserialize( EXPORTING json = source CHANGING data = lines ).
+    ELSE.
+      place = source.
+      cl_gui_frontend_services=>gui_upload(
+        EXPORTING filename = source filetype = 'ASC' codepage = '4110'
+        CHANGING data_tab = lines
+        EXCEPTIONS OTHERS = 1 ).
+      IF sy-subrc <> 0.
+        error = |Path { source } not read|.
+        RETURN.
+      ENDIF.
     ENDIF.
     path_search = NEW #( io_debugger = me
                          i_limit = path_step_limit
                          i_table_rows = COND i( WHEN profile-table_rows IS INITIAL THEN -1 ELSE profile-table_rows ) ).
     error = path_search->load( lines ).
     IF error IS NOT INITIAL.
-      error = |Path { source } not taken. { error }|.
+      error = |Path { place } not taken. { error }|.
     ENDIF.
   ENDMETHOD.
 

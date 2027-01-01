@@ -229,8 +229,8 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
       show_stats,
       "! Takes a recording plan from the clipboard, see ZCL_SMD_RECORD_PLAN.
       paste_plan,
-      "! Walks along a path from the clipboard, see ZCL_SMD_PATH_SEARCH: keeps
-      "! the values of a right run, or looks for the cause in a wrong one.
+      "! Walks along a path, see ZCL_SMD_PATH_SEARCH: keeps the values of a
+      "! right run in a file, or looks for the cause in a wrong one.
       search_path,
       "! Takes a recording profile from a JSON file, as VERTEX saves one.
       open_profile,
@@ -243,10 +243,19 @@ CLASS zcl_smd_window DEFINITION PUBLIC INHERITING FROM zcl_smd_popup CREATE PUBL
 
   PRIVATE SECTION.
 
+    "! The path to walk along: the one on the clipboard, with the values of its
+    "! right run when the file has them, or else the one in the file.
+    METHODS path_read EXPORTING eo_search TYPE REF TO zcl_smd_path_search
+                                e_error   TYPE string.
+    "! The next thing the button Path does, for its caption.
+    METHODS path_stage RETURNING VALUE(r_text) TYPE text40.
+    METHODS path_file RETURNING VALUE(r_file) TYPE string.
     "! After a walk along a path: shows where the program stands.
     METHODS path_position.
     "! What the walk saw, in a window of its own.
     METHODS path_report IMPORTING io_search TYPE REF TO zcl_smd_path_search.
+
+    CONSTANTS c_path_info TYPE iconquick VALUE 'Find the cause of a wrong value along a path copied in VERTEX: first the right run, then the wrong one'.
 
     "row heights of the main splitter: the code row gives way to the
     "history-search strip while that one is open. The strip needs room for
@@ -627,7 +636,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
      ( function = 'EXPCTX' icon = CONV #( icon_export ) quickinfo = 'Export the whole debug context - source, steps, variables, change history - to a file' text = 'Export' )
      ( function = 'CPYCTX' icon = CONV #( icon_system_copy ) quickinfo = 'Put the same debug context on the clipboard instead of writing a file' text = 'To buffer' )
      ( function = 'PLAN' icon = CONV #( icon_system_paste ) quickinfo = 'Read a recording plan from the clipboard: depth, calls to skip, calls to record deeper' text = 'Plan' )
-     ( function = 'PATH' icon = CONV #( icon_wf_link ) quickinfo = 'Find the cause of a wrong value along a path from the clipboard: first in a run with the right result, then in the wrong one' text = 'Path' )
+     ( function = 'PATH' icon = CONV #( icon_wf_link ) quickinfo = c_path_info text = path_stage( ) )
      ( function = 'PROFILE' icon = CONV #( icon_open ) quickinfo = 'Record by a profile JSON file: classes, programs and routines to record or to skip, depth' text = 'Profile' )
      ( butn_type = 3  )
      ( function = 'RECHIST' text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
@@ -945,75 +954,76 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   METHOD search_path.
 
-    DATA lt_clip   TYPE STANDARD TABLE OF text1024.
     DATA lt_text   TYPE string_table.
+    DATA lo_search TYPE REF TO zcl_smd_path_search.
     DATA lv_answer TYPE c LENGTH 1.
+    DATA lv_default TYPE c LENGTH 1 VALUE '1'.
     DATA lv_text   TYPE string.
-    DATA lv_rc     TYPE i.
 
     IF mo_debugger->mv_ended = abap_true.
       MESSAGE 'The program has ended. Start it again to walk along a path' TYPE 'S' DISPLAY LIKE 'E'.
       RETURN.
     ENDIF.
-    cl_gui_frontend_services=>clipboard_import(
-      IMPORTING
-        data   = lt_clip
-      EXCEPTIONS
-        OTHERS = 1 ).
-    IF sy-subrc <> 0.
-      MESSAGE 'Could not read the clipboard' TYPE 'S' DISPLAY LIKE 'E'.
-      RETURN.
-    ENDIF.
-    cl_gui_cfw=>flush( ).
-    LOOP AT lt_clip INTO DATA(ls_clip).
-      APPEND CONV string( ls_clip ) TO lt_text.
-    ENDLOOP.
-    IF zcl_smd_path_search=>has_path( lt_text ) = abap_false.
-      MESSAGE 'The clipboard holds no path (smd-path/1). Copy it in VERTEX Smart Debugger' TYPE 'S' DISPLAY LIKE 'E'.
-      RETURN.
-    ENDIF.
-    DATA(lo_search) = NEW zcl_smd_path_search( io_debugger = mo_debugger i_limit = mv_stop_steps i_table_rows = mv_table_rows ).
-    lv_text = lo_search->load( lt_text ).
+    path_read( IMPORTING eo_search = lo_search e_error = lv_text ).
     IF lv_text IS NOT INITIAL.
-      lv_text = |Path not taken. { lv_text }|.
       MESSAGE lv_text TYPE 'I' DISPLAY LIKE 'E'.
       RETURN.
     ENDIF.
 
     DATA(lv_good) = lo_search->has_good( ).
-    IF lv_good = abap_false.
-      CALL FUNCTION 'POPUP_TO_CONFIRM'
-        EXPORTING
-          titlebar              = 'Path: right run'
-          text_question         = 'Keep the values of this run as the right ones? The program runs on to the last statement of the path in this block.'
-          text_button_1         = 'Keep'
-          text_button_2         = 'Cancel'
-          default_button        = '1'
-          display_cancel_button = space
-        IMPORTING
-          answer                = lv_answer
-        EXCEPTIONS
-          text_not_found        = 1
-          OTHERS                = 2.
-    ELSE.
+    DATA(lv_kept) = lv_good.
+    IF lv_good = abap_true.
+      lv_text = |Find the cause of { lo_search->mv_value }? The search changes variables back and runs calls a second time. | &&
+                |What a call writes to the database or sends is done twice.|.
       CALL FUNCTION 'POPUP_TO_CONFIRM'
         EXPORTING
           titlebar              = 'Path: find the cause'
-          text_question         = 'The search changes variables back and runs calls a second time. What a call writes to the database or sends is done twice. Start?'
+          text_question         = lv_text
           text_button_1         = 'Start'
-          text_button_2         = 'Cancel'
+          text_button_2         = 'Record again'
           default_button        = '2'
+          display_cancel_button = 'X'
+        IMPORTING
+          answer                = lv_answer
+        EXCEPTIONS
+          text_not_found        = 1
+          OTHERS                = 2.
+      IF sy-subrc <> 0 OR ( lv_answer <> '1' AND lv_answer <> '2' ).
+        RETURN.
+      ENDIF.
+      IF lv_answer = '2'.
+        lv_good = abap_false.
+      ENDIF.
+    ENDIF.
+    IF lv_good = abap_false.
+      lv_text = |Keep the values of this run as the right ones for { lo_search->mv_value }? | &&
+                |The program runs on to the last statement of the path in this block.|.
+      IF lv_kept = abap_true.
+        lv_text = lv_text && ` They take the place of the right run kept before.`.
+        lv_default = '2'.
+      ENDIF.
+      CALL FUNCTION 'POPUP_TO_CONFIRM'
+        EXPORTING
+          titlebar              = 'Path: right run'
+          text_question         = lv_text
+          text_button_1         = 'Keep'
+          text_button_2         = 'Cancel'
+          default_button        = lv_default
           display_cancel_button = space
         IMPORTING
           answer                = lv_answer
         EXCEPTIONS
           text_not_found        = 1
           OTHERS                = 2.
-    ENDIF.
-    IF sy-subrc <> 0 OR lv_answer <> '1'.
-      RETURN.
+      IF sy-subrc <> 0 OR lv_answer <> '1'.
+        RETURN.
+      ENDIF.
     ENDIF.
 
+    "the walk goes on with the recording where the program stands, not where the history is being read
+    IF mo_debugger->m_hist_step <> mo_debugger->m_step.
+      mo_debugger->goto_hist_step( mo_debugger->m_step ).
+    ENDIF.
     DATA(lv_end) = COND string( WHEN lv_good = abap_true THEN lo_search->search( ) ELSE lo_search->record( ) ).
     DO.
       path_position( ).
@@ -1021,10 +1031,11 @@ CLASS zcl_smd_window IMPLEMENTATION.
         EXIT.
       ENDIF.
       path_report( lo_search ).
+      lv_text = |{ lo_search->differing_names( ) } differs from the right run. Is this the cause, or is the difference as it should be?|.
       CALL FUNCTION 'POPUP_TO_CONFIRM'
         EXPORTING
           titlebar              = 'Path: a difference is found'
-          text_question         = 'Is this the cause, or is the difference as it should be?'
+          text_question         = lv_text
           text_button_1         = 'The cause'
           text_button_2         = 'Expected'
           default_button        = '1'
@@ -1041,23 +1052,24 @@ CLASS zcl_smd_window IMPLEMENTATION.
     ENDDO.
 
     IF lv_end = zcl_smd_path_search=>c_end-recorded.
-      CLEAR lt_clip.
       lt_text = lo_search->text( ).
-      LOOP AT lt_text INTO lv_text.
-        APPEND lv_text TO lt_clip.
-      ENDLOOP.
-      cl_gui_frontend_services=>clipboard_export(
-        IMPORTING
-          data   = lt_clip
+      DATA(lv_file) = path_file( ).
+      cl_gui_frontend_services=>gui_download(
+        EXPORTING
+          filename = lv_file
+          filetype = 'ASC'
+          codepage = '4110'
         CHANGING
-          rc     = lv_rc
+          data_tab = lt_text
         EXCEPTIONS
-          OTHERS = 4 ).
-      IF sy-subrc <> 0 OR lv_rc <> 0.
-        MESSAGE 'The values could not be put on the clipboard' TYPE 'I' DISPLAY LIKE 'E'.
+          OTHERS   = 1 ).
+      IF sy-subrc <> 0.
+        lv_text = |The right run is not kept: { lv_file } could not be written|.
+        MESSAGE lv_text TYPE 'I' DISPLAY LIKE 'E'.
         RETURN.
       ENDIF.
-      lv_text = |The right run is on the clipboard: { lo_search->mv_stops } statements. Start the wrong one and press Path|.
+      mo_toolbar->set_button_info( fcode = 'PATH' icon = CONV #( icon_wf_link ) text = path_stage( ) quickinfo = c_path_info ).
+      lv_text = |The right run is kept: { lo_search->mv_stops } statements, in { lv_file }. Start the wrong one and press Path: find cause|.
       MESSAGE lv_text TYPE 'I'.
       RETURN.
     ENDIF.
@@ -1068,15 +1080,100 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
   METHOD path_position.
 
-    "the walk is not recorded: the live position is shown, the recording stays as it was.
-    "An ended program has none, and may not be asked
+    "an ended program has no position and may not be asked: the recording is shown at its last step
     IF mo_debugger->mv_ended = abap_true.
+      mo_debugger->program_ended( ).
       RETURN.
     ENDIF.
-    CLEAR mo_debugger->is_step.
-    mo_debugger->mv_unrecorded = abap_true.
-    mo_debugger->run_script( ).
+    IF mv_rec_paused = abap_true.
+      "the walk is not recorded: only the live position is shown
+      CLEAR mo_debugger->is_step.
+      mo_debugger->mv_unrecorded = abap_true.
+      mo_debugger->run_script( ).
+    ENDIF.
     mo_debugger->show_step( ).
+
+  ENDMETHOD.
+
+
+  METHOD path_file.
+
+    "one name for all runs: SAP GUI asks the user about each file it does not know
+    cl_gui_frontend_services=>get_temp_directory( CHANGING temp_dir = r_file EXCEPTIONS OTHERS = 1 ).
+    cl_gui_cfw=>flush( ).
+    r_file = |{ r_file }\\smd_path.txt|.
+
+  ENDMETHOD.
+
+
+  METHOD path_read.
+
+    DATA lt_clip TYPE STANDARD TABLE OF text1024.
+    DATA lt_text TYPE string_table.
+    DATA lo_file TYPE REF TO zcl_smd_path_search.
+    DATA lv_file TYPE string.
+
+    CLEAR: eo_search, e_error.
+    lv_file = path_file( ).
+    cl_gui_frontend_services=>gui_upload(
+      EXPORTING
+        filename = lv_file
+        filetype = 'ASC'
+        codepage = '4110'
+      CHANGING
+        data_tab = lt_text
+      EXCEPTIONS
+        OTHERS   = 1 ).
+    IF sy-subrc = 0 AND zcl_smd_path_search=>has_path( lt_text ) = abap_true.
+      lo_file = NEW #( io_debugger = mo_debugger i_limit = mv_stop_steps i_table_rows = mv_table_rows ).
+      e_error = lo_file->load( lt_text ).
+    ENDIF.
+
+    CLEAR lt_text.
+    cl_gui_frontend_services=>clipboard_import(
+      IMPORTING
+        data   = lt_clip
+      EXCEPTIONS
+        OTHERS = 1 ).
+    cl_gui_cfw=>flush( ).
+    LOOP AT lt_clip INTO DATA(ls_clip).
+      APPEND CONV string( ls_clip ) TO lt_text.
+    ENDLOOP.
+    IF zcl_smd_path_search=>has_path( lt_text ) = abap_false.
+      IF e_error IS NOT INITIAL.
+        e_error = |The path in { lv_file } is not taken. { e_error }|.
+      ELSEIF lo_file IS NOT BOUND.
+        e_error = |No path (smd-path/1) on the clipboard and none in { lv_file }. Copy it in VERTEX Smart Debugger|.
+      ENDIF.
+      eo_search = lo_file.
+      RETURN.
+    ENDIF.
+
+    eo_search = NEW #( io_debugger = mo_debugger i_limit = mv_stop_steps i_table_rows = mv_table_rows ).
+    DATA(lv_error) = eo_search->load( lt_text ).
+    IF lv_error IS NOT INITIAL.
+      e_error = |The path on the clipboard is not taken. { lv_error }|.
+      RETURN.
+    ENDIF.
+    "the same path as in the file: its right run is there
+    IF eo_search->has_good( ) = abap_false AND lo_file IS BOUND AND e_error IS INITIAL
+   AND lo_file->text( i_good = abap_false ) = eo_search->text( i_good = abap_false ).
+      eo_search = lo_file.
+    ENDIF.
+    CLEAR e_error.
+
+  ENDMETHOD.
+
+
+  METHOD path_stage.
+
+    DATA lo_search TYPE REF TO zcl_smd_path_search.
+
+    path_read( IMPORTING eo_search = lo_search ).
+    r_text = 'Path: right run'.
+    IF lo_search IS BOUND AND lo_search->has_good( ) = abap_true.
+      r_text = 'Path: find cause'.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -1085,6 +1182,10 @@ CLASS zcl_smd_window IMPLEMENTATION.
 
     DATA lv_text TYPE string.
 
+    LOOP AT io_search->mt_reasoning INTO DATA(ls_thought).
+      lv_text = lv_text && COND string( WHEN ls_thought-step > 0 THEN |#{ ls_thought-step } | ) && ls_thought-text && cl_abap_char_utilities=>cr_lf.
+    ENDLOOP.
+    lv_text = lv_text && cl_abap_char_utilities=>cr_lf && `What was compared:` && cl_abap_char_utilities=>cr_lf.
     LOOP AT io_search->mt_log INTO DATA(lv_line).
       lv_text = lv_text && lv_line && cl_abap_char_utilities=>cr_lf.
     ENDLOOP.
