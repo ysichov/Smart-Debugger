@@ -37,6 +37,15 @@ REPORT rstpda_script_template.
 "                                 rest of the session (see ZCL_SMD_DEBUGGER_BASE
 "                                 TY_PROFILE; names in lower case)
 "  PROFILE OFF                    record everything again
+"  PATH_RECORD <local file>       in a run with the right result: walk along the
+"                                 path in the file (smd-path/1, see
+"                                 ZCL_SMD_PATH_SEARCH) and write its values back
+"                                 to the file
+"  PATH_SEARCH <local file>       in the wrong run: find the first statement of the
+"                                 path that gives another value. It puts variables
+"                                 back and runs calls a second time, and what they
+"                                 write to the database is written twice
+"  PATH_NEXT                      that difference is as it should be: find the next
 "
 "The state file holds the whole snapshot as Z_SMART_DEBUGGER_MCP sends it
 "(revision, status, reason, stack, trace, values), overwritten by every
@@ -132,6 +141,13 @@ CLASS lcl_debugger_script IMPLEMENTATION.
 
       WHEN `PROFILE`.
         profile_command( argument ).
+
+      WHEN `PATH_RECORD` OR `PATH_SEARCH` OR `PATH_NEXT`.
+        IF ended = abap_true.
+          build_snapshot( state = 'ended' detail = 'The program has ended' ).
+          RETURN.
+        ENDIF.
+        walk_path( action = action source = argument ).
 
       WHEN `F5` OR `F6` OR `F7` OR `F8` OR `F8_STEPS` OR `FLOW` OR `FAST` OR `RUN_TO`.
         IF ended = abap_true.

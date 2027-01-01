@@ -202,6 +202,7 @@ method or function module, that is exactly the split you care about.
 | `Step over` (F6) | One operation ahead |
 | `Step out` (F7) | Leave the current stack level |
 | `Plan` | Read a recording plan from the clipboard — see [Recording plan](#recording-plan) |
+| `Path` | Find the cause of a wrong value along a path from the clipboard — see [Search along a path](#search-along-a-path) |
 | `Continue` (F8) | To the next break-point or watchpoint |
 | `Forward` / `Backward` | Direction switch. In `Backward` mode F6/F7 disappear, F5 becomes **Step back** and F8 becomes **to the previous stop condition** |
 | `Variables` | Show or hide all variable areas |
@@ -510,6 +511,51 @@ loop holds for every pass. With `Only Z code` on, a `deep` call of standard code
 The plan lasts until the script ends; **Plan** without one in the clipboard offers to drop it.
 
 The scenario must run into the same state again. Check this when the program has changed the database.
+
+---
+
+### Search along a path
+
+Find the cause of a wrong value without a recording and without an assistant. It needs a run with the right result to
+compare with, and the path of the value: the statements that can influence it, as VERTEX works it out.
+
+1. In VERTEX Smart Debugger choose the value in **Variables**, click *Analyze flow path* on a breakpoint in the block that
+   calculates it, and press **Copy path for Smart Debugger**.
+2. Start the program with the case that comes out **right**. Stop in the block that calculates the value, start the
+   script, press **Path** and **Keep**. The values along the path are put on the clipboard with it.
+3. Start the program with the **wrong** case, stop in the same block, start the script, press **Path** and **Start**.
+
+The search steps over every call of the path first and compares. Where a value comes out different it puts the variables
+back, jumps back to the statement and goes into its call. It stops behind the statement that makes the difference and
+shows what it saw. Then choose:
+
+- **The cause** — the search is over, the program stands there.
+- **Expected** — the difference is as it should be, such as another order number. The search goes on and does not stop
+  at it again: not at the same component, and not at the same pair of values under another name.
+
+Before it starts, the search asks: it changes variables and runs calls a second time, so what a call writes to the
+database or sends is done twice. It needs the authorizations to change values and to jump in the debugger.
+
+| Limit | |
+|---|---|
+| The right case | Should be close to the wrong one. With a quite different document most values differ rightly |
+| Put back | Locals, the globals the path names and the attributes of objects of own classes, one level deep. Not: references, objects behind objects, objects of standard classes, static data, the database. What could not be put back is listed |
+| `Table rows` | A table over the limit is not kept and not compared |
+| `Stop after steps` | Ends the walk; the right run is then not put on the clipboard |
+| Changed code | The text of each line is compared. A path made for other code is refused |
+
+Nothing of the walk is recorded.
+
+**`Z_SMART_DEBUGGER_DIAG`** makes the same search by commands, with the path in a local file and without questions:
+
+| Command | |
+|---|---|
+| `PATH_RECORD <file>` | In the right run: walks the path in the file and writes the values back to it |
+| `PATH_SEARCH <file>` | In the wrong run: stops at the first difference. It changes variables and runs calls a second time without asking first |
+| `PATH_NEXT` | The difference is as it should be: goes on to the next one. Only directly behind a difference |
+
+The state file has the result in `PATH` (`END`, `STEPS`, `JUMPS`, `STOPS`, `LOG`). A walk ends after 10,000 steps. `table_rows`
+of the active profile limits the tables. The **SAP GUI DIAG** server of VERTEX sends these commands with its tool `smd_path`.
 
 ---
 

@@ -68,6 +68,14 @@ CLASS zcl_smd_agent_engine DEFINITION PUBLIC ABSTRACT INHERITING FROM zcl_smd_de
              why TYPE string,
              entries TYPE i,
            END OF ty_skipped,
+           "A walk along a path (ZCL_SMD_PATH_SEARCH): its end and what it saw.
+           BEGIN OF ty_path_walk,
+             end TYPE string,
+             steps TYPE i,
+             jumps TYPE i,
+             stops TYPE i,
+             log TYPE string_table,
+           END OF ty_path_walk,
            BEGIN OF ty_snapshot,
              tables TYPE STANDARD TABLE OF ty_table_event WITH EMPTY KEY,
              initial_values TYPE STANDARD TABLE OF ty_initial WITH EMPTY KEY,
@@ -95,6 +103,7 @@ CLASS zcl_smd_agent_engine DEFINITION PUBLIC ABSTRACT INHERITING FROM zcl_smd_de
              truncated TYPE abap_bool,
              profile TYPE string,
              skipped TYPE STANDARD TABLE OF ty_skipped WITH EMPTY KEY,
+             path TYPE ty_path_walk,
            END OF ty_snapshot,
            BEGIN OF ty_rfc_source,
              incl TYPE tpda_include,
@@ -148,6 +157,12 @@ CLASS zcl_smd_agent_engine DEFINITION PUBLIC ABSTRACT INHERITING FROM zcl_smd_de
                     RAISING cx_static_check cx_dynamic_check.
     "Fills SNAPSHOT for the stop STATE: stack, source, values, history.
     METHODS build_snapshot IMPORTING state TYPE string detail TYPE string OPTIONAL.
+    "Walks along the path in the local file SOURCE. PATH_RECORD writes the
+    "file back with the values of this right run, PATH_SEARCH looks for the
+    "cause in a wrong one, PATH_NEXT goes on behind the difference found last.
+    METHODS walk_path IMPORTING action TYPE string source TYPE string.
+    METHODS load_path IMPORTING source TYPE string RETURNING VALUE(error) TYPE string.
+    METHODS save_path IMPORTING target TYPE string RETURNING VALUE(error) TYPE string.
     METHODS capture_flow IMPORTING frames TYPE ty_frames.
     METHODS is_application_frame IMPORTING frame TYPE ty_frame RETURNING VALUE(result) TYPE abap_bool.
     METHODS collect RAISING cx_static_check cx_dynamic_check.
@@ -173,6 +188,10 @@ CLASS zcl_smd_agent_engine DEFINITION PUBLIC ABSTRACT INHERITING FROM zcl_smd_de
     METHODS note_skipped IMPORTING frame TYPE ty_frame why TYPE string.
 
   PRIVATE SECTION.
+    CONSTANTS path_step_limit TYPE i VALUE 10000.
+    DATA path_search TYPE REF TO zcl_smd_path_search.
+    "PATH_NEXT is possible only where the last walk stands behind a difference.
+    DATA path_found TYPE abap_bool.
 ENDCLASS.
 
 
@@ -202,7 +221,99 @@ CLASS zcl_smd_agent_engine IMPLEMENTATION.
     CLEAR trace_target.
     CLEAR: flow_changes, flow_stack, flow_steps, skipped.
     steps_only = COND abap_bool( WHEN action = 'F8_STEPS' OR action = 'FLOW' THEN abap_true ELSE abap_false ).
+    "the program moves on: the walk does not stand where it stopped any more
+    CLEAR path_found.
     ok = abap_true.
+  ENDMETHOD.
+
+  METHOD walk_path.
+    DATA error TYPE string.
+    DATA outcome TYPE string.
+    DATA(next) = path_found.
+    DATA(state) = COND string( WHEN ended = abap_true THEN `ended` ELSE `stopped` ).
+
+    CLEAR reason.
+    IF action = 'PATH_NEXT'.
+      IF next = abap_false.
+        error = 'PATH_NEXT goes on behind a difference that PATH_SEARCH has just found; there is none'.
+      ENDIF.
+    ELSE.
+      error = load_path( source ).
+      IF error IS INITIAL AND action = 'PATH_SEARCH' AND path_search->has_good( ) = abap_false.
+        error = |{ source } holds no values of a right run. Send PATH_RECORD in the right run first|.
+      ENDIF.
+    ENDIF.
+    IF error IS NOT INITIAL.
+      build_snapshot( state = state detail = error ).
+      RETURN.
+    ENDIF.
+    IF start_move( 'PATH' ) = abap_false.
+      build_snapshot( state = state detail = 'Backup failed. Retry before moving.' ).
+      RETURN.
+    ENDIF.
+
+    CASE action.
+      WHEN 'PATH_RECORD'.
+        outcome = path_search->record( ).
+      WHEN 'PATH_SEARCH'.
+        outcome = path_search->search( ).
+      WHEN OTHERS.
+        outcome = path_search->go_on( ).
+    ENDCASE.
+    ended = mv_ended.
+    reason = |path_{ outcome }|.
+    path_found = boolc( outcome = zcl_smd_path_search=>c_end-found AND ended = abap_false ).
+
+    DATA(log) = path_search->mt_log.
+    IF outcome = zcl_smd_path_search=>c_end-recorded.
+      error = save_path( source ).
+      IF error IS INITIAL.
+        APPEND |{ path_search->mv_stops } statements of the right run are in { source }| TO log.
+      ELSE.
+        reason = 'path_not_saved'.
+        APPEND error TO log.
+      ENDIF.
+    ELSEIF outcome = zcl_smd_path_search=>c_end-nothing.
+      APPEND `No difference on the path in this block` TO log.
+    ENDIF.
+    READ TABLE log INDEX lines( log ) INTO DATA(last_line).
+    build_snapshot( state = COND #( WHEN ended = abap_true THEN `ended` ELSE `stopped` ) detail = last_line ).
+    snapshot-path = VALUE #( end = outcome steps = path_search->mv_steps jumps = path_search->mv_jumps
+                             stops = path_search->mv_stops log = log ).
+  ENDMETHOD.
+
+  METHOD load_path.
+    DATA lines TYPE string_table.
+    IF source IS INITIAL.
+      error = 'The command needs the local file of a path'.
+      RETURN.
+    ENDIF.
+    cl_gui_frontend_services=>gui_upload(
+      EXPORTING filename = source filetype = 'ASC' codepage = '4110'
+      CHANGING data_tab = lines
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      error = |Path { source } not read|.
+      RETURN.
+    ENDIF.
+    path_search = NEW #( io_debugger = me
+                         i_limit = path_step_limit
+                         i_table_rows = COND i( WHEN profile-table_rows IS INITIAL THEN -1 ELSE profile-table_rows ) ).
+    error = path_search->load( lines ).
+    IF error IS NOT INITIAL.
+      error = |Path { source } not taken. { error }|.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD save_path.
+    DATA(lines) = path_search->text( ).
+    cl_gui_frontend_services=>gui_download(
+      EXPORTING filename = target filetype = 'ASC' codepage = '4110'
+      CHANGING data_tab = lines
+      EXCEPTIONS OTHERS = 1 ).
+    IF sy-subrc <> 0.
+      error = |The right run was walked but { target } is not written|.
+    ENDIF.
   ENDMETHOD.
 
   METHOD do_move.
