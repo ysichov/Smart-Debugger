@@ -1590,7 +1590,7 @@ CLASS zcl_smd_window IMPLEMENTATION.
         RETURN.
 
       WHEN 'RECHIST'.
-        mv_rec_paused = xsdbool( mv_rec_paused IS INITIAL ).
+        mv_rec_paused = boolc( mv_rec_paused IS INITIAL ).
         mo_toolbar->set_button_info( fcode = 'RECHIST'
           text = COND #( WHEN mv_rec_paused = abap_true THEN 'REC OFF' ELSE 'REC ON' )
           quickinfo = 'Pause or resume recording' ).
